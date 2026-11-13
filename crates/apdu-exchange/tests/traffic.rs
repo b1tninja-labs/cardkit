@@ -635,16 +635,16 @@ fn a_response_of_one_byte_is_a_parse_error_and_an_overlong_claim_is_a_length_err
 // ---- GET RESPONSE class --------------------------------------------------------------------
 
 #[test]
-fn get_response_follows_the_command_cla_with_the_chaining_bit_cleared() {
-    // constructed: 0C stays 0C, 80 stays 80, a caller CLA of 10 becomes 00.
-    for (cla, get) in [
-        (0x0Cu8, "0C C0 00 00 05"),
-        (0x80, "80 C0 00 00 05"),
-        (0x10, "00 C0 00 00 05"),
-    ] {
+fn get_response_carries_the_same_cla_as_the_command() {
+    // constructed. ISO/IEC 7816-4:2005 §5.1.3 (61XX): GET RESPONSE is issued with the same CLA
+    // as the command; ISO/IEC 7816-3:2006 §12.2.1 keeps the chaining CLA on every TPDU of a
+    // non-last pair. Bit 5 is a chaining flag only in 000x xxxx and 01xx xxxx (7816-4:2005 §5.1.1),
+    // so in the proprietary class 80..FE it must not be cleared (90 stays 90).
+    for cla in [0x0Cu8, 0x80, 0x90, 0xB0, 0x10, 0x50] {
         let mut sent = vec![cla];
         sent.extend(h("CA 01 02 00"));
-        let steps = vec![(sent, ok(h("AA 61 05"))), (h(get), ok(h("BB 90 00")))];
+        let get = format!("{cla:02X} C0 00 00 05");
+        let steps = vec![(sent, ok(h("AA 61 05"))), (h(&get), ok(h("BB 90 00")))];
         let mut m = Mock::new(SHORT, steps);
         let cmd = Command::new(cla, 0xCA, 0x01, 0x02).with_le(256);
         assert_eq!(

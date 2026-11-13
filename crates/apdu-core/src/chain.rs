@@ -10,13 +10,15 @@ use crate::{Command, Error};
 /// Source: SP 800-73-5 Part 2 Table 24 comment ("Bit 5 of the CLA byte is set to one to indicate
 /// that command chaining is needed"), Appendix A.4.1 (CLA `'10'` "indicating command chaining",
 /// `'00'` "indicates last command of the chain"), §3.2.1 (CLA `00` or `10`, `0C` or `1C`). The
-/// definition of the class byte is ISO/IEC 7816-4 clause 5 (not in corpus).
+/// definition of the class byte is ISO/IEC 7816-4:2005 §5.1.1 (Tables 2 and 3) and §5.1.1.1
+/// (command chaining); ISO/IEC 7816-3:2006 §12.2.1 repeats it for T=0.
 ///
-/// The helpers below are plain bit operations. In ISO/IEC 7816-4 the bit is a chaining flag only
-/// for the first interindustry class bytes (`0x` through `3x`, and by extension the `0C`/`1C`
-/// secure-messaging pair of SP 800-73-5 Part 2); for the further interindustry range (`4x`
-/// through `7x`) bit 5 is part of the channel and secure-messaging field. The helpers do not
-/// check this (ISO/IEC 7816-4 clause 5, not in corpus).
+/// The helpers below are plain bit operations. In ISO/IEC 7816-4:2005 bit 5 is the chaining flag
+/// in both interindustry ranges: `000x xxxx` (`00` to `1F`, Table 2) and `01xx xxxx` (`40` to
+/// `7F`, Table 3, where bit 6 is secure messaging and bits 4 to 1 the channel). `20` to `3F` is
+/// reserved, bit 5 of the proprietary class `80` to `FE` is defined by the application context
+/// and `FF` is invalid. The helpers do not check the class range, so on `20` to `3F` and `80`
+/// to `FE` they edit a bit that is not a chaining flag. A later edition of 7816-4 may differ.
 pub const CHAINING_BIT: u8 = 0x10;
 
 /// `cla` with the chaining bit set.
@@ -63,8 +65,8 @@ pub const MAX_CHUNK_LEN: usize = 255;
 ///
 /// Source: SP 800-73-5 Part 2 Table 24 and Appendix A.4.1 (the first command of the chain has
 /// CLA `10`, Lc `FF` and "Le: Absent"; the last has CLA `00`, the remaining data and Le `00`),
-/// §4.2.4 (secure messaging: `1C` first, `0C` last, Le `00` on the second); ISO/IEC 7816-4
-/// clause 5 (not in corpus) defines chaining.
+/// §4.2.4 (secure messaging: `1C` first, `0C` last, Le `00` on the second); ISO/IEC 7816-4:2005
+/// §5.1.1.1 defines chaining (the other seven CLA bits stay constant along the chain).
 ///
 /// The fragmenter does not transmit and does not look at the status word of each response; a
 /// card answers `9000` without data to each non-final command (Appendix A.4.1, Response 1), and

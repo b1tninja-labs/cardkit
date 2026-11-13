@@ -163,7 +163,7 @@ fn classification_table() {
                 sw2: 0x00,
             },
         ),
-        // ISO/IEC 7816-4:2005 §5.1.3 ¶7 (Figure 1) groups 64XX to 66XX as execution errors.
+        // ISO/IEC 7816-4:2005 §5.1.3 (Figure 1) groups 64XX to 66XX as execution errors.
         (
             0x6600,
             C::ExecutionError {
@@ -260,7 +260,7 @@ fn get_response_for_round_trips_through_parse() {
 
 #[test]
 fn sw1_66_is_an_execution_error_with_the_rest_of_64_to_66() {
-    // ISO/IEC 7816-4:2005 §5.1.3 ¶7 and Table 5: Figure 1 puts 64XX to 66XX in the execution-error
+    // ISO/IEC 7816-4:2005 §5.1.3 and Table 5: Figure 1 puts 64XX to 66XX in the execution-error
     // group and Table 5 lists 66XX as "Security-related issues". 67XX is the first checking error.
     for sw2 in [0x00u8, 0x01, 0x80, 0xFF] {
         assert_eq!(

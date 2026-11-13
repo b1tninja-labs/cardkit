@@ -18,11 +18,13 @@ pub enum Chaining {
 
 /// What to do when a command is answered `6Cxx`.
 ///
-/// Source: ISO/IEC 7816-4 clause 5 (not in corpus). SP 800-73-5 Part 2 never mentions `6Cxx`.
+/// Source: ISO/IEC 7816-4:2005 §5.1.3 (`6Cxx` aborts the process; the same command "may" be re-issued with SW2 as a
+/// short Le), ISO/IEC 7816-3:2006 §12.2.3. SP 800-73-5 Part 2 never mentions `6Cxx`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WrongLe {
-    /// Resend the same command once with Le = SW2 (`00` meaning 256). This executes the command
-    /// a second time unless the card rejected it before acting; see the crate README.
+    /// Resend the same command once with Le = SW2 (`00` meaning 256). `6Cxx` means the card aborted
+    /// the process with non-volatile memory unchanged (ISO/IEC 7816-4:2005 §5.1.3), so the first
+    /// attempt did not complete; see the crate README for what the standard leaves open.
     Resend,
     /// Return the `6Cxx` status to the caller and send nothing more.
     Report,
@@ -30,15 +32,18 @@ pub enum WrongLe {
 
 /// The class byte of the GET RESPONSE command.
 ///
-/// Source: SP 800-73-5 Part 2 Appendix A.4.1 Command 3 (CLA `00`), §4.2.6 (`00 C0 00 00 00` after
-/// a secure-messaging command whose CLA is `0C`); CCID 1.1 §5.1 `bClassGetResponse` and §6.1.10
-/// (`FFh` echoes the class byte of the APDU, any other value forces it).
+/// Source: ISO/IEC 7816-4:2005 §5.1.3 (after `61XX` GET RESPONSE may be issued with the same CLA) and §7.6.1
+/// (Table 81, CLA as in §5.1.1); SP 800-73-5 Part 2 Appendix A.4.1 Command 3 (CLA `00`), §4.2.6
+/// (`00 C0 00 00 00` after a secure-messaging command whose CLA is `0C`); CCID 1.1 §5.1
+/// `bClassGetResponse` and §6.1.10 (`FFh` echoes the class byte of the APDU, any other value
+/// forces it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GetResponseCla {
-    /// The CLA of the command just sent with the chaining bit cleared (`10` gives `00`, `1C`
-    /// gives `0C`). This is CCID's `FFh` behaviour. For a plain `00` command it equals the
-    /// `00` of SP 800-73-5 Part 2; for secure messaging (`0C`) Part 2 shows `00`, so use
-    /// [`Fixed`](Self::Fixed) there.
+    /// The CLA of the command just sent, unchanged. This is the rule of ISO/IEC 7816-4:2005
+    /// §5.1.3 and CCID's `FFh` behaviour. The last command of a chain already has the chaining
+    /// bit cleared, so a chain gives `00` after `10`...`00` and `0C` after `1C`...`0C`. For a
+    /// plain `00` command it equals the `00` of SP 800-73-5 Part 2; for secure messaging (`0C`)
+    /// Part 2 shows `00`, so use [`Fixed`](Self::Fixed) there.
     FollowCommand,
     /// Always this CLA, whatever the command used.
     Fixed(u8),

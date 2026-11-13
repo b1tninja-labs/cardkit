@@ -2,7 +2,7 @@
 
 use apdu_core::{
     Command, Form, Fragmenter, HEADER_LEN, MAX_CHUNK_LEN, Response, StatusClass, StatusWord,
-    clear_chaining, get_response_for,
+    get_response_for,
 };
 
 use crate::{Capabilities, Chaining, Error, GetResponseCla, Policy, Transmit, WrongLe};
@@ -44,7 +44,7 @@ impl<E> From<FormError> for Error<E> {
 /// fits (data up to 255, Le up to 256, total within `max_command`), else extended if the
 /// transport carries it and it fits, else the error of the last form tried.
 ///
-/// Source: ISO/IEC 7816-4 clause 5 (not in corpus) for the two length encodings, implemented by
+/// Source: ISO/IEC 7816-4:2005 §5.1 and ISO/IEC 7816-3:2006 §12.1.3 for the two length encodings, implemented by
 /// `apdu-core`; CCID 1.1 §5.1 for the transport's limit.
 fn single_form(command: &Command<'_>, caps: &Capabilities) -> Result<Form, FormError> {
     let mut error = FormError::TooLarge {
@@ -170,7 +170,7 @@ impl<T: Transmit> Link<'_, '_, T> {
         let mut rounds = 0usize;
         while !self.caps.reader_resolves {
             let get_cla = match policy.get_response_cla {
-                GetResponseCla::FollowCommand => clear_chaining(cla),
+                GetResponseCla::FollowCommand => cla,
                 GetResponseCla::Fixed(fixed) => fixed,
             };
             let Some(next) = get_response_for(get_cla, status) else {
@@ -236,7 +236,7 @@ impl<T: Transmit> Link<'_, '_, T> {
 /// SW2 of `61xx` or `6Cxx` as an Le: `00` is 256.
 ///
 /// Source: SP 800-73-5 Part 2 Table 24 comment and §4.2.6 (`61 00` means 256 or more bytes);
-/// ISO/IEC 7816-4 clause 5 (not in corpus) for `6Cxx`.
+/// ISO/IEC 7816-4:2005 §5.1.3 for `6Cxx` and `61xx` (SW2 is a short Le, `00` meaning 256, ISO/IEC 7816-3:2006 §12.2.3).
 fn le_from_sw2(sw2: u8) -> u32 {
     if sw2 == 0 { 256 } else { u32::from(sw2) }
 }
@@ -262,8 +262,8 @@ fn le_from_sw2(sw2: u8) -> u32 {
 ///
 /// Source: SP 800-73-5 Part 2 §3 and Table 2 (chaining), Table 24 and Appendix A.3 and A.4.1
 /// (chained GENERAL AUTHENTICATE, `61 08` followed by `00 C0 00 00 08`); CCID 1.1 §7.3 (who sends
-/// GET RESPONSE at each exchange level); `6Cxx` and the chaining protocol itself are ISO/IEC
-/// 7816-4 clauses 5 and 7 (not in corpus).
+/// GET RESPONSE at each exchange level); `6Cxx`, `61xx` and chaining are ISO/IEC 7816-4:2005 §5.1.3 and
+/// §5.1.1.1, GET RESPONSE is §7.6.1.
 ///
 /// # Errors
 ///

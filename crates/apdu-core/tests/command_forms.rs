@@ -237,7 +237,7 @@ fn a_longer_buffer_is_left_untouched_past_the_length_returned() {
     assert_eq!(&buf[5..], &[0xEE; 7]);
 }
 
-// ---- parse side (ISO/IEC 7816-4 length decoding, not in corpus) ----
+// ---- parse side (ISO/IEC 7816-3:2006 §12.1.3 length decoding, Table 13) ----
 
 #[test]
 fn parse_every_short_case() {
@@ -353,5 +353,25 @@ fn encode_then_parse_agrees_on_every_form_and_case() {
             };
             assert_eq!(Command::parse(&wire).unwrap(), (c, seen));
         }
+    }
+}
+
+#[test]
+fn parse_rejects_extended_lc_zero_even_when_the_rest_looks_like_a_case_4e() {
+    // constructed. ISO/IEC 7816-3:2006 §12.1.3 (cases 3E, 4E): the extended Lc is `00` followed by
+    // two bytes not `0000`. `00 00 00` then two more bytes would read as a case 4E with no data if
+    // the zero Lc were let through; the decoding table makes it an invalid command APDU.
+    for body in [
+        vec![0x00, 0x00, 0x00, 0x01, 0x00],
+        vec![0x00, 0x00, 0x00, 0x00, 0x00],
+        vec![0x00, 0x00, 0x00, 0xAA],
+    ] {
+        let mut apdu = vec![0x00, 0xCA, 0x01, 0x02];
+        apdu.extend(body);
+        assert_eq!(
+            Command::parse(&apdu),
+            Err(Error::BadCommandLength),
+            "{apdu:02X?}"
+        );
     }
 }

@@ -79,10 +79,11 @@ assert_eq!(reply.data, [1, 2]);
   host-resolves (`false`). A PC/SC transport cannot know the level (PC/SC does not expose it; `PC/SC (not in
   corpus)`, `[unread]`) and leaves it `false`.
 - **GET RESPONSE class.** The notes do not say. SP 800-73-5 Part 2 shows `00 C0 ...` in every example, including
-  Table 25 and §4.2.6, where the command it follows has CLA `0C` (secure messaging). The brief asked for the
-  command's CLA with the chaining bit cleared; that is the default (`GetResponseCla::FollowCommand`, which is what
-  CCID's `bClassGetResponse = FFh` does) and it equals `00` for a plain command and for a chain, but sends `0C C0`
-  after a `0C` command, which the standard does not. Use `GetResponseCla::Fixed(0x00)` for secure messaging.
+  Table 25 and §4.2.6, where the command it follows has CLA `0C` (secure messaging). The default
+  (`GetResponseCla::FollowCommand`) sends the CLA of the command unchanged, which is the rule of ISO/IEC
+  7816-4:2005 §5.1.3 and what CCID's `bClassGetResponse = FFh` does. It equals `00` for a plain command and for a
+  finished chain (the last command of a chain has bit 5 clear), but sends `0C C0` after a `0C` command, which
+  SP 800-73-5 Part 2 does not. Use `GetResponseCla::Fixed(0x00)` for secure messaging.
 - **Chunks are always short.** A chain uses short commands of at most 255 data bytes even on an extended-capable
   transport; extended chunks of up to 65535 bytes are not used (the data of a command over 65535 bytes on such a
   transport is chained in 255-byte pieces).
@@ -99,27 +100,29 @@ assert_eq!(reply.data, [1, 2]);
   RESPONSE or resent a `6Cxx`: it sees the final status and does nothing.
 - **GET RESPONSE is not repeated.** The card holds its pending output until the next command; this crate sends each
   GET RESPONSE once and never again. A GET RESPONSE whose response was lost cannot be re-fetched safely
-  (ISO/IEC 7816-4 clause 7, not in corpus). A failed exchange must be restarted from the command.
+  (ISO/IEC 7816-4:2005 §7.6.1 does not say). A failed exchange must be restarted from the command.
 - **The command is not idempotent in general.** A chain re-executes on restart; SP 800-73-5 Part 2 §3.2.4 says an
   interrupted GENERAL AUTHENTICATE chain has no effect on the card. After `6Cxx` the command is sent a SECOND time,
-  with a different Le. That is safe for a read (GET DATA) and for a card that rejects a wrong Le before acting,
-  which is what the T=0 case 2 sequences of CCID 1.1 §7.3 show for a case 2 read. The corpus does not say whether
-  a card may execute a command and then answer `6Cxx` (ISO/IEC 7816-3 and -4, not in corpus). For a command with
-  side effects (PUT DATA, GENERATE, a signature) set `WrongLe::Report` and handle `6Cxx` yourself.
+  with a different Le. `6Cxx` means the card aborted the process, and ISO/IEC 7816-4:2005 §5.1.3 says non-volatile
+  memory is unchanged for every SW1 `6X` except `63` and `65`, so the first attempt did not change it; ISO/IEC
+  7816-3:2006 §12.2.1 (Table 14) also calls it "process aborted". The standards are silent on volatile state and on
+  work a card may have done before aborting (a signature computed and discarded, a counter in RAM). For a command
+  with such side effects set `WrongLe::Report` and handle `6Cxx` yourself.
 - **Chaining is caller-controlled.** `Chaining::Never` guarantees a command is never split; one that needs it fails
   with `ChainingNotAllowed` before anything is sent.
 
 ## Sources
 
-SP 800-73-5 Part 2 and CCID 1.1 were read. ISO/IEC 7816-3, -4 and the PC/SC specification were not available; every
-rule whose only source is one of them is anchored `ISO/IEC 7816-4 <clause> (not in corpus)` or `PC/SC (not in
-corpus)` and is `[unread]` in the roadmap, with `Settled by:` naming what would settle it.
+SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 through the
+primarysource `iso` collection (7816-4 has later editions; which is current is not recorded). The PC/SC specification
+was not available: the one rule that needs it is anchored `PC/SC (not in corpus)` and is `[unread]` in the roadmap.
+Rows read against ISO that could not be promoted say why.
 
 ## Mutations
 
 `ROADMAP.md` cites mutation ids. Each was applied once to `src/`, the edit confirmed by printing the changed line,
 `cargo test -p apdu-exchange --no-fail-fast` run, a test seen to fail, and the file restored from a copy kept
-outside the repository and checked with `diff`. `M21` was not used.
+outside the repository and checked with `diff`. `M21` was not used. `M30` is the break of the corrected GET RESPONSE class rule.
 
 | Id | The break |
 |---|---|
@@ -131,7 +134,7 @@ outside the repository and checked with `diff`. `M21` was not used.
 | M6 | a second `6Cxx` is not an error |
 | M7 | ignore `reader_resolves` in the `61xx` loop |
 | M8 | GET RESPONSE bound off by one |
-| M9 | GET RESPONSE keeps the chaining bit in CLA |
+| M9 | GET RESPONSE keeps the chaining bit in CLA (retired: the code it broke was replaced, see M30) |
 | M10 | ignore `Chaining::Never` |
 | M11 | output buffer: a piece that exactly fits is refused |
 | M12 | never choose the extended form |
@@ -151,3 +154,22 @@ outside the repository and checked with `diff`. `M21` was not used.
 | M27 | a command of exactly `max_command` bytes does not fit |
 | M28 | chunk of 254 instead of 255 |
 | M29 | SW2 `00` of `61xx` taken as Le 0 |
+| M30 | GET RESPONSE clears the chaining bit of the command CLA (the behaviour before the correction) |
+
+## Corrections from ISO/IEC 7816
+
+Read against ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 (the primarysource `iso` collection; later editions of 7816-4
+exist and the current one is not recorded):
+
+- **GET RESPONSE carries the same CLA as the command.** `GetResponseCla::FollowCommand` cleared bit 5 of the command
+  CLA. ISO/IEC 7816-4:2005 §5.1.3 says GET RESPONSE after `61XX` uses the same CLA, §5.1.1 makes bit 5 a chaining
+  flag only in `00` to `1F` and `40` to `7F`, and ISO/IEC 7816-3:2006 §12.2.1 keeps the chaining CLA on every TPDU of
+  a non-last chain pair. Clearing the bit therefore altered proprietary-class bytes (`90` became `80`) and a caller
+  CLA with bit 5 set. Now the CLA is sent unchanged; for a finished chain and a plain `00` or `0C` command the bytes
+  on the wire are the same as before. Test `traffic::get_response_carries_the_same_cla_as_the_command` failed on the
+  old code (written first) and fails under `M30`. The API is unchanged; the variant name and its documentation now
+  say "unchanged".
+- **The `6Cxx` idempotence note.** The README said the corpus does not say whether a card may execute a command and
+  then answer `6Cxx`. It does say the process is aborted and non-volatile memory unchanged; see Idempotence above.
+- **Not a correction, a tension.** SP 800-73-5 Part 2 sends `00 C0` after a `0C` command; ISO/IEC 7816-4:2005 §5.1.3
+  says the same CLA. The PIV profile and the base standard disagree on that point; `Fixed(0x00)` follows the profile.

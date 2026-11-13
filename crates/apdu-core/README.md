@@ -8,8 +8,9 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
   returns the number of bytes written, or an `Error`; nothing is written unless the whole APDU fits.
 - It does not transmit, does not follow `61xx` or `6Cxx`, and has no PIV names. Those belong to `apdu-exchange`
   and `piv-model`.
-- Sources: SP 800-73-5 Part 2 and CCID 1.1 were read. ISO/IEC 7816-4 was not available: every rule whose only
-  source is ISO/IEC 7816-4 is anchored `ISO/IEC 7816-4 <clause> (not in corpus)` and is `[unread]` in the roadmap.
+- Sources: SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 through the
+  primarysource `iso` collection (7816-4 has later editions; which is current is not recorded). Anchors name the
+  edition, `ISO/IEC 7816-4:2005 §x`.
 
 ## Public API (names)
 
@@ -53,9 +54,9 @@ assert_eq!(sizes, [5 + 255, 5 + 45 + 1]);
    words it). `get_response_for` converts it to a Le.
 5. **Warnings, execution errors and checking errors keep SW1 and SW2** (`Warning { sw1, sw2 }`, ...), not a
    second enum of ISO sub-meanings. Only `63Cx` is split out, as `Counter`.
-6. **The chaining helpers are plain bit operations on CLA.** They do not check the class range, where ISO
-   gives bit 5 another meaning for the further-interindustry class bytes (`ISO/IEC 7816-4 clause 5`, not in
-   corpus).
+6. **The chaining helpers are plain bit operations on CLA.** They do not check the class range. In ISO/IEC
+   7816-4:2005 §5.1.1 bit 5 is the chaining flag in `00` to `1F` and `40` to `7F`; it is reserved in `20` to `3F`
+   and application-defined in the proprietary `80` to `FE`.
 7. **Fragmenter chunks are short-form.** The chunk length is 1..=255; a longer chunk would need the extended
    form, which is what extended APDUs are for. A chunk length of 0 is `InvalidChunkLen`.
 8. **The notes list "6C" under "SW classification" with "63Cx retry helper".** There is no retry helper: `63Cx` is
@@ -89,6 +90,12 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M10 | GET RESPONSE INS `C0` changed to `C2` | `response_status::get_response_builds_00_c0_00_00_le` |
 | M11 | extended Lc written little endian | `command_forms::extended_lc_is_big_endian`, `extended_case_3_data_only` |
 | M12 | last-chunk test `<=` changed to `<` (empty trailing chunk) | `chaining::exactly_510_bytes_has_no_empty_trailing_chunk`, `exactly_255_bytes_is_one_unchained_command` |
+| M13 | the short-Lc-zero arm of `Command::parse` removed | `command_forms::parse_rejects_malformed_input` |
+| M14 | an extended case 3E parsed with `Form::Short` | `command_forms::parse_every_extended_case`, `parse_ambiguity_resolved_by_first_body_byte`, `encode_then_parse_agrees_on_every_form_and_case` |
+| M15 | `63xx` no longer a warning (`62` only) | `response_status::classification_table`, `status::tests::counter_is_checked_before_the_generic_63_warning` |
+| M16 | `6Cxx` exact Le off by one | `response_status::classification_table` |
+| M17 | the extended-Lc-zero check removed | `command_forms::parse_rejects_extended_lc_zero_even_when_the_rest_looks_like_a_case_4e` |
+| M18 | a command shorter than 4 bytes reports `BadCommandLength` | `command_forms::parse_rejects_malformed_input` |
 
 ## Corrections from ISO/IEC 7816
 
@@ -100,3 +107,11 @@ not recorded):
   `response_status::sw1_66_is_an_execution_error_with_the_rest_of_64_to_66` and the `0x6600` row of
   `classification_table`, which both failed on the old code. Found by a settle agent that wrote the failing test
   first; the clause was read again before the code was changed.
+- **The class-byte limit of the chaining helpers was misdescribed.** The doc comment on `CHAINING_BIT`, this README
+  and the roadmap said bit 5 is chaining only in `0x` to `3x` and belongs to the channel and secure-messaging
+  field in `4x` to `7x`. §5.1.1 Table 3 says bit 5 is the chaining flag in `40` to `7F` too (bit 6 is secure
+  messaging, bits 4 to 1 the channel). Documentation only; behaviour unchanged. No test can fail on a comment.
+- **A test gap in the zero extended Lc.** With the check removed (mutation `M17`) every existing test still passed,
+  because none had `00 00 00` and two more bytes. Added
+  `command_forms::parse_rejects_extended_lc_zero_even_when_the_rest_looks_like_a_case_4e` (ISO/IEC 7816-3:2006
+  §12.1.3: the extended Lc is not `0000`). The code was already right; the test gap was closed.

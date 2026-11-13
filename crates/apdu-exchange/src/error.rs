@@ -16,8 +16,8 @@ pub enum Error<E> {
     /// form the transport allows, data too long, a buffer too small, or a response shorter than
     /// two bytes.
     ///
-    /// Source: SP 800-73-5 Part 2 §3.1.2 (a response ends in `SW1-SW2`); ISO/IEC 7816-4 clause 5
-    /// (not in corpus) for the length limits.
+    /// Source: SP 800-73-5 Part 2 §3.1.2 (a response ends in `SW1-SW2`); ISO/IEC 7816-4:2005 §5.1
+    /// for the length limits.
     Apdu(apdu_core::Error),
     /// The encoded command is larger than [`Capabilities::max_command`](crate::Capabilities).
     ///
@@ -52,7 +52,8 @@ pub enum Error<E> {
     },
     /// The card answered `6Cxx` again to the resent command. Not retried a second time.
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus); the single retry is this crate's.
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3 says the same command "may" be re-issued after `6Cxx` and is silent on a
+    /// second `6Cxx`; the single retry is this crate's.
     RepeatedWrongLe {
         /// SW2 of the second `6Cxx`.
         sw2: u8,

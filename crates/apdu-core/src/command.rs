@@ -11,31 +11,34 @@ pub const HEADER_LEN: usize = 4;
 /// Largest command data length in the short form: Lc is one byte.
 ///
 /// Source: SP 800-73-5 Part 2 §4.2.4 (the first chained APDU carries "the first 255 bytes");
-/// ISO/IEC 7816-4 clause 5 (not in corpus).
+/// ISO/IEC 7816-4:2005 §5.1 (short Lc: one byte, `01` to `FF`, encodes Nc 1 to 255); ISO/IEC 7816-3:2006 §12.1.3 (cases 3S, 4S).
 pub const SHORT_MAX_LC: usize = 255;
 
 /// Largest expected response length in the short form: Le is one byte and `00` means 256.
 ///
 /// Source: SP 800-73-5 Part 2 Table 24 (comment: Le `'00'` is a length of 256 bytes);
-/// ISO/IEC 7816-4 clause 5 (not in corpus).
+/// ISO/IEC 7816-4:2005 §5.1 (short Le: `00` means Ne is 256); ISO/IEC 7816-3:2006 §12.1.3 (cases 2S, 4S).
 pub const SHORT_MAX_LE: u32 = 256;
 
 /// Largest command data length in the extended form: Lc is `00` followed by two bytes.
 ///
-/// Source: ISO/IEC 7816-4 clause 5 (not in corpus). Cross-check: CCID 1.1 §5.1
+/// Source: ISO/IEC 7816-4:2005 §5.1 (extended Lc: `00` then two bytes not `0000`, Nc 1 to 65 535);
+/// ISO/IEC 7816-3:2006 §12.1.3 (cases 3E, 4E). Cross-check: CCID 1.1 §5.1
 /// (`dwMaxCCIDMessageLength`, extended APDU level) bounds a message at 65544 bytes, which is
 /// 4 + 3 + 65535 + 2.
 pub const EXTENDED_MAX_LC: usize = 65_535;
 
 /// Largest expected response length in the extended form: Le is two bytes and `0000` means 65536.
 ///
-/// Source: ISO/IEC 7816-4 clause 5 (not in corpus).
+/// Source: ISO/IEC 7816-4:2005 §5.1 (extended Le: `0000` means Ne is 65 536); ISO/IEC 7816-3:2006 §12.1.3 (cases 2E, 4E).
 pub const EXTENDED_MAX_LE: u32 = 65_536;
 
 /// Which length encoding a command APDU uses.
 ///
 /// Source: CCID 1.1 §3.2.2 ("short APDU" and "extended APDU", defined in ISO/IEC 7816-4 §5.3.2);
-/// layout of the extended form: ISO/IEC 7816-4 clause 5 (not in corpus).
+/// layout of the extended form: ISO/IEC 7816-4:2005 §5.1 and ISO/IEC 7816-3:2006 §12.1.3. Both say that short and extended
+/// length fields are never mixed in one command, and that extended fields are for cards that state
+/// the capability (default: short only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
     /// One-byte Lc (1..=255) and one-byte Le (`00` is 256).
@@ -74,7 +77,7 @@ impl Form {
 /// The four short cases (SP 800-73-5 Part 2 §3 command syntaxes; CCID 1.1 §7.3 sequence cases):
 /// no data and no Le (case 1), Le only (case 2), data only (case 3), data and Le (case 4).
 ///
-/// Source: ISO/IEC 7816-4 clause 5 (not in corpus), with the short-form byte layout shown by
+/// Source: ISO/IEC 7816-4:2005 §5.1 and ISO/IEC 7816-3:2006 §12.1.2 (the four cases), with the short-form byte layout shown by
 /// CCID 1.1 §7.3 and the worked commands of SP 800-73-5 Part 2 Appendix A.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Command<'a> {
@@ -246,8 +249,11 @@ impl<'a> Command<'a> {
     /// Anything else, including a short Lc of 0 (B = 2, `b1` = 0), is [`Error::BadCommandLength`].
     /// An extended command that would also fit the short form parses as extended.
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus). Checked against the worked commands of
-    /// SP 800-73-5 Part 2 Appendix A, all of which are short.
+    /// Source: ISO/IEC 7816-3:2006 §12.1.3 (Table 13, the seven cases 1, 2S, 3S, 4S, 2E, 3E, 4E; any other
+    /// byte string is invalid), read in the primarysource `iso` collection; ISO/IEC 7816-4:2005 §5.1 for the
+    /// field definitions. Checked against the worked commands of SP 800-73-5 Part 2 Appendix A,
+    /// all of which are short. A header-only command is case 1, which the standard does not
+    /// tie to either length form; [`Form::Short`] is this crate's label for it.
     ///
     /// # Errors
     ///

@@ -65,7 +65,9 @@ impl StatusWord {
     /// "SW2 encodes the number of response data bytes still available"; `63 CX` "X indicates
     /// the number of further allowed retries"). The grouping `64xx` to `66xx` as execution errors
     /// and `67xx` to `6Fxx` as checking errors is ISO/IEC 7816-4:2005 §5.1.3, Figure 1. The meaning
-    /// of `6Cxx` is ISO/IEC 7816-4 clause 5 (not yet read here); SP 800-73-5 Part 2 never uses `6Cxx`.
+    /// of `6Cxx` is ISO/IEC 7816-4:2005 §5.1.3 (Table 5; SW2 is the exact number of available bytes, a short Le) and
+    /// ISO/IEC 7816-3:2006 §12.2.3 (T=0 case 2S.3, where `00` means 256); SP 800-73-5 Part 2 never
+    /// uses `6Cxx`. `62xx`/`63xx` as warnings and `63Cx` as a counter are ISO/IEC 7816-4:2005 §5.1.3 (Tables 5 and 6).
     #[must_use]
     pub const fn class(self) -> StatusClass {
         let (sw1, sw2) = (self.sw1(), self.sw2());
@@ -104,7 +106,8 @@ impl fmt::Display for StatusWord {
 
 /// The generic ISO reading of a [`StatusWord`]; see [`StatusWord::class`] for the table.
 ///
-/// Source: see [`StatusWord::class`]. `[unread]` for everything but `9000`, `61xx` and `63Cx`.
+/// Source: see [`StatusWord::class`]; every grouping is ISO/IEC 7816-4:2005 §5.1.3, Figure 1 and
+/// Table 5 (later editions of 7816-4 exist and the current one is not recorded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusClass {
     /// `9000`: normal processing.
@@ -123,7 +126,9 @@ pub enum StatusClass {
     /// non-volatile memory is unchanged (62) or changed (63).
     ///
     /// Source: SP 800-73-5 Part 2 §3.2.1 (`63 00` "Verification failed"); the grouping is
-    /// ISO/IEC 7816-4 clause 5 (not in corpus).
+    /// ISO/IEC 7816-4:2005 §5.1.3 (Table 5: `62` memory unchanged, `63` memory changed; Table 6 lists `63Cx` as
+    /// a counter from 0 to 15). The standard prohibits warnings in the response to a command that
+    /// is not the last of a chain.
     Warning {
         /// First status byte, `62` or `63`.
         sw1: u8,
@@ -139,19 +144,22 @@ pub enum StatusClass {
         /// The low nibble of SW2.
         remaining: u8,
     },
-    /// `64xx` or `65xx`: execution error (ISO: memory unchanged for 64, changed for 65).
+    /// `64xx` to `66xx`: execution error (ISO: memory unchanged for 64 and 66, changed for 65;
+    /// `66` is "security-related issues").
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus).
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3, Figure 1 and Table 5.
     ExecutionError {
-        /// First status byte, `64` or `65`.
+        /// First status byte, `64` to `66`.
         sw1: u8,
         /// Second status byte.
         sw2: u8,
     },
     /// `6Cxx`: wrong Le; resend the command with Le equal to `exact_le` (raw SW2, `0` is 256).
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus). SP 800-73-5 Part 2 never uses it;
-    /// CCID 1.1 §7.3 shows `6C XX` in its T=0 sequences.
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3 (`6CXX`: process aborted, wrong Le, SW2 is the exact number of
+    /// available bytes; the same command may be re-issued with SW2 as a short Le); ISO/IEC
+    /// 7816-3:2006 §12.2.1 and §12.2.3 (T=0; the card should not use it for cases 1 and 3).
+    /// SP 800-73-5 Part 2 never uses it; CCID 1.1 §7.3 shows `6C XX` in its T=0 sequences.
     WrongLength {
         /// SW2 as received.
         exact_le: u8,
@@ -161,7 +169,7 @@ pub enum StatusClass {
     /// is in `sw1` and `sw2`.
     ///
     /// Source: SP 800-73-5 Part 2 uses `6982`, `6983`, `6A80`, `6A81`, `6A82`, `6A86` as command
-    /// results (§3.1 to §3.3); the grouping is ISO/IEC 7816-4 clause 5 (not in corpus).
+    /// results (§3.1 to §3.3); the grouping is ISO/IEC 7816-4:2005 §5.1.3, Figure 1 (`67XX` to `6FXX`).
     CheckingError {
         /// First status byte, `67` to `6F`.
         sw1: u8,

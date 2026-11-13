@@ -4,8 +4,10 @@
 //!
 //! * `SP 800-73-5 Part 2 §x` is NIST SP 800-73-5 Part 2 (July 2024), read from the corpus.
 //! * `CCID 1.1 §x` is the USB *Smart Card CCID Specification* Rev 1.1, read from the corpus.
-//! * `ISO/IEC 7816-4 clause x (not in corpus)` and `PC/SC (not in corpus)` mark a rule whose only
-//!   source was NOT available when this crate was written; the roadmap lists those as `[unread]`.
+//! * `ISO/IEC 7816-4:2005 §x` and `ISO/IEC 7816-3:2006 §x` are read in the primarysource `iso`
+//!   collection (later editions of 7816-4 exist and the current one is not recorded).
+//!   `PC/SC (not in corpus)` marks a rule whose only source was NOT available; the roadmap lists
+//!   those as `[unread]`.
 //!
 //! # Layout
 //!

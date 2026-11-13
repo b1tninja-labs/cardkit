@@ -8,7 +8,8 @@ use crate::{Command, StatusClass, StatusWord};
 /// text of §3.2.4 point to Appendix A.4.1 Command 3 (`CLA '00'`, `INS 'C0'`, `P1 '00'`,
 /// `P2 '00'`, `Le` = "length of remaining response as indicated by previous SW1-SW2"), and
 /// Appendix A.3 shows `'00 C0 00 00 08'`; §4.2.6 shows `'00 C0 00 00 00'` and
-/// `'00 C0 00 00 xx'`. The command itself is defined in ISO/IEC 7816-4 clause 7 (not in corpus).
+/// `'00 C0 00 00 xx'`. The command itself is defined in ISO/IEC 7816-4:2005 §7.6.1 (Table 81: INS `C0`, P1-P2
+/// `0000`, no Lc and no data, Le present for Ne > 0) and listed in §5.1.2 (Table 4).
 pub const GET_RESPONSE_INS: u8 = 0xC0;
 
 /// Builds `CLA C0 00 00 Le`, case 2 short or extended depending on `le`.
@@ -19,7 +20,7 @@ pub const GET_RESPONSE_INS: u8 = 0xC0;
 /// (SP 800-73-5 Part 2 §4.2.6: `'00 C0 00 00 00'` requests the next 256 bytes).
 ///
 /// Source: SP 800-73-5 Part 2 Appendix A.4.1 Command 3; the meaning of INS `C0` is ISO/IEC
-/// 7816-4 clause 7 (not in corpus).
+/// ISO/IEC 7816-4:2005 §7.6.1 (Table 81).
 #[must_use]
 pub const fn get_response(cla: u8, le: u32) -> Command<'static> {
     Command::new(cla, GET_RESPONSE_INS, 0x00, 0x00).with_le(le)

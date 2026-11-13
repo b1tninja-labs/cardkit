@@ -10,7 +10,7 @@ pub enum Error {
     /// The command data is longer than the chosen [`Form`](crate::Form) can carry
     /// (255 bytes short, 65535 extended).
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus); the short limit also follows from the
+    /// Source: ISO/IEC 7816-4:2005 §5.1 (Nc up to 255 short, 65 535 extended); the short limit also follows from the
     /// 1-byte Lc of CCID 1.1 §7.3 and `Lc = 'FF'` in SP 800-73-5 Part 2 Table 24.
     DataTooLong {
         /// Length of the data supplied.
@@ -20,7 +20,8 @@ pub enum Error {
     },
     /// Le is 0 or larger than the chosen form allows (256 short, 65536 extended).
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus).
+    /// Source: ISO/IEC 7816-4:2005 §5.1 (Ne 1 to 256 short, 1 to 65 536 extended; the wire value zero means the
+    /// maximum, so Ne itself is never 0).
     LeOutOfRange {
         /// The Le supplied, as a byte count.
         le: u32,
@@ -36,13 +37,13 @@ pub enum Error {
     },
     /// A command APDU needs at least the 4 header bytes `CLA INS P1 P2`.
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus); SP 800-73-5 Part 2 §3 lists all four
+    /// Source: ISO/IEC 7816-3:2006 §12.1.1 (the header of four bytes is mandatory); SP 800-73-5 Part 2 §3 lists all four
     /// header bytes in every command syntax.
     CommandTooShort,
     /// The bytes after the header do not match any of the ISO command cases, so the
     /// length-decoding rule cannot be applied.
     ///
-    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus).
+    /// Source: ISO/IEC 7816-3:2006 §12.1.3 (Table 13: any other command APDU is invalid).
     BadCommandLength,
     /// A response APDU needs at least the two status bytes `SW1 SW2`.
     ///
