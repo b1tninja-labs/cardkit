@@ -1,0 +1,36 @@
+//! Direct-USB CCID transport: the CCID bulk protocol over a pipe the caller supplies.
+//!
+//! The crate runs the command and response protocol of the USB *Smart Card CCID Specification*
+//! Rev 1.1 (cited `CCID 1.1 §x.y`) over a [`UsbBulk`] pipe and implements
+//! [`apdu_exchange::Transmit`], so [`apdu_exchange::exchange`] can drive a CCID reader without
+//! PC/SC. It does no I/O itself and does not allocate: the backend is a trait the caller
+//! implements, and every buffer is supplied by the caller. `unsafe` is forbidden by the workspace
+//! lint table.
+//!
+//! # Layout
+//!
+//! * [`UsbBulk`] is the pipe (plus the optional [`UsbInterrupt`] and [`UsbControl`]).
+//! * [`ReaderInfo`] reads the configuration descriptor: the CCID interface, its endpoints, the
+//!   exchange level, `dwMaxCCIDMessageLength`. [`SetupError`] says why a descriptor is refused.
+//! * [`Reader`] owns the slot and the `bSeq` counter, sends `IccPowerOn`, `IccPowerOff`,
+//!   `GetSlotStatus` and `XfrBlock`, checks every response and implements `Transmit`.
+//!   [`Error`] says why a command failed.
+//!
+//! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
+//! T=0 and T=1 engine (ISO/IEC 7816-3, not in corpus) and is refused with
+//! [`SetupError::UnsupportedExchangeLevel`]. ICCD readers are refused with
+//! [`SetupError::IccdInterface`].
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+mod bulk;
+mod error;
+mod info;
+mod reader;
+
+pub use bulk::{UsbBulk, UsbControl, UsbInterrupt};
+pub use error::{Error, SetupError};
+pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
+pub use reader::{DEFAULT_MAX_TIME_EXTENSIONS, Reader, SlotReport};

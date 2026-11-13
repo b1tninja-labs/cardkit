@@ -1,0 +1,24 @@
+[package]
+name = "ccid-usb"
+description = "Direct-USB CCID transport: runs the CCID bulk protocol over a caller-supplied UsbBulk pipe and implements apdu_exchange::Transmit; no I/O of its own, no allocation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme = "README.md"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The CCID message codec: Command, Response, Header, SlotStatus, Outcome, Limits.
+ccid-proto = { path = "../ccid-proto" }
+# The configuration descriptor walker, classify (CCID against ICCD) and CcidDescriptor::validate.
+usb-descriptors = { path = "../usb-descriptors" }
+# The Transmit trait this crate implements, and Capabilities, which it derives from dwFeatures.
+apdu-exchange = { path = "../apdu-exchange" }
+
+[dev-dependencies]
+# The command type `exchange` takes, for the end-to-end tests only.
+apdu-core = { path = "../apdu-core" }

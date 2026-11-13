@@ -1,0 +1,621 @@
+//! The reader: sequence numbers, the command and response loop, `Transmit`.
+
+use apdu_exchange::{Capabilities, Transmit};
+use ccid_proto::{
+    ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits, Outcome,
+    PowerSelect, Response, ResponseBody, abort_request_setup, outcome,
+};
+
+use crate::{ApduLevel, Error, ReaderInfo, SetupError, UsbBulk, UsbControl, UsbInterrupt};
+
+/// The default bound on time extensions per command. The bound is this crate's; CCID 1.1 §6.2.6
+/// sets none.
+pub const DEFAULT_MAX_TIME_EXTENSIONS: u32 = 32;
+
+/// How many unrelated Bulk-IN messages an ABORT waits through before it gives up. The bound is
+/// this crate's; CCID 1.1 §5.3.1 says the host discards responses of the aborted slot until the
+/// matching `RDR_to_PC_SlotStatus` arrives.
+const ABORT_DISCARD_LIMIT: u32 = 4;
+
+/// `wLevelParameter` of `PC_to_RDR_XfrBlock` at extended APDU level: the APDU begins and ends in
+/// this command. CCID 1.1 §6.1.4.
+const LEVEL_BEGINS_AND_ENDS: u16 = 0x0000;
+/// The command APDU begins here and continues in the next `XfrBlock`. CCID 1.1 §6.1.4.
+const LEVEL_BEGINS_CONTINUES: u16 = 0x0001;
+/// This `abData` continues a command APDU and ends it. CCID 1.1 §6.1.4.
+const LEVEL_CONTINUES_ENDS: u16 = 0x0002;
+/// This `abData` continues a command APDU and another block follows. CCID 1.1 §6.1.4.
+const LEVEL_CONTINUES_MORE: u16 = 0x0003;
+/// Empty `abData`: the continuation of the response APDU is expected in the next `DataBlock`.
+/// CCID 1.1 §6.1.4.
+const LEVEL_RESPONSE_WANTED: u16 = 0x0010;
+
+/// `bChainParameter` of `RDR_to_PC_DataBlock` at extended APDU level: the response begins and ends
+/// here. CCID 1.1 §6.2.1.
+const CHAIN_BEGINS_AND_ENDS: u8 = 0x00;
+/// The response begins here and continues. CCID 1.1 §6.2.1.
+const CHAIN_BEGINS_CONTINUES: u8 = 0x01;
+/// This `abData` continues the response and ends it. CCID 1.1 §6.2.1.
+const CHAIN_CONTINUES_ENDS: u8 = 0x02;
+/// This `abData` continues the response and another block follows. CCID 1.1 §6.2.1.
+const CHAIN_CONTINUES_MORE: u8 = 0x03;
+/// Empty `abData`: the continuation of the command APDU is expected in the next `XfrBlock`.
+/// CCID 1.1 §6.2.1.
+const CHAIN_SEND_NEXT: u8 = 0x10;
+
+/// `bStatus` and `bClockStatus` of a `RDR_to_PC_SlotStatus`, read. CCID 1.1 §6.2.2, §6.2.6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotReport {
+    /// `bmICCStatus`, bits 1..0 of `bStatus`. CCID 1.1 §6.2.6, Table 6.2-3.
+    pub icc_status: IccStatus,
+    /// `bClockStatus`, offset 9. CCID 1.1 §6.2.2.
+    pub clock_status: ClockStatus,
+}
+
+/// What `command` leaves behind: the final answer to one command, still in the scratch buffer.
+#[derive(Clone, Copy, Debug)]
+struct Reply {
+    icc_status: IccStatus,
+    clock_status: ClockStatus,
+    chain: u8,
+    data_len: usize,
+}
+
+/// A CCID reader behind a [`UsbBulk`] pipe.
+///
+/// Owns the slot number and the `bSeq` counter, verifies what comes back and implements
+/// [`Transmit`]. One command is in flight at a time (CCID 1.1 §3.1.3: a slot takes one command at
+/// a time; this type also never queues across slots).
+///
+/// The `scratch` buffer, supplied by the caller, holds the one CCID message being sent or
+/// received (a command is sent before its answer is read, so one buffer serves both). It should
+/// be at least [`ReaderInfo::max_message_length`] bytes: an incoming message larger than the
+/// buffer is the backend's error (see [`UsbBulk`]).
+#[derive(Debug)]
+pub struct Reader<'b, U> {
+    usb: U,
+    info: ReaderInfo,
+    scratch: &'b mut [u8],
+    slot: u8,
+    seq: u8,
+    max_time_extensions: u32,
+}
+
+impl<'b, U: UsbBulk> Reader<'b, U> {
+    /// A reader on slot 0 with sequence number 0 and [`DEFAULT_MAX_TIME_EXTENSIONS`].
+    pub fn new(usb: U, info: ReaderInfo, scratch: &'b mut [u8]) -> Self {
+        Self {
+            usb,
+            info,
+            scratch,
+            slot: 0,
+            seq: 0,
+            max_time_extensions: DEFAULT_MAX_TIME_EXTENSIONS,
+        }
+    }
+
+    /// Parses `configuration` with [`ReaderInfo::from_configuration`] and builds the reader.
+    /// `usb` is dropped when the descriptor is refused; parse first with `ReaderInfo` if the
+    /// backend must survive that.
+    ///
+    /// # Errors
+    ///
+    /// See [`ReaderInfo::from_configuration`].
+    pub fn from_configuration(
+        usb: U,
+        configuration: &[u8],
+        scratch: &'b mut [u8],
+    ) -> Result<Self, SetupError> {
+        Ok(Self::new(
+            usb,
+            ReaderInfo::from_configuration(configuration)?,
+            scratch,
+        ))
+    }
+
+    /// What the descriptor said about this reader.
+    #[must_use]
+    pub fn info(&self) -> &ReaderInfo {
+        &self.info
+    }
+
+    /// The slot commands go to.
+    #[must_use]
+    pub fn slot(&self) -> u8 {
+        self.slot
+    }
+
+    /// Selects the slot commands go to.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::SlotOutOfRange`] above `bMaxSlotIndex` (CCID 1.1 §5.1).
+    pub fn set_slot(&mut self, slot: u8) -> Result<(), SetupError> {
+        if slot > self.info.max_slot_index {
+            return Err(SetupError::SlotOutOfRange {
+                slot,
+                max_slot_index: self.info.max_slot_index,
+            });
+        }
+        self.slot = slot;
+        Ok(())
+    }
+
+    /// The `bSeq` the next command will carry. CCID 1.1 §3.1.3, §6.1.
+    #[must_use]
+    pub fn next_seq(&self) -> u8 {
+        self.seq
+    }
+
+    /// The bound on time extensions per command.
+    #[must_use]
+    pub fn max_time_extensions(&self) -> u32 {
+        self.max_time_extensions
+    }
+
+    /// Sets the bound on time extensions per command: the N+1th request for more time is
+    /// [`Error::TimeExtensionLimit`]. 0 refuses every one.
+    pub fn set_max_time_extensions(&mut self, limit: u32) {
+        self.max_time_extensions = limit;
+    }
+
+    /// Borrows the backend.
+    pub fn usb(&mut self) -> &mut U {
+        &mut self.usb
+    }
+
+    /// Gives the backend back.
+    #[must_use]
+    pub fn into_usb(self) -> U {
+        self.usb
+    }
+
+    /// The [`Capabilities`] `apdu-exchange` is told; see [`ReaderInfo::capabilities`].
+    #[must_use]
+    pub fn capabilities(&self) -> Capabilities {
+        self.info.capabilities()
+    }
+
+    /// `PC_to_RDR_IccPowerOn`: powers the slot and copies the ATR, untouched, into `atr`;
+    /// returns its length. The ATR is not parsed. CCID 1.1 §6.1.1, §6.2.1.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ResponseTooLarge`] when the ATR does not fit `atr`; otherwise see [`Error`].
+    pub fn power_on(
+        &mut self,
+        power: PowerSelect,
+        atr: &mut [u8],
+    ) -> Result<usize, Error<U::Error>> {
+        let reply = self.command(CommandBody::IccPowerOn {
+            power_select: power,
+        })?;
+        self.copy_out(reply.data_len, atr, 0)
+    }
+
+    /// `PC_to_RDR_IccPowerOff`. CCID 1.1 §6.1.2, §6.2.2.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn power_off(&mut self) -> Result<SlotReport, Error<U::Error>> {
+        let reply = self.command(CommandBody::IccPowerOff)?;
+        Ok(reply.report())
+    }
+
+    /// `PC_to_RDR_GetSlotStatus`. CCID 1.1 §6.1.3, §6.2.2.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn slot_status(&mut self) -> Result<SlotReport, Error<U::Error>> {
+        let reply = self.command(CommandBody::GetSlotStatus)?;
+        Ok(reply.report())
+    }
+
+    /// Takes the sequence number for the next command and advances the counter, wrapping from
+    /// `FFh` to 00h. CCID 1.1 §6.1 (`bSeq` is 00-FFh).
+    fn take_seq(&mut self) -> u8 {
+        let seq = self.seq;
+        self.seq = seq.wrapping_add(1);
+        seq
+    }
+
+    /// The limits the response parser applies: the reader's own message size. CCID 1.1 §5.1.
+    fn limits(&self) -> Limits {
+        Limits {
+            max_message_len: usize::try_from(self.info.max_message_length).unwrap_or(usize::MAX),
+            ..Limits::default()
+        }
+    }
+
+    /// Reads one Bulk-IN transfer into the scratch buffer, skipping one stray ZLP.
+    fn read_message(&mut self) -> Result<usize, Error<U::Error>> {
+        let mut skipped = false;
+        loop {
+            let n = self.usb.bulk_in(self.scratch).map_err(Error::Transport)?;
+            if n > self.scratch.len() {
+                return Err(Error::TransportLength {
+                    reported: n,
+                    capacity: self.scratch.len(),
+                });
+            }
+            if n == 0 {
+                if skipped {
+                    return Err(Error::ZeroLengthTransfer);
+                }
+                skipped = true;
+                continue;
+            }
+            return Ok(n);
+        }
+    }
+
+    /// Encodes `cmd` into the scratch buffer and sends it.
+    fn send(&mut self, cmd: &Command<'_>) -> Result<(), Error<U::Error>> {
+        let capacity = self.scratch.len();
+        let n = cmd.encode_into(self.scratch).map_err(|e| match e {
+            ccid_proto::Error::BufferTooSmall { needed } => {
+                Error::BufferTooSmall { needed, capacity }
+            }
+            other => Error::Encode(other),
+        })?;
+        self.usb
+            .bulk_out(&self.scratch[..n])
+            .map_err(Error::Transport)
+    }
+
+    /// Sends one command and returns its final answer, following time extensions.
+    ///
+    /// Verifies `bSlot`, `bSeq` and the message type of every Bulk-IN message, treats
+    /// `bmCommandStatus` 2 as "read the next message for the same command" (CCID 1.1 §3.1.3,
+    /// §6.2.6), and maps status 1 and 3 to errors. The answer's data stays in the scratch buffer
+    /// at `HEADER_LEN..HEADER_LEN + data_len`.
+    fn command(&mut self, body: CommandBody<'_>) -> Result<Reply, Error<U::Error>> {
+        let cmd = Command {
+            slot: self.slot,
+            seq: self.take_seq(),
+            body,
+        };
+        self.send(&cmd)?;
+        let limits = self.limits();
+        let mut extensions = 0u32;
+        loop {
+            let n = self.read_message()?;
+            let response = Response::parse(&self.scratch[..n], &limits).map_err(|e| match e {
+                ccid_proto::Error::Truncated { needed, have } => {
+                    Error::Interrupted { needed, have }
+                }
+                other => Error::Frame(other),
+            })?;
+            if response.slot != cmd.slot {
+                return Err(Error::SlotMismatch {
+                    expected: cmd.slot,
+                    got: response.slot,
+                });
+            }
+            if response.seq != cmd.seq {
+                return Err(Error::SeqMismatch {
+                    expected: cmd.seq,
+                    got: response.seq,
+                });
+            }
+            let expected = cmd.body.response_type();
+            let got = response.body.message_type();
+            if got != expected {
+                return Err(Error::UnexpectedMessage { expected, got });
+            }
+            match outcome(response.status, response.error) {
+                Outcome::Ok => {
+                    let (chain, data_len, clock_status) = match response.body {
+                        ResponseBody::DataBlock {
+                            chain_parameter,
+                            data,
+                        } => (chain_parameter, data.len(), ClockStatus::Running),
+                        ResponseBody::SlotStatus { clock_status } => (0, 0, clock_status),
+                        _ => (0, 0, ClockStatus::Running),
+                    };
+                    return Ok(Reply {
+                        icc_status: response.status.icc_status(),
+                        clock_status,
+                        chain,
+                        data_len,
+                    });
+                }
+                Outcome::TimeExtension { .. } => {
+                    extensions += 1;
+                    if extensions > self.max_time_extensions {
+                        return Err(Error::TimeExtensionLimit {
+                            limit: self.max_time_extensions,
+                        });
+                    }
+                }
+                Outcome::Failed(kind) => {
+                    return Err(Error::CommandFailed {
+                        status: response.status,
+                        error: response.error,
+                        kind,
+                    });
+                }
+                Outcome::RfuStatus => return Err(Error::ReservedCommandStatus(response.status)),
+            }
+        }
+    }
+
+    /// Copies `len` data bytes of the message in the scratch buffer to `out[at..]`; returns the
+    /// new end.
+    fn copy_out(&self, len: usize, out: &mut [u8], at: usize) -> Result<usize, Error<U::Error>> {
+        let end = at.saturating_add(len);
+        if end > out.len() {
+            return Err(Error::ResponseTooLarge {
+                needed: end,
+                capacity: out.len(),
+            });
+        }
+        out[at..end].copy_from_slice(&self.scratch[HEADER_LEN..HEADER_LEN + len]);
+        Ok(end)
+    }
+
+    /// The most data one `XfrBlock` can carry here: the reader's message size, or the scratch
+    /// buffer if that is smaller, minus the header.
+    fn block_room(&self) -> usize {
+        let message = usize::try_from(self.info.max_message_length)
+            .unwrap_or(usize::MAX)
+            .min(self.scratch.len());
+        message.saturating_sub(HEADER_LEN)
+    }
+
+    /// Sends the command APDU in as many `XfrBlock`s as the reader's message size needs, at
+    /// extended APDU level. CCID 1.1 §6.1.4 (`wLevelParameter`), §6.2.1 (`bChainParameter` 10h
+    /// after every block but the last). Returns the reply to the last block.
+    fn send_chained(&mut self, command: &[u8], room: usize) -> Result<Reply, Error<U::Error>> {
+        let mut sent = 0;
+        loop {
+            let remaining = command.len() - sent;
+            let take = remaining.min(room);
+            let first = sent == 0;
+            let last = take == remaining;
+            let level_parameter = match (first, last) {
+                (true, true) => LEVEL_BEGINS_AND_ENDS,
+                (true, false) => LEVEL_BEGINS_CONTINUES,
+                (false, false) => LEVEL_CONTINUES_MORE,
+                (false, true) => LEVEL_CONTINUES_ENDS,
+            };
+            let reply = self.command(CommandBody::XfrBlock {
+                bwi: 0,
+                level_parameter,
+                data: &command[sent..sent + take],
+            })?;
+            sent += take;
+            if last {
+                return Ok(reply);
+            }
+            if reply.chain != CHAIN_SEND_NEXT || reply.data_len != 0 {
+                return Err(Error::UnexpectedChain { chain: reply.chain });
+            }
+        }
+    }
+}
+
+impl Reply {
+    fn report(self) -> SlotReport {
+        SlotReport {
+            icc_status: self.icc_status,
+            clock_status: self.clock_status,
+        }
+    }
+}
+
+impl<U: UsbBulk> Transmit for Reader<'_, U> {
+    type Error = Error<U::Error>;
+
+    fn capabilities(&self) -> Capabilities {
+        self.info.capabilities()
+    }
+
+    /// One command APDU in, one response APDU out, by `PC_to_RDR_XfrBlock` and
+    /// `RDR_to_PC_DataBlock`. CCID 1.1 §6.1.4, §6.2.1, §7.3.
+    ///
+    /// At short APDU level the command must fit one message (`dwMaxCCIDMessageLength` minus 10).
+    /// At extended APDU level a larger command is sent in several blocks and a response that
+    /// arrives in several blocks is joined, with the `wLevelParameter` and `bChainParameter`
+    /// values of CCID 1.1 §6.1.4 and §6.2.1. The reader performs GET RESPONSE and answers `6Cxx`
+    /// itself at both levels (CCID 1.1 §7.3).
+    fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
+        let limit = self.info.max_data_per_message();
+        let extended = self.info.level == ApduLevel::Extended;
+        if !extended && command.len() > limit {
+            return Err(Error::CommandTooLarge {
+                needed: command.len(),
+                max: limit,
+            });
+        }
+
+        // At extended level the block is also limited by the scratch buffer, so a small buffer
+        // makes more blocks; at short level the command is one block or nothing.
+        let room = if extended { self.block_room() } else { limit };
+        let mut reply = if command.len() <= room {
+            self.command(CommandBody::XfrBlock {
+                bwi: 0,
+                level_parameter: LEVEL_BEGINS_AND_ENDS,
+                data: command,
+            })?
+        } else if room == 0 {
+            return Err(Error::BufferTooSmall {
+                needed: HEADER_LEN + 1,
+                capacity: self.scratch.len(),
+            });
+        } else {
+            self.send_chained(command, room)?
+        };
+
+        let mut got = 0;
+        let mut continuing = false;
+        loop {
+            // Below extended level bChainParameter is RFU and 00h. CCID 1.1 §6.2.1.
+            let chain = if extended {
+                reply.chain
+            } else {
+                CHAIN_BEGINS_AND_ENDS
+            };
+            let last = match (continuing, chain) {
+                (false, CHAIN_BEGINS_AND_ENDS) | (true, CHAIN_CONTINUES_ENDS) => true,
+                (false, CHAIN_BEGINS_CONTINUES) | (true, CHAIN_CONTINUES_MORE) => false,
+                _ => return Err(Error::UnexpectedChain { chain }),
+            };
+            if !last && reply.data_len == 0 {
+                return Err(Error::EmptyChainBlock);
+            }
+            got = self.copy_out(reply.data_len, response, got)?;
+            if last {
+                return Ok(got);
+            }
+            continuing = true;
+            reply = self.command(CommandBody::XfrBlock {
+                bwi: 0,
+                level_parameter: LEVEL_RESPONSE_WANTED,
+                data: &[],
+            })?;
+        }
+    }
+}
+
+impl<U: UsbControl> Reader<'_, U> {
+    /// Aborts the command in progress on this slot: the class ABORT request on the control pipe,
+    /// then `PC_to_RDR_Abort` on Bulk-OUT with the same `bSlot` and `bSeq`, then reads Bulk-IN
+    /// until the `RDR_to_PC_SlotStatus` with that `bSeq` arrives, discarding the answers of the
+    /// aborted command. CCID 1.1 §5.3.1, §6.1.13.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AbortNotAcknowledged`] when no matching `SlotStatus` arrives within a few
+    /// messages; [`Error::CommandFailed`] when it reports a failure; otherwise see [`Error`].
+    pub fn abort(&mut self) -> Result<(), Error<U::Error>> {
+        let seq = self.take_seq();
+        let setup = abort_request_setup(self.slot, seq, u16::from(self.info.interface_number));
+        self.usb
+            .control_out_no_data(setup)
+            .map_err(Error::Transport)?;
+        let cmd = Command {
+            slot: self.slot,
+            seq,
+            body: CommandBody::Abort,
+        };
+        self.send(&cmd)?;
+        let limits = self.limits();
+        for _ in 0..=ABORT_DISCARD_LIMIT {
+            let n = self.read_message()?;
+            let response = Response::parse(&self.scratch[..n], &limits).map_err(|e| match e {
+                ccid_proto::Error::Truncated { needed, have } => {
+                    Error::Interrupted { needed, have }
+                }
+                other => Error::Frame(other),
+            })?;
+            if !response.answers(&cmd) {
+                continue;
+            }
+            return match outcome(response.status, response.error) {
+                Outcome::Ok => Ok(()),
+                Outcome::Failed(kind) => Err(Error::CommandFailed {
+                    status: response.status,
+                    error: response.error,
+                    kind,
+                }),
+                Outcome::TimeExtension { .. } => continue,
+                Outcome::RfuStatus => Err(Error::ReservedCommandStatus(response.status)),
+            };
+        }
+        Err(Error::AbortNotAcknowledged)
+    }
+}
+
+impl<U: UsbInterrupt> Reader<'_, U> {
+    /// Reads one Interrupt-IN message into `buf` and parses it: `None` when nothing arrived.
+    /// What a slot change means for the slot state is not tracked here. CCID 1.1 §3.1.2, §6.3.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TransportLength`] for an overlong count, [`Error::Frame`] for a message that does
+    /// not parse; otherwise the backend's.
+    pub fn read_interrupt<'i>(
+        &mut self,
+        buf: &'i mut [u8],
+    ) -> Result<Option<Interrupt<'i>>, Error<U::Error>> {
+        let Some(n) = self.usb.interrupt_in(buf).map_err(Error::Transport)? else {
+            return Ok(None);
+        };
+        if n > buf.len() {
+            return Err(Error::TransportLength {
+                reported: n,
+                capacity: buf.len(),
+            });
+        }
+        Interrupt::parse(&buf[..n]).map(Some).map_err(Error::Frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::string::ToString;
+
+    use super::*;
+    use crate::ReaderInfo;
+
+    /// A pipe that is never used.
+    struct Nothing;
+
+    impl UsbBulk for Nothing {
+        type Error = core::convert::Infallible;
+
+        fn bulk_out(&mut self, _data: &[u8]) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn bulk_in(&mut self, _buf: &mut [u8]) -> Result<usize, Self::Error> {
+            Ok(0)
+        }
+    }
+
+    fn info() -> ReaderInfo {
+        // constructed: the 93 byte blob of usb-descriptors design 6.3
+        let blob: [u8; 93] = [
+            0x09, 0x02, 0x5D, 0x00, 0x01, 0x01, 0x00, 0xA0, 0x32, 0x09, 0x04, 0x00, 0x00, 0x03,
+            0x0B, 0x00, 0x00, 0x04, 0x36, 0x21, 0x10, 0x01, 0x00, 0x07, 0x03, 0x00, 0x00, 0x00,
+            0xFC, 0x0D, 0x00, 0x00, 0xF0, 0x37, 0x00, 0x00, 0x00, 0x80, 0x25, 0x00, 0x00, 0x00,
+            0xC2, 0x01, 0x00, 0x00, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xBE, 0x00, 0x12, 0x00, 0x0F, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00,
+            0x00, 0x01, 0x07, 0x05, 0x01, 0x02, 0x40, 0x00, 0x00, 0x07, 0x05, 0x82, 0x02, 0x40,
+            0x00, 0x00, 0x07, 0x05, 0x83, 0x03, 0x08, 0x00, 0xFF,
+        ];
+        ReaderInfo::from_configuration(&blob).unwrap()
+    }
+
+    #[test]
+    fn take_seq_counts_from_zero_and_wraps_at_256() {
+        let mut scratch = [0u8; 16];
+        let mut r = Reader::new(Nothing, info(), &mut scratch);
+        assert_eq!(r.take_seq(), 0);
+        assert_eq!(r.take_seq(), 1);
+        for _ in 2..255 {
+            r.take_seq();
+        }
+        assert_eq!(r.take_seq(), 255);
+        assert_eq!(r.take_seq(), 0);
+    }
+
+    #[test]
+    fn the_response_parser_is_limited_to_the_reader_message_size() {
+        let mut scratch = [0u8; 16];
+        let r = Reader::new(Nothing, info(), &mut scratch);
+        assert_eq!(r.limits().max_message_len, 271);
+    }
+
+    #[test]
+    fn errors_are_readable() {
+        let e: Error<core::convert::Infallible> = Error::SeqMismatch {
+            expected: 1,
+            got: 2,
+        };
+        assert!(e.to_string().contains("bSeq 2"));
+    }
+}

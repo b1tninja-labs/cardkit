@@ -1,0 +1,245 @@
+//! What the configuration descriptor says about a reader.
+
+use apdu_exchange::Capabilities;
+use ccid_proto::HEADER_LEN;
+use usb_descriptors::{
+    CcidContext, Configuration, Direction, EndpointDescriptor, ExchangeLevel, Features, Profile,
+    Protocols, SmartCardKind, TransferType, classify,
+};
+
+use crate::SetupError;
+
+/// Largest short command APDU: 4 header bytes, Lc, 255 data bytes, Le. CCID 1.1 §6.1.4 (note:
+/// "a short APDU T=1 block is 261 bytes").
+const SHORT_MAX_COMMAND: usize = 261;
+/// Largest short response APDU: 256 data bytes and `SW1 SW2` (CCID 1.1 §6.2.1 allows up to 65 538
+/// at extended level; the short bound is the short Le of 256 plus the status word).
+const SHORT_MAX_RESPONSE: usize = 258;
+
+/// How many endpoint descriptors of the interface are read. A CCID interface has two or three
+/// (CCID 1.1 §4.3); more is refused before this matters.
+const MAX_ENDPOINTS: usize = 8;
+
+/// An endpoint of the CCID interface. USB 2.0 §9.6.6, CCID 1.1 §5.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndpointInfo {
+    /// `bEndpointAddress`, including the direction bit. CCID 1.1 §5.2.1, §5.2.2.
+    pub address: u8,
+    /// `wMaxPacketSize`, bits 10..0. CCID 1.1 §5.2.1, §5.2.2.
+    pub max_packet_size: u16,
+}
+
+impl EndpointInfo {
+    fn from_descriptor(e: &EndpointDescriptor<'_>) -> Self {
+        Self {
+            address: e.address(),
+            max_packet_size: e.max_packet_size(),
+        }
+    }
+}
+
+/// The APDU exchange level of a reader this crate can drive. CCID 1.1 §5.1 (`dwFeatures`),
+/// §3.2.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApduLevel {
+    /// 00020000h: short APDUs only. CCID 1.1 §3.2.2: "only accepts short APDU".
+    Short,
+    /// 00040000h: short and extended APDUs. CCID 1.1 §3.2.2: "accepts both".
+    Extended,
+}
+
+/// A CCID reader as its configuration descriptor describes it, checked to be one this crate can
+/// drive: CCID (not ICCD), two or three endpoints with a bulk pair, short or extended APDU level.
+///
+/// Built by [`ReaderInfo::from_configuration`]. Plain data (`Copy`), so a backend can read the
+/// endpoint addresses and the interface number from it before it opens the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReaderInfo {
+    /// `bInterfaceNumber`. USB 2.0 §9.6.5.
+    pub interface_number: u8,
+    /// `bAlternateSetting` of the chosen interface. USB 2.0 §9.6.5.
+    pub alternate_setting: u8,
+    /// The Bulk-OUT endpoint. CCID 1.1 §5.2.1.
+    pub bulk_out: EndpointInfo,
+    /// The Bulk-IN endpoint. CCID 1.1 §5.2.2.
+    pub bulk_in: EndpointInfo,
+    /// The Interrupt-IN endpoint, when the interface has one. CCID 1.1 §5.2.3.
+    pub interrupt_in: Option<EndpointInfo>,
+    /// `bMaxSlotIndex`. CCID 1.1 §5.1.
+    pub max_slot_index: u8,
+    /// `dwFeatures`, raw. CCID 1.1 §5.1.
+    pub features: Features,
+    /// The exchange level `dwFeatures` selects. CCID 1.1 §5.1.
+    pub level: ApduLevel,
+    /// `dwMaxCCIDMessageLength`: the largest message, header included. CCID 1.1 §5.1.
+    pub max_message_length: u32,
+    /// `dwProtocols`: the supported protocols (T=0, T=1). CCID 1.1 §5.1.
+    pub protocols: Protocols,
+    /// `bMaxCCIDBusySlots`. CCID 1.1 §5.1.
+    pub max_busy_slots: u8,
+}
+
+impl ReaderInfo {
+    /// Reads the first CCID interface of `configuration` (a configuration descriptor with all
+    /// its subordinate descriptors, as `GET_DESCRIPTOR` returns it) and checks the class
+    /// descriptor with `CcidDescriptor::validate`: the first finding is an error.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError`]: framing errors, no CCID interface, an ICCD interface, a missing class
+    /// descriptor, the wrong number of endpoints, a missing bulk endpoint, a rule of CCID 1.1 the
+    /// descriptor breaks, an unsupported exchange level, a `dwMaxCCIDMessageLength` that leaves
+    /// no room.
+    pub fn from_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
+        Self::parse(configuration, true)
+    }
+
+    /// As [`from_configuration`](Self::from_configuration) but the findings of
+    /// `CcidDescriptor::validate` are ignored, for readers that are known to be sloppy (the
+    /// `usb-descriptors` documentation: real readers break several rules). The structural checks
+    /// (interface, endpoints, level, message length) still apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_configuration`](Self::from_configuration), except
+    /// [`SetupError::InvalidDescriptor`] is never returned.
+    pub fn from_configuration_lenient(configuration: &[u8]) -> Result<Self, SetupError> {
+        Self::parse(configuration, false)
+    }
+
+    fn parse(configuration: &[u8], strict: bool) -> Result<Self, SetupError> {
+        let cfg = Configuration::parse(configuration).map_err(SetupError::Descriptor)?;
+
+        let mut iccd: Option<SmartCardKind> = None;
+        let mut chosen = None;
+        for view in cfg.interfaces() {
+            let view = view.map_err(SetupError::Descriptor)?;
+            let Some(class) = classify(&view) else {
+                continue;
+            };
+            match class.kind {
+                SmartCardKind::Ccid => {
+                    chosen = Some(view);
+                    break;
+                }
+                // Protocol 00h with fewer than two endpoints: CCID by intent, and the endpoint
+                // check below says what is wrong with it.
+                SmartCardKind::Unknown if view.interface.protocol() == 0 => {
+                    chosen = Some(view);
+                    break;
+                }
+                SmartCardKind::Unknown => {}
+                other => iccd = iccd.or(Some(other)),
+            }
+        }
+        let Some(view) = chosen else {
+            return Err(iccd.map_or(SetupError::NoCcidInterface, SetupError::IccdInterface));
+        };
+
+        let interface = view.interface;
+        let declared = interface.num_endpoints();
+        if !matches!(declared, 2 | 3) {
+            return Err(SetupError::EndpointCount(declared));
+        }
+
+        let descriptor = view
+            .smart_card()
+            .ok_or(SetupError::NoClassDescriptor)?
+            .map_err(SetupError::Descriptor)?;
+
+        let mut found: Option<[EndpointDescriptor<'_>; MAX_ENDPOINTS]> = None;
+        let mut count = 0;
+        for endpoint in view.endpoints() {
+            let endpoint = endpoint.map_err(SetupError::Descriptor)?;
+            if count < MAX_ENDPOINTS {
+                found.get_or_insert([endpoint; MAX_ENDPOINTS])[count] = endpoint;
+                count += 1;
+            }
+        }
+        let endpoints: &[EndpointDescriptor<'_>] = match &found {
+            Some(all) => &all[..count],
+            None => &[],
+        };
+        let find = |direction: Direction, transfer: TransferType| {
+            endpoints
+                .iter()
+                .find(|e| e.direction() == direction && e.transfer_type() == transfer)
+        };
+        let bulk_out =
+            find(Direction::Out, TransferType::Bulk).ok_or(SetupError::MissingBulkOut)?;
+        let bulk_in = find(Direction::In, TransferType::Bulk).ok_or(SetupError::MissingBulkIn)?;
+        let interrupt_in = find(Direction::In, TransferType::Interrupt);
+
+        let features = descriptor.features();
+        let level = match features.exchange_level() {
+            ExchangeLevel::ShortApdu => ApduLevel::Short,
+            ExchangeLevel::ShortAndExtendedApdu => ApduLevel::Extended,
+            other => return Err(SetupError::UnsupportedExchangeLevel(other)),
+        };
+
+        if strict {
+            let context = CcidContext {
+                config_remote_wakeup: Some(cfg.header().attributes().remote_wakeup()),
+                interface: Some(interface),
+                endpoints: Some(endpoints),
+                profile: Profile::Ccid,
+            };
+            if let Some(violation) = descriptor.validate(&context).next() {
+                return Err(SetupError::InvalidDescriptor(violation));
+            }
+        }
+
+        let max_message_length = descriptor.max_message_length();
+        if usize::try_from(max_message_length).is_ok_and(|n| n <= HEADER_LEN) {
+            return Err(SetupError::MaxMessageLengthTooSmall(max_message_length));
+        }
+
+        Ok(Self {
+            interface_number: interface.number(),
+            alternate_setting: interface.alternate_setting(),
+            bulk_out: EndpointInfo::from_descriptor(bulk_out),
+            bulk_in: EndpointInfo::from_descriptor(bulk_in),
+            interrupt_in: interrupt_in.map(EndpointInfo::from_descriptor),
+            max_slot_index: descriptor.max_slot_index(),
+            features,
+            level,
+            max_message_length,
+            protocols: descriptor.protocols(),
+            max_busy_slots: descriptor.max_busy_slots(),
+        })
+    }
+
+    /// The bytes of one message that are not header: `dwMaxCCIDMessageLength` minus 10.
+    /// CCID 1.1 §6.1.4: "the block should never exceed dwMaxCCIDMessageLength-10".
+    #[must_use]
+    pub fn max_data_per_message(&self) -> usize {
+        usize::try_from(self.max_message_length)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(HEADER_LEN)
+    }
+
+    /// The [`Capabilities`] `apdu-exchange` needs.
+    ///
+    /// * `reader_resolves` is true at both APDU levels: the reader performs GET RESPONSE and
+    ///   answers `6Cxx` itself (CCID 1.1 §7.3, T=0 case 4 and case 2 sequences; §5.1
+    ///   `bClassGetResponse`).
+    /// * Short level: `max_command` is the short APDU maximum (261) limited by
+    ///   [`max_data_per_message`](Self::max_data_per_message), because a short level command is
+    ///   one `XfrBlock` (CCID 1.1 §6.1.4); `max_response` is 258 limited the same way, because a
+    ///   short level answer is one `DataBlock`.
+    /// * Extended level: `extended` is true and `max_command` is 65 544 whatever
+    ///   `dwMaxCCIDMessageLength` is, because a command larger than one message goes out in
+    ///   several `XfrBlock`s with the `wLevelParameter` values of CCID 1.1 §6.1.4 (the response
+    ///   comes back the same way, §6.2.1), so `max_response` is 65 538.
+    #[must_use]
+    pub fn capabilities(&self) -> Capabilities {
+        let room = self.max_data_per_message();
+        match self.level {
+            ApduLevel::Short => Capabilities::SHORT_APDU
+                .with_max_command(SHORT_MAX_COMMAND.min(room))
+                .with_max_response(SHORT_MAX_RESPONSE.min(room))
+                .with_reader_resolves(true),
+            ApduLevel::Extended => Capabilities::EXTENDED_APDU.with_reader_resolves(true),
+        }
+    }
+}

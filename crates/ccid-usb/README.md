@@ -1,0 +1,146 @@
+# ccid-usb
+
+The direct-USB transport of the layer map: it runs the command and response protocol of the USB *Smart Card CCID
+Specification* Rev 1.1 (22 April 2005), cited `CCID 1.1 §x.y`, over a bulk pipe the caller supplies, and implements
+`apdu_exchange::Transmit`, so `apdu_exchange::exchange` can drive a CCID reader without PC/SC. `#![no_std]`, no
+allocation (every buffer is the caller's), no I/O of its own, `unsafe` forbidden by the workspace lint table. The
+status of every obligation is in `ROADMAP.md`.
+
+A real backend (rusb, nusb, WinUSB) is a later, separate crate: it implements `UsbBulk` for one claimed interface and
+nothing here changes.
+
+## Dependencies
+
+Path dependencies on cardkit crates only, and nothing else:
+
+- `ccid-proto`: the message codec. Every Bulk-OUT message is built with `Command::encode_into`, every Bulk-IN message
+  parsed with `Response::parse`; the status bytes are read with `outcome`; the ABORT setup packet comes from
+  `abort_request_setup`. This crate adds the protocol around the codec (sequence numbers, echo checks, time
+  extension, chaining), not another codec.
+- `usb-descriptors`: `Configuration`, `classify` (CCID against ICCD), `CcidDescriptor` and its `validate`.
+- `apdu-exchange`: the `Transmit` trait and `Capabilities`, which this crate implements and derives.
+- dev only: `apdu-core`, for the `Command` that the end-to-end tests give to `exchange`.
+
+## Public API (names)
+
+- Pipe: `UsbBulk` (`type Error`, `bulk_out`, `bulk_in`); optional `UsbInterrupt` (`interrupt_in`) and `UsbControl`
+  (`control_out_no_data`).
+- Descriptor: `ReaderInfo` (`from_configuration`, `from_configuration_lenient`, `max_data_per_message`,
+  `capabilities`; fields `interface_number`, `alternate_setting`, `bulk_out`, `bulk_in`, `interrupt_in`,
+  `max_slot_index`, `features`, `level`, `max_message_length`, `protocols`, `max_busy_slots`), `EndpointInfo`
+  (`address`, `max_packet_size`), `ApduLevel` (`Short`, `Extended`).
+- Reader: `Reader` (`new`, `from_configuration`, `info`, `slot`, `set_slot`, `next_seq`, `max_time_extensions`,
+  `set_max_time_extensions`, `usb`, `into_usb`, `capabilities`, `power_on`, `power_off`, `slot_status`; `Transmit`;
+  with `UsbControl` `abort`; with `UsbInterrupt` `read_interrupt`), `SlotReport` (`icc_status`, `clock_status`),
+  `DEFAULT_MAX_TIME_EXTENSIONS`.
+- Errors: `SetupError` (`Descriptor`, `NoCcidInterface`, `IccdInterface`, `NoClassDescriptor`, `EndpointCount`,
+  `MissingBulkOut`, `MissingBulkIn`, `InvalidDescriptor`, `UnsupportedExchangeLevel`, `MaxMessageLengthTooSmall`,
+  `SlotOutOfRange`), `Error<E>` (`Transport`, `TransportLength`, `ZeroLengthTransfer`, `Interrupted`, `Frame`,
+  `Encode`, `BufferTooSmall`, `SlotMismatch`, `SeqMismatch`, `UnexpectedMessage`, `CommandFailed`,
+  `ReservedCommandStatus`, `TimeExtensionLimit`, `CommandTooLarge`, `ResponseTooLarge`, `UnexpectedChain`,
+  `EmptyChainBlock`, `AbortNotAcknowledged`).
+
+```rust,ignore
+let info = ReaderInfo::from_configuration(&config_descriptor_bytes)?;   // before opening the device
+let backend = MyBackend::open(info.interface_number, info.bulk_out.address, info.bulk_in.address);
+let mut scratch = [0u8; 271];                                           // dwMaxCCIDMessageLength
+let mut reader = Reader::new(backend, info, &mut scratch);
+let mut atr = [0u8; 33];
+let n = reader.power_on(PowerSelect::Automatic, &mut atr)?;
+let reply = apdu_exchange::exchange(&mut reader, &command, &Policy::DEFAULT, buffers, &mut out)?;
+```
+
+## The `UsbBulk` contract
+
+One call is one USB transfer; the implementor owns `wMaxPacketSize`. On the way in a transfer ends at the first
+packet shorter than `wMaxPacketSize`, and a zero-length packet is a short packet. A CCID reader must follow a Bulk-IN
+message whose length is a multiple of `wMaxPacketSize` with a ZLP (CCID 1.1 §3.1.3); the implementor should consume
+that ZLP and return the message bytes only. A lone ZLP handed over as a length-0 transfer is skipped once before a
+message and is `Error::ZeroLengthTransfer` the second time. A transfer that ends before `10 + dwLength` bytes is an
+"interrupted" response, which CCID 1.1 §6.2.7 says the host reads as a failed command with `CMD_ABORTED`; it is
+`Error::Interrupted`. Nothing in the corpus asks for a ZLP after a Bulk-OUT message; that is the backend's decision.
+`bulk_in` must not write past its buffer; overflow is the backend's own error. Any `Err(Self::Error)` is carried out
+through `Error::Transport` unchanged.
+
+## What the reader does
+
+- **Sequence numbers.** `bSeq` starts at 0, increments per command (every chained `XfrBlock` and the ABORT are
+  commands) and wraps from FFh to 00h. The slot is 0 until `set_slot`.
+- **Echo check.** Every Bulk-IN message must carry the command's `bSlot` (`SlotMismatch`), `bSeq` (`SeqMismatch`) and
+  the response type of CCID 1.1 Table 6.1-1 (`UnexpectedMessage`). The slot is checked first.
+- **Status.** `bmCommandStatus` 0 is the answer; 1 is `CommandFailed { status, error, kind }` with the raw `bError`
+  kept and read through `ccid_proto::ErrorKind`; 3 is `ReservedCommandStatus`; 2 is a time extension.
+- **Time extension.** Not an error and not an answer: the next Bulk-IN message for the same command is read
+  (CCID 1.1 §3.1.3). At most `max_time_extensions` (default 32; this crate's bound) per command, then
+  `TimeExtensionLimit`.
+- **Exchange level.** Short and extended APDU only. `ReaderInfo` refuses a TPDU or character level reader with
+  `UnsupportedExchangeLevel`, and an ICCD interface with `IccdInterface`. At both APDU levels `reader_resolves` is
+  true: the reader performs GET RESPONSE and answers `6Cxx` itself (CCID 1.1 §7.3).
+- **Chaining (extended level).** A command larger than one message (`dwMaxCCIDMessageLength` minus 10, or the scratch
+  buffer minus 10 if that is smaller) is sent as `XfrBlock`s with `wLevelParameter` 0001h, 0003h, ..., 0002h; the
+  reader answers each but the last with `bChainParameter` 10h. A response in several `DataBlock`s (01h, 03h, ..., 02h)
+  is joined by sending an empty `XfrBlock` with 0010h after each but the last. Below extended level a command larger
+  than one message is `CommandTooLarge`.
+- **ABORT** (with `UsbControl`): the class request, then `PC_to_RDR_Abort` with the same slot and a fresh `bSeq`, then
+  Bulk-IN is read until the matching `SlotStatus`, discarding up to four other messages (CCID 1.1 §5.3.1).
+
+## Deviations from the layer map (`docs/design/layers.md`) and from the brief
+
+1. **Extended level `max_command` is 65 544, not `dwMaxCCIDMessageLength - 10`.** Chaining is implemented, so the
+   limit of one message does not bound the command at that level. At short level `max_command` is
+   `min(261, dwMaxCCIDMessageLength - 10)` as the brief says, and `max_response` is `min(258, ...)`.
+2. **`ReaderInfo` is separate from `Reader`.** The descriptor is parsed before the backend exists, because a backend
+   needs the interface number and the endpoint addresses to open the device. `Reader::from_configuration` is the
+   one-step form; it drops the backend if the descriptor is refused.
+3. **One scratch buffer.** A command is sent before its answer is read, so one caller-supplied buffer holds both;
+   it should be at least `dwMaxCCIDMessageLength` bytes.
+4. **`UsbControl` and `UsbInterrupt` are separate traits**, not defaulted methods on `UsbBulk`, because a default
+   method cannot construct the backend's own error type.
+5. **The descriptor is judged strictly by default.** The first finding of `CcidDescriptor::validate` is
+   `SetupError::InvalidDescriptor`; `from_configuration_lenient` skips that check (the structural checks stay),
+   because the `usb-descriptors` crate itself notes that real readers break several rules.
+6. **Sections.** The brief placed the bulk sequence in "§3", the class requests in "§4" and the exchange levels in
+   "§7"; in the corpus text they are §3.1.3, §5.3.1 and §3.2.2 / §5.1 / §7.3, and those are what the doc comments
+   cite.
+7. **Interrupt handling is one read and a parse.** `read_interrupt` returns `ccid_proto::Interrupt`; nothing tracks
+   slot state (open in the roadmap).
+
+## Test vectors
+
+CCID 1.1 contains no hex dump of any message, so every byte string in `tests/` is `constructed`: assembled by hand from
+the layout tables of §6.1 and §6.2 and labelled so in a comment. Many are written twice, once as a literal string and
+once with the `ccid-proto` encoder, so a wrong offset shared by encoder and implementation cannot hide. The
+descriptor vectors are copies of `crates/usb-descriptors/tests/common` (constructed; the vendor and product IDs are
+placeholders). Nothing here comes from a real reader.
+
+## Mutation record ("a test that cannot fail is not a test")
+
+Each break below was a one-line edit of `src/`, printed after the edit, followed by `cargo test -p ccid-usb
+--no-fail-fast` and a restore from a copy outside the repository, verified with `diff -r`. Each made at least the named
+test fail. The ids appear in `ROADMAP.md`.
+
+| Id | Break | First failing tests |
+|---|---|---|
+| M1 | `bSeq` not incremented | `bseq_increments_per_command_and_wraps_after_ff`, 8 more |
+| M2 | slot echo check disabled | `a_response_with_the_wrong_slot_is_refused`, `the_slot_is_checked_before_the_seq` |
+| M3 | seq echo check disabled | `a_response_with_the_wrong_seq_is_refused`, `a_time_extension_with_the_wrong_seq_is_still_a_seq_error` |
+| M4 | time extension treated as the answer | `a_time_extension_is_followed_by_the_final_answer`, 3 more |
+| M5 | maximum message length ignored | `an_apdu_larger_than_the_message_length_minus_ten_is_refused_unsent` |
+| M6 | bound `>` became `>=` | `the_time_extension_bound_is_exact` |
+| M7, M12 | chain `wLevelParameter` 0001h / 0003h changed | `an_extended_command_larger_than_one_message_goes_out_in_chained_blocks`, 2 more |
+| M8, M20 | `reader_resolves` false (extended / short) | `extended_level_capabilities_allow_chaining`; `short_level_capabilities_follow_the_message_length`, 1 more |
+| M9 | truncation no longer `Interrupted` | `a_header_cut_short_is_an_interrupted_response`, `a_payload_cut_short_is_an_interrupted_response` |
+| M10 | failed status treated as success | `a_failed_status_carries_the_slot_error_code`, 2 more |
+| M11, M19 | ZLP skip: second one accepted / first one refused | `two_zero_length_transfers_in_a_row_are_an_error`; `one_stray_zero_length_transfer_before_the_message_is_skipped` |
+| M13 | response-wanted `wLevelParameter` 0010h changed | `a_response_in_several_blocks_is_joined` |
+| M14 | short `max_command` not limited by message length | `short_level_capabilities_follow_the_message_length` |
+| M15, M36 | `validate` finding ignored / lenient always on | `a_descriptor_that_fails_validate_is_refused_unless_lenient` |
+| M16 | response size not checked | `a_response_larger_than_the_callers_buffer_is_an_error`, 1 more |
+| M17 | ABORT does not consume a `bSeq` | `abort_sends_the_control_request_then_the_bulk_abort_and_waits_for_the_slot_status` |
+| M18 | reserved command status | `the_reserved_command_status_is_its_own_error` |
+| M21-M23, M25, M26 | chain state machine and below-extended rule | `a_chained_command_block_answered_with_data_is_refused`, `a_response_in_several_blocks_is_joined`, `an_empty_continuing_response_block_is_refused`, `a_continuation_without_a_beginning_is_refused`, `bchainparameter_is_ignored_below_extended_level` |
+| M27 | block size not limited by the scratch buffer | `the_block_size_is_also_limited_by_the_scratch_buffer` |
+| M28, M29 | ABORT setup slot/seq swapped; matching skipped | `abort_sends_the_control_request_...`, `an_abort_that_is_never_acknowledged_is_an_error` |
+| M30-M35 | ICCD, level, endpoints, class descriptor, message length checks | one named test each in `tests/setup.rs` |
+| M37 | slot bound `>` became `>=` | `the_slot_must_not_exceed_the_highest_slot_index`, 1 more |
+| M39-M45 | interrupt parse, transport errors, `TransportLength`, slot in command, type check, `BufferTooSmall` | one named test each |

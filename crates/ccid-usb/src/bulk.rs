@@ -1,0 +1,86 @@
+//! The USB pipes this crate needs, as traits the caller implements.
+
+/// The two bulk pipes of a CCID interface (and nothing else).
+///
+/// A backend (libusb, `WinUSB`, a test script) implements this for one claimed CCID interface. The
+/// crate never learns an endpoint address: the backend picks them, usually from
+/// [`ReaderInfo`](crate::ReaderInfo), which is parsed from the configuration descriptor before the
+/// backend is built.
+///
+/// # The contract
+///
+/// Source: CCID 1.1 §3.1.3 (bulk pipes, one ending response per command, a Zero Length Packet
+/// after a Bulk-IN message that is a multiple of the maximum packet size) and §6.2.7 (a short
+/// packet or a ZLP ends an interrupted response).
+///
+/// * **Transfer, not packet.** One call is one USB transfer. The implementor owns
+///   `wMaxPacketSize`: it splits an outgoing transfer into packets and, on the way in, reads
+///   packets until a short packet (shorter than `wMaxPacketSize`) ends the transfer. This crate
+///   never sees a packet boundary.
+/// * **Short packet and ZLP.** A Bulk-IN transfer ends at the first packet shorter than
+///   `wMaxPacketSize`; a zero-length packet is a short packet. A CCID message whose length is an
+///   exact multiple of `wMaxPacketSize` is followed by a ZLP (CCID 1.1 §3.1.3), so the
+///   implementor should consume that ZLP as the end of the same transfer and return the message
+///   bytes only. If it hands a lone ZLP over as a transfer of length 0, [`Reader`](crate::Reader)
+///   skips ONE such transfer before a message and fails on a second.
+/// * **Interrupted responses.** A message that ends before `10 + dwLength` bytes is an
+///   "interrupted" partial response; [`Reader`](crate::Reader) reports it as
+///   [`Error::Interrupted`](crate::Error::Interrupted). The implementor returns the bytes it
+///   received and does not try to complete the message.
+/// * **Bulk-OUT.** Nothing in CCID 1.1 asks the host for a ZLP after a Bulk-OUT message (the
+///   message carries its own `dwLength`). Whether the backend terminates an OUT transfer that is
+///   a multiple of the packet size with a ZLP is its decision.
+/// * **Overflow.** `bulk_in` must never write more than `buf.len()` bytes. A transfer larger
+///   than `buf` is the implementor's error (return `Err`); a returned length above `buf.len()`
+///   is reported as [`Error::TransportLength`](crate::Error::TransportLength).
+/// * **Timeouts and errors** are the implementor's own: any `Err(Self::Error)` is carried
+///   through [`Error::Transport`](crate::Error::Transport) unchanged.
+pub trait UsbBulk {
+    /// The backend's own error type.
+    type Error;
+
+    /// Sends one Bulk-OUT transfer containing exactly `data` (one complete CCID message,
+    /// CCID 1.1 §6.1).
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports.
+    fn bulk_out(&mut self, data: &[u8]) -> Result<(), Self::Error>;
+
+    /// Receives one Bulk-IN transfer into `buf` and returns its length in bytes (CCID 1.1
+    /// §3.1.3, §6.2). See the trait documentation for short packets, ZLPs and overflow.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports, including a transfer that does not fit `buf`.
+    fn bulk_in(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
+}
+
+/// An optional backend capability: the Interrupt-IN pipe.
+///
+/// Source: CCID 1.1 §3.1.2 and §5.2.3 (`NotifySlotChange` and `HardwareError` messages).
+pub trait UsbInterrupt: UsbBulk {
+    /// Reads one Interrupt-IN transfer into `buf`: `Ok(Some(n))` with its length, or `Ok(None)`
+    /// when nothing arrived within the backend's own timeout.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports.
+    fn interrupt_in(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
+}
+
+/// An optional backend capability: the class-specific ABORT request on the control pipe.
+///
+/// Source: CCID 1.1 §5.3.1.
+pub trait UsbControl: UsbBulk {
+    /// Sends the 8 byte setup packet `setup` on the default pipe, with no data stage
+    /// (`wLength` is 0000h for ABORT, CCID 1.1 §5.3.1).
+    ///
+    /// The packet is `bmRequestType`, `bRequest`, `wValue`, `wIndex`, `wLength`, the last three
+    /// little endian, exactly as `ccid_proto::abort_request_setup` builds it.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports.
+    fn control_out_no_data(&mut self, setup: [u8; 8]) -> Result<(), Self::Error>;
+}
