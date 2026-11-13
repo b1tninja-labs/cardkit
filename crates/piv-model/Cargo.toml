@@ -1,0 +1,11 @@
+[package]
+name = "piv-model"
+description = "The PIV data model of NIST SP 800-73-5 and SP 800-78-5: objects, references, algorithms, status words"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
