@@ -1,0 +1,12 @@
+[package]
+name = "usb-descriptors"
+description = "Zero-copy parser for USB standard descriptors and the CCID/ICCD smart card class descriptor (no_std, no dependencies)"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
