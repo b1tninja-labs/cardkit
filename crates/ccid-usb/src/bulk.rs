@@ -28,7 +28,9 @@
 ///   [`Error::Interrupted`](crate::Error::Interrupted). The implementor returns the bytes it
 ///   received and does not try to complete the message.
 /// * **Bulk-OUT.** Nothing in CCID 1.1 asks the host for a ZLP after a Bulk-OUT message (the
-///   message carries its own `dwLength`). Whether the backend terminates an OUT transfer that is
+///   message carries its own `dwLength`), and USB 2.0 §5.8.3 only says when a bulk transfer is
+///   complete (the amount expected, a short packet or a ZLP); it does not oblige the host to add
+///   a ZLP. Whether the backend terminates an OUT transfer that is
 ///   a multiple of the packet size with a ZLP is its decision.
 /// * **Overflow.** `bulk_in` must never write more than `buf.len()` bytes. A transfer larger
 ///   than `buf` is the implementor's error (return `Err`); a returned length above `buf.len()`

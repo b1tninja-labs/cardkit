@@ -31,7 +31,7 @@ pub enum SetupError {
     /// `CcidDescriptor::validate` is carried. Only reported by the strict parse.
     InvalidDescriptor(CcidViolation),
     /// The reader is not at the short or extended APDU level, so it needs a T=0 / T=1 engine this
-    /// crate does not have (ISO/IEC 7816-3, not in corpus). CCID 1.1 §5.1 (`dwFeatures`).
+    /// crate does not have (ISO/IEC 7816-3:2006 clauses 10 and 11, 12.2 and 12.3). CCID 1.1 §5.1 (`dwFeatures`).
     UnsupportedExchangeLevel(ExchangeLevel),
     /// `dwMaxCCIDMessageLength` leaves no room for any data after the 10 byte header.
     /// CCID 1.1 §5.1, §6.1.4.

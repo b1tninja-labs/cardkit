@@ -1,8 +1,9 @@
 # ccid-usb roadmap fragment
 
 Sources: USB *Smart Card CCID Specification* Rev 1.1, cited `CCID 1.1 §x`, read from the corpus
-(`usblibrary/data/corpus/usb-ccid-1-1.txt`, line ranges in the Anchor cells are of that file). ISO/IEC 7816-3 and
--4, ICCD 1.0 beyond what `usb-descriptors` already read, and USB 2.0 chapter 5 are NOT read for this crate.
+(`usblibrary/data/corpus/usb-ccid-1-1.txt`, line ranges in the Anchor cells are of that file). ISO/IEC 7816-3:2006 and
+7816-4:2005 (primarysource `iso`, cited by clause) and USB 2.0 §5.8.3 were read for the rows that name them; ICCD 1.0 beyond what
+`usb-descriptors` already read was NOT.
 Design: `docs/design/layers.md` (the `ccid-usb` row of the crate map).
 
 Status: `[ok]` the named test exists, passes, and failed when the code it covers was deliberately broken (the mutation
@@ -34,7 +35,8 @@ test if the bytes sent differ from the script, so each row asserts wire traffic,
 | [ok] | Short level: `max_command` is 261 limited by `dwMaxCCIDMessageLength` minus 10, `max_response` 258 limited the same way, `extended` false | CCID 1.1 §5.1, §6.1.4 note ("a short APDU T=1 block is 261 bytes", lines 1617-1621) | setup::short_level_capabilities_follow_the_message_length [M14, M20] |
 | [ok] | Extended level: `extended` true, `max_command` 65 544 (chaining carries what one message cannot), `max_response` 65 538 | CCID 1.1 §5.1, §6.1.4 (1596-1621), §6.2.1 (2793-2817) | setup::extended_level_capabilities_allow_chaining [M8] |
 | [ok] | At both APDU levels the reader performs GET RESPONSE itself, so `reader_resolves` is true and a `61xx` that reaches the host is not followed | CCID 1.1 §7.3 (T=0 case 4 sequences, lines 3829-3860: the CCID sends `CLA*, C0, 00, 00, ...`; `bClassGetResponse` §5.1 lines 1003-1006); §3.2.2 (659-680) | commands::a_61xx_that_reaches_exchange_is_not_followed_because_the_reader_resolves [M20]; setup::extended_level_capabilities_allow_chaining [M8] |
-| [unread] | The reader also answers `6Cxx` itself at the APDU level, so the host must not resend. CCID shows the reader resending the header with the corrected P3 in the case 2 sequences; that the host then does nothing is the same inference `apdu-exchange` makes. Settled by: ISO/IEC 7816-3 T=0 procedure bytes | CCID 1.1 §7.3 (case 2 "length not accepted by the ICC", from line 3730) | same flag as the row above: setup::short_level_capabilities_follow_the_message_length [M20] |
+| [unread] | T=0: the reader answers `6Cxx` itself (case 2) by resending with P3 = SW2, so the response APDU has none and the host resends nothing. CONFIRMED by the standards; kept `[unread]` because the only test is the flag, not the byte exchange, which is the reader's | ISO/IEC 7816-3:2006 §12.2.3 case 2S.3, §12.2.6 case 2E.2 b); CCID 1.1 §3.2.2, §7.3 (case 2 "length not accepted by the ICC", from line 3730) | the flag only: setup::short_level_capabilities_follow_the_message_length [M20] |
+| [open] | `reader_resolves` is true for every card, but the standards show the resolution only for T=0: a first-answer `6Cxx` of case 4 is passed on unchanged (7816-3:2006 §12.2.5 case 4S.1, §12.2.8 4E.1 a), cases 1 and 3 have no rule, and T=1 carries the APDU unchanged (§12.3.3, §12.3.5); 7816-4:2005 §5.1.3 lets the host re-issue. Setting it false is a no-op against a resolving reader (the host sees `9000`) and covers those cases; left true because it changes `apdu-exchange` behaviour for this crate | ISO/IEC 7816-3:2006 §12.2, §12.3; ISO/IEC 7816-4:2005 §5.1.3, §7.6.1 | none |
 
 ## Commands and sequence numbers
 
@@ -81,6 +83,7 @@ test if the bytes sent differ from the script, so each row asserts wire traffic,
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [ok] | ABORT: control request (`wValue` = `bSeq` high, `bSlot` low), then Bulk-OUT Abort with the same slot and a fresh `bSeq`, then Bulk-IN until the matching `SlotStatus`, discarding other answers | CCID 1.1 §5.3.1 (1219-1269), §6.1.13 (2642-2671) | commands::abort_sends_the_control_request_then_the_bulk_abort_and_waits_for_the_slot_status [M17, M28, M29] |
+| [ok] | A response the reader cut short ("interrupted") while an ABORT is pending is discarded, not reported | CCID 1.1 §5.3.1 (host discards responses until the matching `SlotStatus`), §6.2.7 | commands::an_interrupted_partial_response_during_an_abort_is_discarded [M46] |
 | [ok] | An ABORT never acknowledged within four other messages is `AbortNotAcknowledged` | CCID 1.1 §5.3.1; the bound is this crate's | commands::an_abort_that_is_never_acknowledged_is_an_error [M29] |
 | [ok] | An Interrupt-IN message is read and parsed; no event is `None` | CCID 1.1 §3.1.2, §6.3 | commands::an_interrupt_message_is_parsed_and_a_timeout_is_none [M39] |
 
@@ -90,13 +93,13 @@ test if the bytes sent differ from the script, so each row asserts wire traffic,
 |---|---|---|---|
 | [open] | A real USB backend (rusb or nusb): a separate crate that implements `UsbBulk` for one claimed interface | none | none: this crate takes no USB library |
 | [open] | Interrupt-pipe slot-change handling: tracking which slots have a card, reacting to `NotifySlotChange` and `HardwareError` (this crate only reads and parses one message) | CCID 1.1 §3.1.2, §5.2.3 (1137-1194), §6.3 (3159-3258) | none |
-| [open] | TPDU and character level readers: a T=0 / T=1 engine (character framing, procedure bytes, block waiting time, `bBWI`) | ISO/IEC 7816-3 (not in corpus); CCID 1.1 §3.2.1, §3.2.3, §7.2, §7.4 | none: refused with `UnsupportedExchangeLevel` |
-| [open] | ATR parsing: the interface bytes, the historical bytes, the offered protocols; `power_on` returns the bytes untouched | ISO/IEC 7816-3 (not in corpus) | none |
+| [open] | TPDU and character level readers: a T=0 / T=1 engine (character framing, procedure bytes, block waiting time, `bBWI`) | ISO/IEC 7816-3:2006 §6.3, §7, §10, §11; CCID 1.1 §3.2.1, §3.2.3, §7.2, §7.4 | none: refused with `UnsupportedExchangeLevel` |
+| [open] | ATR parsing: the interface bytes, the historical bytes, the offered protocols; `power_on` returns the bytes untouched | ISO/IEC 7816-3:2006 §8 | none |
 | [open] | PIN pad `PC_to_RDR_Secure` and `PC_to_RDR_Mechanical` commands | CCID 1.1 §6.1.11 (2096-2583), §6.1.12 (2584-2641), §8 | none: `ccid-proto` encodes them, this crate does not send them |
 | [open] | Other commands: `GetParameters`, `ResetParameters`, `SetParameters`, `Escape`, `IccClock`, `T0APDU`, `SetDataRateAndClockFrequency`, and the `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` control requests | CCID 1.1 §5.3.2, §5.3.3, §6.1.5-§6.1.10, §6.1.14 | none |
 | [open] | ICCD readers (the control-transfer protocols and the bulk variant) | ICCD 1.0 (read for `usb-descriptors` only) | none: refused with `IccdInterface` |
 | [open] | Queuing: `bMaxCCIDBusySlots` above 1 allows several commands in flight on different slots; this crate has one in flight | CCID 1.1 §3.1.3 (lines 536-560), §7.1 (3265-3339) | none |
-| [open] | Whether the host must follow a Bulk-OUT message that is a multiple of `wMaxPacketSize` with a ZLP is a USB rule; CCID 1.1 does not ask for it and this crate leaves it to the backend | USB 2.0 chapter 5 (not read) | none |
-| [open] | A partially sent response and the `CMD_NOT_ABORTED` error that the Abort command's error table names (it is not in Table 6.2-2): not exercised | CCID 1.1 §5.3.1, §6.1.13 (2660-2671) | none |
+| [open] | Whether the host should follow a Bulk-OUT message that is a multiple of `wMaxPacketSize` with a ZLP: USB 2.0 §5.8.3 only defines when a bulk transfer is complete and CCID 1.1 does not ask for it, so no obligation is found; the backend decides (nothing to test here) | USB 2.0 §5.8.3 (usb-20-specification.txt from line 3655); CCID 1.1 §3.1.3 | none |
+| [open] | The `CMD_NOT_ABORTED` error that the Abort command's error table names: its numeric code is in neither that table nor Table 6.2-2 (checked in the `pdftotext -raw` text), so it cannot be mapped; any failure is carried raw | CCID 1.1 §6.1.13 (2660-2671) | commands::an_abort_answered_with_a_failure_carries_the_raw_error [M47] (the carrying only) |
 | [open] | A trace from a real reader: every byte string here is constructed, and no reader's behaviour (extension counts, chain answers, ZLP handling) has been observed | none | none |
 | [open] | UNVERIFIED expectation, not a fact: a CCID reader may already be claimed by an operating-system smart-card driver (for example the PC/SC stack), so exclusive USB access may not be possible without replacing or detaching that driver. Nothing in the corpus says so; it has not been tried. A backend crate would have to find out | none (CCID 1.1 is silent) | none |

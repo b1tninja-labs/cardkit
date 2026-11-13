@@ -58,7 +58,7 @@ message whose length is a multiple of `wMaxPacketSize` with a ZLP (CCID 1.1 §3.
 that ZLP and return the message bytes only. A lone ZLP handed over as a length-0 transfer is skipped once before a
 message and is `Error::ZeroLengthTransfer` the second time. A transfer that ends before `10 + dwLength` bytes is an
 "interrupted" response, which CCID 1.1 §6.2.7 says the host reads as a failed command with `CMD_ABORTED`; it is
-`Error::Interrupted`. Nothing in the corpus asks for a ZLP after a Bulk-OUT message; that is the backend's decision.
+`Error::Interrupted`. Neither CCID 1.1 nor USB 2.0 §5.8.3 asks for a ZLP after a Bulk-OUT message; that is the backend's decision.
 `bulk_in` must not write past its buffer; overflow is the backend's own error. Any `Err(Self::Error)` is carried out
 through `Error::Transport` unchanged.
 
@@ -82,7 +82,8 @@ through `Error::Transport` unchanged.
   is joined by sending an empty `XfrBlock` with 0010h after each but the last. Below extended level a command larger
   than one message is `CommandTooLarge`.
 - **ABORT** (with `UsbControl`): the class request, then `PC_to_RDR_Abort` with the same slot and a fresh `bSeq`, then
-  Bulk-IN is read until the matching `SlotStatus`, discarding up to four other messages (CCID 1.1 §5.3.1).
+  Bulk-IN is read until the matching `SlotStatus`, discarding up to four other messages (CCID 1.1 §5.3.1). A response the reader cut short ("interrupted",
+  §6.2.7) while the abort is pending is discarded like any other, not reported.
 
 ## Deviations from the layer map (`docs/design/layers.md`) and from the brief
 
@@ -104,6 +105,23 @@ through `Error::Transport` unchanged.
    cite.
 7. **Interrupt handling is one read and a parse.** `read_interrupt` returns `ccid_proto::Interrupt`; nothing tracks
    slot state (open in the roadmap).
+
+## Corrections from ISO/IEC 7816
+
+Read: ISO/IEC 7816-3:2006 (§10.3.3, §10.3.4, §12.1.3, §12.2, §12.3) and ISO/IEC 7816-4:2005 (§5.1.3, §7.6.1).
+
+1. **`6Cxx` / `61xx` duty: CONFIRMED for T=0, SILENT beyond it.** 7816-3:2006 §12.2.3 (case 2S.3), §12.2.6
+   (2E.2 b) and §12.2.5 (4S.3) define the T=0 mapping in which the card's `6Cxx` is answered by resending the command
+   with P3 = SW2 and `61xx` by GET RESPONSE, so the response APDU does not carry them; CCID 1.1 §3.2.2 gives that
+   transport to the reader and §7.3 shows it for case 2 and case 4. The host has nothing to resend at either APDU
+   level. What the standards do not give: a `6Cxx` as the first answer of a case 4 command is passed on unchanged
+   (§12.2.5 case 4S.1, §12.2.8 4E.1 a), cases 1 and 3 have no rule, and for T=1 the APDU is carried unchanged
+   (§12.3.3, §12.3.5) with no CCID sequence showing the reader resolving; 7816-4:2005 §5.1.3 says only that the host may
+   re-issue. `reader_resolves` is nevertheless true for every card at both levels (unchanged; see ROADMAP).
+2. **ABORT reported a partial response as an error (corrected).** CCID 1.1 §5.3.1 has the reader finish or cut short a
+   response in flight after the ABORT request and makes the host discard responses until the matching `SlotStatus`;
+   `abort` returned `Error::Interrupted` for a cut-short message. Test:
+   `commands::an_interrupted_partial_response_during_an_abort_is_discarded` (failed before the fix). Public API unchanged.
 
 ## Test vectors
 
@@ -143,4 +161,6 @@ test fail. The ids appear in `ROADMAP.md`.
 | M28, M29 | ABORT setup slot/seq swapped; matching skipped | `abort_sends_the_control_request_...`, `an_abort_that_is_never_acknowledged_is_an_error` |
 | M30-M35 | ICCD, level, endpoints, class descriptor, message length checks | one named test each in `tests/setup.rs` |
 | M37 | slot bound `>` became `>=` | `the_slot_must_not_exceed_the_highest_slot_index`, 1 more |
+| M46 | ABORT: a cut-short message is an error again | `an_interrupted_partial_response_during_an_abort_is_discarded` |
+| M47 | ABORT: a failed `SlotStatus` treated as success | `an_abort_answered_with_a_failure_carries_the_raw_error` |
 | M39-M45 | interrupt parse, transport errors, `TransportLength`, slot in command, type check, `BufferTooSmall` | one named test each |

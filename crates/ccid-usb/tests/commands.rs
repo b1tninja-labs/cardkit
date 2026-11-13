@@ -1004,6 +1004,50 @@ fn an_abort_that_is_never_acknowledged_is_an_error() {
 }
 
 #[test]
+fn an_interrupted_partial_response_during_an_abort_is_discarded() {
+    // constructed from CCID 1.1 §5.3.1 (a reader may send an "interrupted" partial response after
+    // the ABORT request; the host discards responses until the matching SlotStatus). Abort is
+    // seq 0. First a DataBlock header announcing 4 bytes with 2 delivered, then 5 bytes of a
+    // header, then the SlotStatus with seq 0.
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Control(h("21 01 00 00 00 00 00 00").try_into().unwrap()),
+            Step::Out(h("72 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("80 04 00 00 00 00 09 00 00 00 AA BB")),
+            Step::In(h("81 00 00 00 00")),
+            Step::In(h("81 00 00 00 00 00 00 00 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(r.abort(), Ok(()));
+    r.usb().finish();
+}
+
+#[test]
+fn an_abort_answered_with_a_failure_carries_the_raw_error() {
+    // constructed from CCID 1.1 §6.1.13 (the Abort's SlotStatus may fail; the table lists bError
+    // 00h "command not supported"): bStatus 40h = failed, ICC present and active
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Control(h("21 01 00 00 00 00 00 00").try_into().unwrap()),
+            Step::Out(h("72 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("81 00 00 00 00 00 00 40 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.abort(),
+        Err(Error::CommandFailed {
+            status: SlotStatus(0x40),
+            error: SlotError(0),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn an_interrupt_message_is_parsed_and_a_timeout_is_none() {
     // constructed: NotifySlotChange 50h with bmSlotICCState 03h (slot 0 present and changed), then
     // a timeout

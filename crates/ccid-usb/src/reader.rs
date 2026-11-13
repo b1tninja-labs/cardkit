@@ -505,12 +505,13 @@ impl<U: UsbControl> Reader<'_, U> {
         let limits = self.limits();
         for _ in 0..=ABORT_DISCARD_LIMIT {
             let n = self.read_message()?;
-            let response = Response::parse(&self.scratch[..n], &limits).map_err(|e| match e {
-                ccid_proto::Error::Truncated { needed, have } => {
-                    Error::Interrupted { needed, have }
-                }
-                other => Error::Frame(other),
-            })?;
+            let response = match Response::parse(&self.scratch[..n], &limits) {
+                Ok(response) => response,
+                // CCID 1.1 §5.3.1: the reader may finish the response in flight or cut it short
+                // ("interrupted", §6.2.7); either way the host discards it until the SlotStatus.
+                Err(ccid_proto::Error::Truncated { .. }) => continue,
+                Err(other) => return Err(Error::Frame(other)),
+            };
             if !response.answers(&cmd) {
                 continue;
             }

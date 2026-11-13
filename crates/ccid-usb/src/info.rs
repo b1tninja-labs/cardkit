@@ -221,8 +221,11 @@ impl ReaderInfo {
     /// The [`Capabilities`] `apdu-exchange` needs.
     ///
     /// * `reader_resolves` is true at both APDU levels: the reader performs GET RESPONSE and
-    ///   answers `6Cxx` itself (CCID 1.1 §7.3, T=0 case 4 and case 2 sequences; §5.1
-    ///   `bClassGetResponse`).
+    ///   answers `6Cxx` itself (CCID 1.1 §3.2.2, §7.3, T=0 case 4 and case 2 sequences; §5.1
+    ///   `bClassGetResponse`; the mapping is ISO/IEC 7816-3:2006 §12.2.3 case 2S.3, §12.2.5 case
+    ///   4S.3, §12.2.6 case 2E.2). That is shown for T=0 only: for a T=1 card the APDU is carried
+    ///   unchanged (7816-3:2006 §12.3), the standards do not say the reader resolves `61xx` or
+    ///   `6Cxx` there, and ISO/IEC 7816-4:2005 §5.1.3 leaves them to the application.
     /// * Short level: `max_command` is the short APDU maximum (261) limited by
     ///   [`max_data_per_message`](Self::max_data_per_message), because a short level command is
     ///   one `XfrBlock` (CCID 1.1 §6.1.4); `max_response` is 258 limited the same way, because a

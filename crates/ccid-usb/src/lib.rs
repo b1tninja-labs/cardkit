@@ -17,7 +17,7 @@
 //!   [`Error`] says why a command failed.
 //!
 //! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
-//! T=0 and T=1 engine (ISO/IEC 7816-3, not in corpus) and is refused with
+//! T=0 and T=1 engine (ISO/IEC 7816-3:2006 clauses 10 and 11) and is refused with
 //! [`SetupError::UnsupportedExchangeLevel`]. ICCD readers are refused with
 //! [`SetupError::IccdInterface`].
 #![no_std]
