@@ -89,3 +89,14 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M10 | GET RESPONSE INS `C0` changed to `C2` | `response_status::get_response_builds_00_c0_00_00_le` |
 | M11 | extended Lc written little endian | `command_forms::extended_lc_is_big_endian`, `extended_case_3_data_only` |
 | M12 | last-chunk test `<=` changed to `<` (empty trailing chunk) | `chaining::exactly_510_bytes_has_no_empty_trailing_chunk`, `exactly_255_bytes_is_one_unchained_command` |
+
+## Corrections from ISO/IEC 7816
+
+Read against ISO/IEC 7816-4:2005 (the primarysource `iso` collection; later editions exist and the current one is
+not recorded):
+
+- **`66xx` is an execution error.** Figure 1 of §5.1.3 groups `64XX` to `66XX` as execution errors and `67XX`
+  to `6FXX` as checking errors; the status word class had `66xx` as unclassified. Fixed, with
+  `response_status::sw1_66_is_an_execution_error_with_the_rest_of_64_to_66` and the `0x6600` row of
+  `classification_table`, which both failed on the old code. Found by a settle agent that wrote the failing test
+  first; the clause was read again before the code was changed.

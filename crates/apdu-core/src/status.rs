@@ -56,15 +56,16 @@ impl StatusWord {
     /// | `61xx` | [`StatusClass::MoreData`] |
     /// | `63Cx` | [`StatusClass::Counter`] |
     /// | `62xx`, `63xx` | [`StatusClass::Warning`] |
-    /// | `64xx`, `65xx` | [`StatusClass::ExecutionError`] |
+    /// | `64xx`..=`66xx` | [`StatusClass::ExecutionError`] |
     /// | `6Cxx` | [`StatusClass::WrongLength`] |
     /// | `67xx`..=`6Fxx` | [`StatusClass::CheckingError`] |
     /// | anything else | [`StatusClass::Unclassified`] |
     ///
     /// Source: `9000`, `61xx` and `63Cx` appear in SP 800-73-5 Part 2 §3.1.2 and §3.2.1 (`61 xx`
     /// "SW2 encodes the number of response data bytes still available"; `63 CX` "X indicates
-    /// the number of further allowed retries"). The grouping of the other first bytes, and
-    /// `6Cxx`, are ISO/IEC 7816-4 clause 5 (not in corpus); SP 800-73-5 Part 2 never uses `6Cxx`.
+    /// the number of further allowed retries"). The grouping `64xx` to `66xx` as execution errors
+    /// and `67xx` to `6Fxx` as checking errors is ISO/IEC 7816-4:2005 §5.1.3, Figure 1. The meaning
+    /// of `6Cxx` is ISO/IEC 7816-4 clause 5 (not yet read here); SP 800-73-5 Part 2 never uses `6Cxx`.
     #[must_use]
     pub const fn class(self) -> StatusClass {
         let (sw1, sw2) = (self.sw1(), self.sw2());
@@ -75,7 +76,7 @@ impl StatusWord {
                 remaining: c & 0x0F,
             },
             (0x62 | 0x63, _) => StatusClass::Warning { sw1, sw2 },
-            (0x64 | 0x65, _) => StatusClass::ExecutionError { sw1, sw2 },
+            (0x64..=0x66, _) => StatusClass::ExecutionError { sw1, sw2 },
             (0x6C, exact_le) => StatusClass::WrongLength { exact_le },
             (0x67..=0x6F, _) => StatusClass::CheckingError { sw1, sw2 },
             _ => StatusClass::Unclassified { sw1, sw2 },
