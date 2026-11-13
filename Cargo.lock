@@ -7,6 +7,13 @@ name = "apdu-core"
 version = "0.1.0"
 
 [[package]]
+name = "apdu-exchange"
+version = "0.1.0"
+dependencies = [
+ "apdu-core",
+]
+
+[[package]]
 name = "ccid-proto"
 version = "0.1.0"
 

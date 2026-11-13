@@ -1,0 +1,67 @@
+//! Transport-neutral APDU exchange: no I/O, no allocation, `unsafe` forbidden.
+//!
+//! Sources, cited in every item's documentation:
+//!
+//! * `SP 800-73-5 Part 2 §x` is NIST SP 800-73-5 Part 2 (July 2024), read from the corpus.
+//! * `CCID 1.1 §x` is the USB *Smart Card CCID Specification* Rev 1.1, read from the corpus.
+//! * `ISO/IEC 7816-4 clause x (not in corpus)` and `PC/SC (not in corpus)` mark a rule whose only
+//!   source was NOT available when this crate was written; the roadmap lists those as `[unread]`.
+//!
+//! # Layout
+//!
+//! * [`Transmit`] is the one-shot transport: one encoded command APDU in, one response APDU out.
+//!   [`Capabilities`] is what the transport reports about its limits and about who resolves
+//!   `61xx` and `6Cxx`.
+//! * [`exchange`] sends a [`Command`](apdu_core::Command) and returns the complete response:
+//!   it chains data that does not fit one APDU, follows `61xx` with GET RESPONSE and resends once
+//!   after `6Cxx`, all under a [`Policy`] and into caller-supplied [`Buffers`].
+//! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
+//!   bound.
+//!
+//! ```
+//! use apdu_core::Command;
+//! use apdu_exchange::{Buffers, Capabilities, Policy, Transmit, exchange};
+//!
+//! /// A card that answers every command with `01 02 90 00`.
+//! struct Echo;
+//! impl Transmit for Echo {
+//!     type Error = core::convert::Infallible;
+//!     fn capabilities(&self) -> Capabilities {
+//!         Capabilities::SHORT_APDU
+//!     }
+//!     fn transmit(&mut self, _command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
+//!         response[..4].copy_from_slice(&[1, 2, 0x90, 0x00]);
+//!         Ok(4)
+//!     }
+//! }
+//!
+//! let (mut tx, mut rx, mut out) = ([0u8; 300], [0u8; 300], [0u8; 16]);
+//! let cmd = Command::new(0x00, 0xCB, 0x3F, 0xFF).with_le(256);
+//! let reply = exchange(
+//!     &mut Echo,
+//!     &cmd,
+//!     &Policy::DEFAULT,
+//!     Buffers {
+//!         command: &mut tx,
+//!         response: &mut rx,
+//!     },
+//!     &mut out,
+//! )
+//! .unwrap();
+//! assert_eq!(reply.data, [1, 2]);
+//! assert!(reply.status.is_success());
+//! ```
+
+#![no_std]
+
+mod capabilities;
+mod error;
+mod exchange;
+mod policy;
+mod transmit;
+
+pub use capabilities::Capabilities;
+pub use error::Error;
+pub use exchange::{Buffers, exchange};
+pub use policy::{Chaining, DEFAULT_MAX_GET_RESPONSE, GetResponseCla, Policy, WrongLe};
+pub use transmit::Transmit;

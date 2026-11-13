@@ -1,0 +1,16 @@
+[package]
+name = "apdu-exchange"
+description = "Transport-neutral APDU exchange: command chaining, GET RESPONSE (61xx) and wrong-Le (6Cxx) handling over a Transmit trait; no I/O, no allocation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The APDU types the exchange loop drives: Command, Response, StatusWord, Fragmenter and the
+# GET RESPONSE builder. Nothing else: no pcsc, USB, CCID or PIV crate.
+apdu-core = { path = "../apdu-core" }
