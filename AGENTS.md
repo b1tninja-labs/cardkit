@@ -1,0 +1,30 @@
+# Instructions for coding agents
+
+`cardkit` is a Rust workspace (edition 2024, MSRV 1.85) of small crates for USB and smart-card work. Each crate
+is anchored to a primary source and holds no I/O. Read `docs/layout.md` before adding modules and
+`docs/design/<crate>.md` before touching a crate: it is the specification the crate was built from.
+
+## Commands
+
+Run these from this directory; all four must pass before a change is done.
+
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test
+    cargo doc --no-deps
+
+While another crate is mid-edit, scope a run with `-p <crate>`.
+
+## Invariants
+
+- `unsafe` is forbidden by the lint table in `Cargo.toml`; do not relax it to make something compile.
+- Never run `cargo fmt` or `cargo clippy --fix` outside this directory.
+- Do not raise `rust-version` without updating `clippy.toml`, `docs/msrv.md` and CI together.
+- Do not add a dependency without saying why in the commit message. The leaf crates take none.
+- Write scratch output outside the repository; `git add -A` will commit it.
+- A test that cannot fail is not a test: break the code once, watch it fail, revert.
+- Cite the standard by section in the doc comment of every type and constant that comes from one.
+- A test vector built by hand, not taken from the standard or a real device, is labelled as constructed.
+- Tables in the extracted standards are unreliable: read them from the PDF text in raw mode, never from a
+  layout extraction alone. Each design document says which tables are ambiguous.
+- Commit messages carry no AI attribution trailer.
