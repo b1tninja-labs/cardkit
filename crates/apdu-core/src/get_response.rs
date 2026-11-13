@@ -1,0 +1,48 @@
+//! The GET RESPONSE command.
+
+use crate::{Command, StatusClass, StatusWord};
+
+/// INS of GET RESPONSE, `C0`.
+///
+/// SP 800-73-5 Part 2 uses the command but does not define it: footnote 5 of §3.1.2 and the
+/// text of §3.2.4 point to Appendix A.4.1 Command 3 (`CLA '00'`, `INS 'C0'`, `P1 '00'`,
+/// `P2 '00'`, `Le` = "length of remaining response as indicated by previous SW1-SW2"), and
+/// Appendix A.3 shows `'00 C0 00 00 08'`; §4.2.6 shows `'00 C0 00 00 00'` and
+/// `'00 C0 00 00 xx'`. The command itself is defined in ISO/IEC 7816-4 clause 7 (not in corpus).
+pub const GET_RESPONSE_INS: u8 = 0xC0;
+
+/// Builds `CLA C0 00 00 Le`, case 2 short or extended depending on `le`.
+///
+/// `cla` is configurable: SP 800-73-5 Part 2 uses `00`; CCID 1.1 §7.3 notes that "the CLA byte
+/// for the Get Response command can be one of several values" (`bClassGetResponse`). `le` is the
+/// number of bytes wanted, 1..=256 for the short wire form where 256 is `00`
+/// (SP 800-73-5 Part 2 §4.2.6: `'00 C0 00 00 00'` requests the next 256 bytes).
+///
+/// Source: SP 800-73-5 Part 2 Appendix A.4.1 Command 3; the meaning of INS `C0` is ISO/IEC
+/// 7816-4 clause 7 (not in corpus).
+#[must_use]
+pub const fn get_response(cla: u8, le: u32) -> Command<'static> {
+    Command::new(cla, GET_RESPONSE_INS, 0x00, 0x00).with_le(le)
+}
+
+/// Builds the GET RESPONSE that follows `sw` when it is `61xx`, with Le = SW2 (`61 00` gives 256).
+///
+/// Returns `None` for any other status word.
+///
+/// Source: SP 800-73-5 Part 2 Appendix A.4.1 Command 3 (Le is "xx length of remaining response
+/// as indicated by previous SW1-SW2"), Appendix A.3 (`61 08` is followed by `00 C0 00 00 08`),
+/// Appendix A.6 Table 25 (`61 00` is followed by `00 C0 00 00 00`).
+#[must_use]
+pub fn get_response_for(cla: u8, sw: StatusWord) -> Option<Command<'static>> {
+    match sw.class() {
+        StatusClass::MoreData { available } => Some(get_response(
+            cla,
+            if available == 0 {
+                256
+            } else {
+                u32::from(available)
+            },
+        )),
+        _ => None,
+    }
+}

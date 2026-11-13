@@ -1,0 +1,13 @@
+[package]
+name = "apdu-core"
+description = "ISO 7816-4 style APDU framing, status-word classification and command chaining helpers: no I/O, no allocation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]

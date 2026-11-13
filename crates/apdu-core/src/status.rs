@@ -1,0 +1,201 @@
+//! Status words and their generic ISO classification.
+
+use core::fmt;
+
+/// The two status bytes `SW1 SW2` that end every response APDU.
+///
+/// Source: SP 800-73-5 Part 2 §3.1.1 (`SW1 SW2` tables); CCID 1.1 §7.3 (`abData = Data, SW1,
+/// SW2`). The generic meaning of the values is in [`StatusClass`].
+///
+/// This type carries no PIV meaning: names such as "security status not satisfied" for `6982`
+/// belong to the layer that knows the command set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StatusWord(pub u16);
+
+impl StatusWord {
+    /// `9000`, successful execution.
+    ///
+    /// Source: SP 800-73-5 Part 2 §3.1.1 (`'90' '00'` Successful execution).
+    pub const SUCCESS: Self = Self(0x9000);
+
+    /// Builds a status word from its two bytes.
+    #[must_use]
+    pub const fn new(sw1: u8, sw2: u8) -> Self {
+        Self(u16::from_be_bytes([sw1, sw2]))
+    }
+
+    /// The first status byte.
+    #[must_use]
+    pub const fn sw1(self) -> u8 {
+        self.0.to_be_bytes()[0]
+    }
+
+    /// The second status byte.
+    #[must_use]
+    pub const fn sw2(self) -> u8 {
+        self.0.to_be_bytes()[1]
+    }
+
+    /// The two bytes in wire order, `[SW1, SW2]`.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 2] {
+        self.0.to_be_bytes()
+    }
+
+    /// True only for `9000`. `61xx` is not success: more data is waiting.
+    #[must_use]
+    pub const fn is_success(self) -> bool {
+        self.0 == Self::SUCCESS.0
+    }
+
+    /// Classifies the status word, first match wins:
+    ///
+    /// | Status word | Class |
+    /// |---|---|
+    /// | `9000` | [`StatusClass::Success`] |
+    /// | `61xx` | [`StatusClass::MoreData`] |
+    /// | `63Cx` | [`StatusClass::Counter`] |
+    /// | `62xx`, `63xx` | [`StatusClass::Warning`] |
+    /// | `64xx`, `65xx` | [`StatusClass::ExecutionError`] |
+    /// | `6Cxx` | [`StatusClass::WrongLength`] |
+    /// | `67xx`..=`6Fxx` | [`StatusClass::CheckingError`] |
+    /// | anything else | [`StatusClass::Unclassified`] |
+    ///
+    /// Source: `9000`, `61xx` and `63Cx` appear in SP 800-73-5 Part 2 §3.1.2 and §3.2.1 (`61 xx`
+    /// "SW2 encodes the number of response data bytes still available"; `63 CX` "X indicates
+    /// the number of further allowed retries"). The grouping of the other first bytes, and
+    /// `6Cxx`, are ISO/IEC 7816-4 clause 5 (not in corpus); SP 800-73-5 Part 2 never uses `6Cxx`.
+    #[must_use]
+    pub const fn class(self) -> StatusClass {
+        let (sw1, sw2) = (self.sw1(), self.sw2());
+        match (sw1, sw2) {
+            (0x90, 0x00) => StatusClass::Success,
+            (0x61, available) => StatusClass::MoreData { available },
+            (0x63, c) if c & 0xF0 == 0xC0 => StatusClass::Counter {
+                remaining: c & 0x0F,
+            },
+            (0x62 | 0x63, _) => StatusClass::Warning { sw1, sw2 },
+            (0x64 | 0x65, _) => StatusClass::ExecutionError { sw1, sw2 },
+            (0x6C, exact_le) => StatusClass::WrongLength { exact_le },
+            (0x67..=0x6F, _) => StatusClass::CheckingError { sw1, sw2 },
+            _ => StatusClass::Unclassified { sw1, sw2 },
+        }
+    }
+}
+
+impl From<u16> for StatusWord {
+    fn from(value: u16) -> Self {
+        Self(value)
+    }
+}
+
+impl From<StatusWord> for u16 {
+    fn from(sw: StatusWord) -> Self {
+        sw.0
+    }
+}
+
+impl fmt::Display for StatusWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04X}", self.0)
+    }
+}
+
+/// The generic ISO reading of a [`StatusWord`]; see [`StatusWord::class`] for the table.
+///
+/// Source: see [`StatusWord::class`]. `[unread]` for everything but `9000`, `61xx` and `63Cx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusClass {
+    /// `9000`: normal processing.
+    Success,
+    /// `61xx`: normal processing, `available` further response bytes can be fetched with GET
+    /// RESPONSE. The raw SW2 is kept: `0` means 256 or more, and the raw value is exactly the Le
+    /// to put in the GET RESPONSE command.
+    ///
+    /// Source: SP 800-73-5 Part 2 §3.1.2 and Appendix A.4.1 (`61 xx`, "xx indicates the number of
+    /// bytes remaining"); Appendix A.6 Table 25 (`61 00`: "at least 256 bytes" remain).
+    MoreData {
+        /// SW2 as received.
+        available: u8,
+    },
+    /// `62xx` or `63xx` other than `63Cx`: warning. ISO distinguishes the two by whether
+    /// non-volatile memory is unchanged (62) or changed (63).
+    ///
+    /// Source: SP 800-73-5 Part 2 §3.2.1 (`63 00` "Verification failed"); the grouping is
+    /// ISO/IEC 7816-4 clause 5 (not in corpus).
+    Warning {
+        /// First status byte, `62` or `63`.
+        sw1: u8,
+        /// Second status byte.
+        sw2: u8,
+    },
+    /// `63Cx`: a counter; `remaining` is the low nibble `x`.
+    ///
+    /// Source: SP 800-73-5 Part 2 §3.2.1 (`63 CX`, "X indicates the number of further allowed
+    /// retries"; example `63 C3` in Appendix A.6 Table 25). Whether the counter is retries is a PIV
+    /// reading, here it is only the nibble.
+    Counter {
+        /// The low nibble of SW2.
+        remaining: u8,
+    },
+    /// `64xx` or `65xx`: execution error (ISO: memory unchanged for 64, changed for 65).
+    ///
+    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus).
+    ExecutionError {
+        /// First status byte, `64` or `65`.
+        sw1: u8,
+        /// Second status byte.
+        sw2: u8,
+    },
+    /// `6Cxx`: wrong Le; resend the command with Le equal to `exact_le` (raw SW2, `0` is 256).
+    ///
+    /// Source: ISO/IEC 7816-4 clause 5 (not in corpus). SP 800-73-5 Part 2 never uses it;
+    /// CCID 1.1 §7.3 shows `6C XX` in its T=0 sequences.
+    WrongLength {
+        /// SW2 as received.
+        exact_le: u8,
+    },
+    /// `67xx` to `6Fxx` except `6Cxx`: checking error (wrong length, unsupported function,
+    /// command not allowed, wrong parameters, wrong INS, wrong CLA, unknown error). The detail
+    /// is in `sw1` and `sw2`.
+    ///
+    /// Source: SP 800-73-5 Part 2 uses `6982`, `6983`, `6A80`, `6A81`, `6A82`, `6A86` as command
+    /// results (§3.1 to §3.3); the grouping is ISO/IEC 7816-4 clause 5 (not in corpus).
+    CheckingError {
+        /// First status byte, `67` to `6F`.
+        sw1: u8,
+        /// Second status byte.
+        sw2: u8,
+    },
+    /// Any other value: `90xx` with SW2 not `00`, `66xx`, `60xx` and everything
+    /// outside the `6x` and `9x` families. Carried raw.
+    Unclassified {
+        /// First status byte.
+        sw1: u8,
+        /// Second status byte.
+        sw2: u8,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counter_is_checked_before_the_generic_63_warning() {
+        assert_eq!(
+            StatusWord(0x63C2).class(),
+            StatusClass::Counter { remaining: 2 }
+        );
+        assert_eq!(
+            StatusWord(0x6300).class(),
+            StatusClass::Warning { sw1: 0x63, sw2: 0 }
+        );
+    }
+
+    #[test]
+    fn sw1_and_sw2_split_big_endian() {
+        let sw = StatusWord(0x1234);
+        assert_eq!((sw.sw1(), sw.sw2()), (0x12, 0x34));
+    }
+}
