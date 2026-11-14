@@ -82,5 +82,5 @@ the ICC") shows a reader resending the header with P3 = `XX` after `6C XX`, whic
 | [open] | No trace from a real reader: every vector is constructed or taken from the standard's worked examples, whose elided bytes are filled with constructed ones | none | none: no device trace in the corpus |
 | [open] | CCID exchange-level discovery: nothing sets `reader_resolves` from `dwFeatures` (`ccid-proto` decodes it); a real CCID transport must set it from the descriptor | CCID 1.1 §5.1 `dwFeatures` | none |
 | [open] | Chains use short chunks of at most 255 bytes even on an extended-capable transport | ISO/IEC 7816-4:2005 §5.1 (extended fields), §5.1.1.1 (chaining) | none |
-| [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p apdu-exchange` passes (run by hand on 2026-11-13; no CI run has happened yet) |
+| [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p apdu-exchange` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
 | [open] | The crate is built for the host target only; `no_std` is declared by `#![no_std]` and not checked by a build for a bare-metal target | none | none |

@@ -13,7 +13,12 @@ in `clippy.toml` (`msrv`). It is the first release that supports edition 2024.
 ## What has been measured
 
 Measured by hand on 2026-11-13 on Windows (`x86_64-pc-windows-msvc` unless stated), with the toolchains named. The CI
-workflow in `.github/workflows/ci.yml` had not run when this was written, so none of these are CI results.
+workflow in `.github/workflows/ci.yml` had not run when this table was written, so none of these are CI results.
+
+It has run since: GitHub Actions run 43543617695 on `main`, 2026-11-14 (`ubuntu-latest`), where `check`, `msrv`,
+`no_std (thumbv7em-none-eabi)` and `no_std (thumbv6m-none-eabi)` all concluded success. That is a Linux runner passing
+the jobs: it confirms the 1.85 `cargo test` and clippy and the two bare-metal library builds. It does not cover the
+32-bit Windows run or the `tests/setup.rs` note, and it does not show that a deliberate break fails a job.
 
 | Claim | Command | Result |
 |---|---|---|
