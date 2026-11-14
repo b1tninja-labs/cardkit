@@ -10,14 +10,14 @@ Rows read: 345. Placed under a clause: 292. Not placed (listed under Unanchored)
 
 | Module | `[ok]` | `[unread]` | `[open]` | Rows | Test names cited | Rows with a clause | Unanchored |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| apdu-core | 31 | 2 | 7 | 40 | 66 | 33 | 7 |
+| apdu-core | 31 | 2 | 7 | 40 | 70 | 33 | 7 |
 | apdu-exchange | 29 | 5 | 7 | 41 | 50 | 34 | 7 |
 | ccid-proto | 70 | 4 | 14 | 88 | 67 | 80 | 8 |
 | ccid-usb | 40 | 1 | 13 | 54 | 63 | 46 | 8 |
 | piv-model | 38 | 2 | 5 | 45 | 44 | 43 | 2 |
 | usb-descriptors | 50 | 10 | 7 | 67 | 65 | 51 | 16 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 262 | 25 | 58 | 345 | 357 | 292 | 53 |
+| **Total** | 262 | 25 | 58 | 345 | 361 | 292 | 53 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -27,7 +27,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 
 | Module | `[ok]` stated / rows | `[unread]` stated / rows | `[open]` stated / rows | Tests stated / names cited |
 |---|---:|---:|---:|---:|
-| apdu-core | 31 / 31 | 2 / 2 | 7 / 7 | 76 / 66 **differs** |
+| apdu-core | 31 / 31 | 2 / 2 | 7 / 7 | 76 / 70 **differs** |
 | apdu-exchange | 29 / 29 | 5 / 5 | 7 / 7 | 54 / 50 **differs** |
 | ccid-proto | 69 / 70 **differs** | 4 / 4 | 15 / 14 **differs** | 70 / 67 **differs** |
 | ccid-usb | 40 / 40 | 1 / 1 | 13 / 13 | 63 / 63 |
@@ -613,7 +613,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | apdu-core | `[ok]` | Le of 0 or above the form's maximum is `LeOutOfRange`, distinct from `DataTooLong` and `BufferTooSmall` | design: layers.md §2 (`apdu-core` row) | command_forms::le_out_of_range_is_its_own_error | refers to the repository's own notes |
 | apdu-core | `[ok]` | A buffer that is too small is `BufferTooSmall { needed, available }` and nothing is written; bytes past the returned length are untouched | design: layers.md §2 | command_forms::buffer_too_small_reports_the_need_and_writes_nothing; command_forms::a_longer_buffer_is_left_untouched_past_the_length_returned | refers to the repository's own notes |
 | apdu-core | `[ok]` | Fewer than two bytes is the distinct `ResponseTooShort` | the same syntaxes: `SW1-SW2` is always present | response_status::response_of_one_byte_or_none_is_too_short | no recognisable clause |
-| apdu-core | `[ok]` | No PIV-specific name or meaning in this crate | design: layers.md §2 (`apdu-core` must not depend on PIV) | none: review of `src/status.rs`; `StatusClass` names only ISO families | refers to the repository's own notes |
+| apdu-core | `[ok]` | `apdu-core` has no PIV dependency and no source line using a PIV crate | design: layers.md §2 (`apdu-core` must not depend on PIV) | `tests/no_piv.rs::the_manifest_names_no_piv_dependency`, `no_source_file_uses_a_piv_crate`; breaks: a `piv-model` dependency in Cargo.toml fails the first, a `"piv_model"` use in `src/lib.rs` fails the second. It does not check PIV-specific names or meanings (a review of `src/status.rs` found `StatusClass` naming only ISO families; not a test) | refers to the repository's own notes |
 | apdu-core | `[ok]` | The chunk length is configurable, default 255, valid 1..=255, else `InvalidChunkLen` | design: layers.md (chunk length configurable) | chaining::chunk_length_is_configurable; chaining::chunk_length_must_be_1_to_255 | refers to the repository's own notes |
 | apdu-core | `[open]` | The APDUs are checked against bytes captured from a real card or reader | none | none: every vector is from the standard's tables or constructed | no anchor |
 | apdu-core | `[open]` | The source tables were read from a rendered page | none | none: the worked APDUs were read from the layout text and `pdftotext -raw`, which share one text layer; no page image was viewed | no anchor |
