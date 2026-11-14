@@ -71,5 +71,5 @@ Each is a place where the sketch did not compile, was not idiomatic, or could no
 
 ## Not verified
 
-- The MSRV (1.85) was not built: only the stable and a nightly toolchain are installed.
+- The MSRV (1.85) was built and tested by hand on 2026-11-13 (`cargo +1.85.0 test`); no CI run has happened yet.
 - No `std` feature (the sketch's optional `Display`/`Error`) was added.

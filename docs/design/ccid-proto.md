@@ -1,9 +1,9 @@
 # `ccid` crate specification (USB CCID Rev 1.1 message codec)
 
 Source: USB-IF "Smart Card CCID Specification" Rev 1.1, 22 Apr 2005 (doc_id `usb-ccid-1-1`).
-Text: `D:\code\usblibrary\data\corpus\usb-ccid-1-1.txt` (pdftotext -layout). Line numbers below are lines of that file.
-Cross-check text: PDF `DWG_Smart-Card_CCID_Rev110.pdf` re-extracted with `pdftotext -raw` (row-order text, NOT layout) into `raw.txt` beside this file.
-No page image was rendered (no pdftoppm on this machine): "checked against the PDF" means checked against the -raw text of the PDF, see section 9.
+Text: a local `pdftotext -layout` extraction of that PDF (`usb-ccid-1-1.txt`; not committed). Line numbers below are lines of that extraction, not PDF pages.
+Cross-check text: PDF `DWG_Smart-Card_CCID_Rev110.pdf` re-extracted with `pdftotext -raw` (row-order text, NOT layout) into a scratch file `raw.txt` (not committed).
+No page image was rendered (no pdftoppm was available): "checked against the PDF" means checked against the -raw text of the PDF, see section 9.
 
 Citation form: `usb-ccid-1-1 §6.1.4 (lines 1565-1660)`.
 

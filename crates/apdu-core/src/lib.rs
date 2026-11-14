@@ -2,9 +2,9 @@
 //!
 //! Sources, cited in every item's documentation:
 //!
-//! * `SP 800-73-5 Part 2 §x` is NIST SP 800-73-5 Part 2 (July 2024), read from the corpus.
-//! * `CCID 1.1 §x` is the USB *Smart Card CCID Specification* Rev 1.1, read from the corpus.
-//! * `ISO/IEC 7816-4:2005 §x` and `ISO/IEC 7816-3:2006 §x` are read in the primarysource `iso`
+//! * `SP 800-73-5 Part 2 §x` is NIST SP 800-73-5 Part 2 (July 2024), read from a local copy of the standard.
+//! * `CCID 1.1 §x` is the USB *Smart Card CCID Specification* Rev 1.1, read from a local copy of the standard.
+//! * `ISO/IEC 7816-4:2005 §x` and `ISO/IEC 7816-3:2006 §x` are read in a local copy of the ISO
 //!   collection. Later editions of 7816-4 exist and which is current is not recorded here; a rule
 //!   whose answer may differ in a later edition says so.
 //!

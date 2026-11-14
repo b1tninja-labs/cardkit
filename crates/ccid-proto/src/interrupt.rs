@@ -48,7 +48,9 @@ impl<'a> SlotChanges<'a> {
     }
 
     fn bit(&self, bit: usize) -> bool {
-        self.0.get(bit / 8).is_some_and(|b| b >> (bit % 8) & 1 != 0)
+        self.0
+            .get(bit / 8)
+            .is_some_and(|b| (b >> (bit % 8)) & 1 != 0)
     }
 
     /// Current state of `slot`: `true` if an ICC is present. A slot beyond the bytes reads
@@ -82,7 +84,7 @@ impl<'a> SlotChanges<'a> {
         };
         let shift = 2 * slot % 8;
         *byte &= !(0b11 << shift);
-        *byte |= (u8::from(present) | u8::from(changed) << 1) << shift;
+        *byte |= (u8::from(present) | (u8::from(changed) << 1)) << shift;
         Ok(())
     }
 }

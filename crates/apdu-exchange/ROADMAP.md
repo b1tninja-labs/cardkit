@@ -1,7 +1,7 @@
 # apdu-exchange roadmap fragment
 
 Sources: NIST SP 800-73-5 Part 2 (July 2024), cited `SP 800-73-5 Part 2 §x`; USB *Smart Card CCID Specification* Rev 1.1,
-cited `CCID 1.1 §x`; ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006, read in the primarysource `iso` collection and cited
+cited `CCID 1.1 §x`; ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006, read in a local copy of the ISO text and cited
 `ISO/IEC 7816-4:2005 §x` (7816-4 has later editions; which is current is not recorded, and a row whose answer may
 differ says so); the PC/SC specification, which is NOT in the corpus and is cited `PC/SC (not in corpus)`.
 Design: `docs/design/layers.md` (the `apdu-exchange` row of the crate map, and §3, the list of statements that cannot be
@@ -82,5 +82,5 @@ the ICC") shows a reader resending the header with P3 = `XX` after `6C XX`, whic
 | [open] | No trace from a real reader: every vector is constructed or taken from the standard's worked examples, whose elided bytes are filled with constructed ones | none | none: no device trace in the corpus |
 | [open] | CCID exchange-level discovery: nothing sets `reader_resolves` from `dwFeatures` (`ccid-proto` decodes it); a real CCID transport must set it from the descriptor | CCID 1.1 §5.1 `dwFeatures` | none |
 | [open] | Chains use short chunks of at most 255 bytes even on an extended-capable transport | ISO/IEC 7816-4:2005 §5.1 (extended fields), §5.1.1.1 (chaining) | none |
-| [open] | The crate builds on Rust 1.85 (the declared MSRV): only stable 1.99 is installed; it avoids let chains by hand, which is not a test | docs/msrv.md | none |
+| [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p apdu-exchange` passes (run by hand on 2026-11-13; no CI run has happened yet) |
 | [open] | The crate is built for the host target only; `no_std` is declared by `#![no_std]` and not checked by a build for a bare-metal target | none | none |

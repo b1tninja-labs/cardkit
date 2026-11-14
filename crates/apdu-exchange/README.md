@@ -113,8 +113,8 @@ assert_eq!(reply.data, [1, 2]);
 
 ## Sources
 
-SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 through the
-primarysource `iso` collection (7816-4 has later editions; which is current is not recorded). The PC/SC specification
+SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 from a
+local copy of the ISO text (7816-4 has later editions; which is current is not recorded). The PC/SC specification
 was not available: the one rule that needs it is anchored `PC/SC (not in corpus)` and is `[unread]` in the roadmap.
 Rows read against ISO that could not be promoted say why.
 
@@ -158,7 +158,7 @@ outside the repository and checked with `diff`. `M21` was not used. `M30` is the
 
 ## Corrections from ISO/IEC 7816
 
-Read against ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 (the primarysource `iso` collection; later editions of 7816-4
+Read against ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 (a local copy of the ISO text; later editions of 7816-4
 exist and the current one is not recorded):
 
 - **GET RESPONSE carries the same CLA as the command.** `GetResponseCla::FollowCommand` cleared bit 5 of the command

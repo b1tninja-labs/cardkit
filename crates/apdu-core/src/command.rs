@@ -250,7 +250,7 @@ impl<'a> Command<'a> {
     /// An extended command that would also fit the short form parses as extended.
     ///
     /// Source: ISO/IEC 7816-3:2006 §12.1.3 (Table 13, the seven cases 1, 2S, 3S, 4S, 2E, 3E, 4E; any other
-    /// byte string is invalid), read in the primarysource `iso` collection; ISO/IEC 7816-4:2005 §5.1 for the
+    /// byte string is invalid), read in a local copy of the ISO text; ISO/IEC 7816-4:2005 §5.1 for the
     /// field definitions. Checked against the worked commands of SP 800-73-5 Part 2 Appendix A,
     /// all of which are short. A header-only command is case 1, which the standard does not
     /// tie to either length form; [`Form::Short`] is this crate's label for it.

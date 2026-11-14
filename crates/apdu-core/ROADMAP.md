@@ -1,7 +1,7 @@
 # apdu-core roadmap fragment
 
 Sources: NIST SP 800-73-5 Part 2 (July 2024), cited `SP 800-73-5 Part 2 §x`; USB *Smart Card CCID Specification* Rev 1.1,
-cited `CCID 1.1 §x`; ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006, read in the primarysource `iso` collection and cited `ISO/IEC 7816-4:2005 §x`
+cited `CCID 1.1 §x`; ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006, read in a local copy of the ISO text and cited `ISO/IEC 7816-4:2005 §x`
 (7816-4 has later editions; which is current is not recorded, and a row whose answer may differ says so).
 Design: `docs/design/layers.md` (the `apdu-core` row of the crate map and §3, the list of statements that cannot be verified).
 
@@ -75,4 +75,4 @@ standard are labelled `from SP 800-73-5 Part 2 <section>` in the test's comment,
 | [open] | Class bytes beyond the first interindustry range (logical channels, further interindustry chaining semantics) | ISO/IEC 7816-4:2005 §5.1.1 (Table 3: `40` to `7F` carry channels 4 to 19, bit 6 secure messaging, bit 5 chaining) | none: the helpers ignore the class range |
 | [open] | The APDUs are checked against bytes captured from a real card or reader | none | none: every vector is from the standard's tables or constructed |
 | [open] | The source tables were read from a rendered page | none | none: the worked APDUs were read from the layout text and `pdftotext -raw`, which share one text layer; no page image was viewed |
-| [ok] | Status words `64xx` to `66xx` are execution errors and `67xx` to `6Fxx` checking errors | ISO/IEC 7816-4:2005 §5.1.3, Figure 1 (read through the primarysource `iso` collection; later editions not checked) | `tests/response_status.rs::sw1_66_is_an_execution_error_with_the_rest_of_64_to_66`, `classification_table` (failed on the old `66xx` classification) |
+| [ok] | Status words `64xx` to `66xx` are execution errors and `67xx` to `6Fxx` checking errors | ISO/IEC 7816-4:2005 §5.1.3, Figure 1 (read through a local copy of the ISO text; later editions not checked) | `tests/response_status.rs::sw1_66_is_an_execution_error_with_the_rest_of_64_to_66`, `classification_table` (failed on the old `66xx` classification) |
