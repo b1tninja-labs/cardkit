@@ -20,7 +20,7 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | The crates build and their tests pass on Rust 1.85.0, the declared MSRV | `docs/msrv.md` | `cargo +1.85.0 test` passes for the whole workspace (run by hand on 2026-11-13; no CI run has happened yet). Clippy is not part of this claim: `docs/msrv.md` and the `ccid-proto` roadmap record that clippy 0.1.85 with `-D warnings` fails |
+| [ok] | The crates build and their tests pass on Rust 1.85.0, the declared MSRV | `docs/msrv.md` | `cargo +1.85.0 test` passes for the whole workspace (run by hand on 2026-11-13; no CI run has happened yet). Clippy on 1.85.0 is a separate row in `crates/ccid-proto/ROADMAP.md`, now passing after two parenthesisations |
 | [open] | The crates are checked against bytes from a real reader and a real card trace | none | none: every byte string is constructed from the field tables, none from a device |
 | [open] | The source tables were read from a rendered page | none | none: the layout extraction shifts cells between rows, so each crate re-derived its tables from `pdftotext -raw`, which comes from the same text layer as the layout text; no page image was viewed |
 | [ok] | `apdu-core`'s extended-length framing, length decoding, status groupings (including `66xx`), `6Cxx` and INS `C0` agree with ISO/IEC 7816-4:2005 and 7816-3:2006 | ISO/IEC 7816-4:2005 §5.1, §5.1.3, §7.6.1; ISO/IEC 7816-3:2006 §12.1.3 | `crates/apdu-core/tests/` (rows in its ROADMAP); two rows stay `[unread]`: the header-only form label, which the standard does not define, and the class range, which is documentation only. Later editions of 7816-4 were not read |

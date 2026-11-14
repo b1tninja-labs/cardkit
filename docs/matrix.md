@@ -12,12 +12,12 @@ Rows read: 345. Placed under a clause: 292. Not placed (listed under Unanchored)
 |---|---:|---:|---:|---:|---:|---:|---:|
 | apdu-core | 31 | 2 | 7 | 40 | 66 | 33 | 7 |
 | apdu-exchange | 29 | 5 | 7 | 41 | 50 | 34 | 7 |
-| ccid-proto | 69 | 4 | 15 | 88 | 65 | 80 | 8 |
+| ccid-proto | 70 | 4 | 14 | 88 | 67 | 80 | 8 |
 | ccid-usb | 40 | 1 | 13 | 54 | 63 | 46 | 8 |
 | piv-model | 38 | 2 | 5 | 45 | 44 | 43 | 2 |
 | usb-descriptors | 50 | 10 | 7 | 67 | 65 | 51 | 16 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 261 | 25 | 59 | 345 | 355 | 292 | 53 |
+| **Total** | 262 | 25 | 58 | 345 | 357 | 292 | 53 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -29,7 +29,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 |---|---:|---:|---:|---:|
 | apdu-core | 31 / 31 | 2 / 2 | 7 / 7 | 76 / 66 **differs** |
 | apdu-exchange | 29 / 29 | 5 / 5 | 7 / 7 | 54 / 50 **differs** |
-| ccid-proto | 69 / 69 | 4 / 4 | 15 / 15 | 70 / 65 **differs** |
+| ccid-proto | 69 / 70 **differs** | 4 / 4 | 15 / 14 **differs** | 70 / 67 **differs** |
 | ccid-usb | 40 / 40 | 1 / 1 | 13 / 13 | 63 / 63 |
 | piv-model | 38 / 38 | 2 / 2 | 5 / 5 | 68 / 44 **differs** |
 | usb-descriptors | 50 / 50 | 10 / 10 | 7 / 7 | 72 / 65 **differs** |
@@ -605,7 +605,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 
 | Module | Status | What the code does | Anchor as written | Test | Reason |
 |---|---|---|---|---|---|
-| (across the modules) | `[ok]` | The crates build and their tests pass on Rust 1.85.0, the declared MSRV | `docs/msrv.md` | `cargo +1.85.0 test` passes for the whole workspace (run by hand on 2026-11-13; no CI run has happened yet). Clippy is not part of this claim: `docs/msrv.md` and the `ccid-proto` roadmap record that clippy 0.1.85 with `-D warnings` fails | refers to the repository's own notes |
+| (across the modules) | `[ok]` | The crates build and their tests pass on Rust 1.85.0, the declared MSRV | `docs/msrv.md` | `cargo +1.85.0 test` passes for the whole workspace (run by hand on 2026-11-13; no CI run has happened yet). Clippy on 1.85.0 is a separate row in `crates/ccid-proto/ROADMAP.md`, now passing after two parenthesisations | refers to the repository's own notes |
 | (across the modules) | `[open]` | The crates are checked against bytes from a real reader and a real card trace | none | none: every byte string is constructed from the field tables, none from a device | no anchor |
 | (across the modules) | `[open]` | The source tables were read from a rendered page | none | none: the layout extraction shifts cells between rows, so each crate re-derived its tables from `pdftotext -raw`, which comes from the same text layer as the layout text; no page image was viewed | no anchor |
 | (across the modules) | `[open]` | `pcsc-transport`: a crate holding the PC/SC `Transmit` that now lives inside `piv-card` | `docs/design/layers.md` | not extracted; the PC/SC behaviour has no source in the corpus | refers to the repository's own notes |
@@ -631,7 +631,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | ccid-proto | `[open]` | No real device, libccid source or PC/SC specification was consulted; every full message vector is hand assembled | design §10 | none | refers to the repository's own notes |
 | ccid-proto | `[open]` | `no_std` is by attribute only: the crate was not built for a bare-metal target | `Cargo.toml` | none | no recognisable clause |
 | ccid-proto | `[ok]` | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p ccid-proto` passes (run by hand on 2026-11-13; no CI run has happened yet) | refers to the repository's own notes |
-| ccid-proto | `[open]` | `cargo clippy --all-targets -- -D warnings` is clean on the 1.85.0 toolchain | `docs/msrv.md` | none: clippy 0.1.85 reports `clippy::precedence` at `src/interrupt.rs` lines 51 and 85, which the stable clippy does not; the stable gate is unaffected | refers to the repository's own notes |
+| ccid-proto | `[ok]` | `cargo clippy --all-targets -- -D warnings` is clean on the 1.85.0 toolchain | `docs/msrv.md` | `cargo +1.85.0 clippy --all-targets -- -D warnings` failed on `clippy::precedence` at `src/interrupt.rs` lines 51 and 85 before they were parenthesised (the failing run is the proof) and passes after; run by hand 2026-11-13, no CI run yet | refers to the repository's own notes |
 | ccid-usb | `[ok]` | The backend's own error is carried through unchanged, from Bulk-OUT, from Bulk-IN and through `exchange` | none (design: layers.md §2) | commands::a_bulk_out_failure_is_carried_through_unchanged [M40]; commands::a_transport_error_mid_exchange_is_carried_through_exchange_unchanged [M41] | refers to the repository's own notes |
 | ccid-usb | `[ok]` | A backend that reports more bytes than the buffer is `TransportLength` | none (the contract of `UsbBulk`) | commands::a_transport_that_claims_more_than_the_buffer_is_refused [M42] | no anchor |
 | ccid-usb | `[ok]` | A response larger than the caller's buffer is `ResponseTooLarge`; a scratch buffer too small for the command is `BufferTooSmall` | none (no allocation) | commands::a_response_larger_than_the_callers_buffer_is_an_error [M16]; commands::a_scratch_buffer_too_small_for_the_command_is_reported [M45] | no anchor |
