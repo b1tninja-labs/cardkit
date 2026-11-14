@@ -106,4 +106,4 @@ column are those of the standards; `design` means `docs/design/usb-descriptors.m
 | [open] | IAD checks: `bFunctionClass` non-zero, contiguous interface numbers, IAD precedes its interfaces | USB 3.2 §9.6.4 | none |
 | [open] | Device_Qualifier `bcdUSB` at least 0200h; `bcdUSB` rules for device descriptors | USB 2.0 §9.6.1, §9.6.2 | none |
 | [open] | Descriptors between the configuration header and the first interface or IAD ("global" to every function) have no accessor of their own; they appear in `descriptors()` as `Other` | design §5.2; IAD ECN | none |
-| [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV); it avoids let chains (1.88) | `docs/msrv.md` | `cargo +1.85.0 test -p usb-descriptors` passes (run by hand on 2026-11-13; no CI run has happened yet) |
+| [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV); it avoids let chains (1.88) | `docs/msrv.md` | `cargo +1.85.0 test -p usb-descriptors` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |

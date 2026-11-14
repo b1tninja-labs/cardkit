@@ -4,7 +4,8 @@ Small Rust crates for the layers under a USB smart-card reader, each built from 
 any I/O. They parse and build bytes; the caller supplies the buffers, the USB pipe and the card.
 
 All six crates are `#![no_std]`, take no dependencies other than each other, forbid `unsafe`, and build on
-Rust 1.85 with edition 2024. They are not published to crates.io.
+Rust 1.85 with edition 2024. They are not published to crates.io. Repository:
+<https://github.com/b1tninja-labs/cardkit> (public since 2026-11-14).
 
 | Crate | What it is | Source |
 |---|---|---|
