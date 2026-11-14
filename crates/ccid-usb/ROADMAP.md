@@ -1,8 +1,8 @@
 # ccid-usb roadmap fragment
 
-Sources: USB *Smart Card CCID Specification* Rev 1.1, cited `CCID 1.1 §x`, read from the corpus
-(`usblibrary/data/corpus/usb-ccid-1-1.txt`, line ranges in the Anchor cells are of that file). ISO/IEC 7816-3:2006 and
-7816-4:2005 (primarysource `iso`, cited by clause) and USB 2.0 §5.8.3 were read for the rows that name them; ICCD 1.0 beyond what
+Sources: USB *Smart Card CCID Specification* Rev 1.1, cited `CCID 1.1 §x`, read from a local copy of the standard
+(a `pdftotext -layout` extraction, `usb-ccid-1-1.txt`; line ranges in the Anchor cells are of that file). ISO/IEC 7816-3:2006 and
+7816-4:2005 (a local copy of the ISO text, cited by clause) and USB 2.0 §5.8.3 were read for the rows that name them; ICCD 1.0 beyond what
 `usb-descriptors` already read was NOT.
 Design: `docs/design/layers.md` (the `ccid-usb` row of the crate map).
 

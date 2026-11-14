@@ -50,7 +50,7 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [open] | Which commands are available on the contactless interface | P2 Table 2 | none |
 | [open] | Secure messaging protocol, cipher suites, CVC format | P2 §4 | none (out of scope) |
 | [open] | Part 3 client API names and return codes | SP 800-73-5 Part 3 (not read) | none |
-| [open] | Build and test on the 1.85 toolchain | `docs/msrv.md` | none (toolchain not installed) |
+| [ok] | Build and test on the 1.85 toolchain | `docs/msrv.md` | `cargo +1.85.0 test -p piv-model` passes (run by hand on 2026-11-13; no CI run has happened yet) |
 
 ## Mutation proofs
 

@@ -133,4 +133,5 @@ Test = `file::function` under `tests/`, or `src/<module>::tests::function` for u
 | [open] | No rendered page image of the PDF was inspected; "read from the PDF" means `pdftotext -raw` | design §11 | none |
 | [open] | No real device, libccid source or PC/SC specification was consulted; every full message vector is hand assembled | design §10 | none |
 | [open] | `no_std` is by attribute only: the crate was not built for a bare-metal target | `Cargo.toml` | none |
-| [open] | MSRV 1.85 was not run (only the stable toolchain on this machine) | docs/msrv.md | none |
+| [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p ccid-proto` passes (run by hand on 2026-11-13; no CI run has happened yet) |
+| [open] | `cargo clippy --all-targets -- -D warnings` is clean on the 1.85.0 toolchain | `docs/msrv.md` | none: clippy 0.1.85 reports `clippy::precedence` at `src/interrupt.rs` lines 51 and 85, which the stable clippy does not; the stable gate is unaffected |

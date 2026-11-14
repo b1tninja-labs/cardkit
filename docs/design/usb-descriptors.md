@@ -1,8 +1,7 @@
 # usb-descriptors: specification (design only)
 
 Status: design notes, read-only research. Nothing here was compiled or run against a device.
-Corpus root: `D:\code\usblibrary\data\corpus\`. Line numbers refer to the `.txt` files named in
-`index.json` (the index's `start_line` for each section matches the file's own line numbers).
+Line numbers refer to local `pdftotext -layout` extractions (`.txt`) of the PDFs named below, not to PDF pages.
 
 Short names used below:
 
@@ -863,7 +862,7 @@ values are the 93-byte total plus the inserted or minus the removed bytes (93+5,
 ## 8. Tables the two-column pdftotext layout garbled, and how each was checked
 
 Method: for each table, I compared the corpus `.txt` (layout mode) with `pdftotext -raw` of the same PDF pages
-(`D:\code\usblibrary\data\corpus\*.pdf`, tool `C:\Program Files\Git\mingw64\bin\pdftotext.exe`). In `-raw` mode each table
+(poppler's `pdftotext`). In `-raw` mode each table
 row comes out as one line (offset, field, size, value, description). Mapping PDF page = book page + 28 for USB2.
 This check is textual only: I did not render the PDFs to images (no `pdftoppm` available here), so row order in `-raw` is
 trusted, not eyeballed. Where the raw rows were unambiguous I relied on them.

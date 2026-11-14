@@ -1,7 +1,7 @@
-# piv-card layering notes (read-only review, 2026-11-13)
+# Layering notes (read-only review of an earlier PIV prototype, `piv-card`, which is not part of this repository; 2026-11-13)
 
-Corpus paths: N2 = D:\code\nistlibrary\data\corpus\sp800-73pt2-5.txt ; N1 = ...pt1-5.txt ; N3 = ...pt3-5.txt ;
-C = D:\code\usblibrary\data\corpus\usb-ccid-1-1.txt ; I = smart-card-iccd-version-10.txt. All line numbers are
+Sources (local text extractions of the PDFs): N2 = NIST SP 800-73-5 Part 2 (`sp800-73pt2-5.txt`) ; N1 = Part 1 (`sp800-73pt1-5.txt`) ; N3 = Part 3 (`sp800-73pt3-5.txt`) ;
+C = USB CCID 1.1 (`usb-ccid-1-1.txt`) ; I = ICCD 1.0 (`smart-card-iccd-version-10.txt`). All line numbers are
 lines of those pdftotext -layout files (not PDF pages). Code: A = crates/piv-card/src/apdu.rs, R = reader.rs, P = piv.rs.
 
 ## 1. Requirement vs code

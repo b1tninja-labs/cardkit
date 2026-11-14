@@ -1,15 +1,15 @@
 # piv-model: verification of piv-card's claims, and a specification of the crate
 
-Read-only study, 2026-11-13. Nothing under D:\code was edited, staged or formatted; cargo was not run.
+Read-only study, 2026-11-13. Nothing in the workspace was edited, staged or formatted; cargo was not run.
 
-Sources, all in `D:\code\nistlibrary\data\corpus\` (line numbers are lines of the `-layout` `.txt` unless stated):
+Sources, all NIST PDFs held as local `pdftotext -layout` extractions (line numbers are lines of those `.txt` files unless stated):
 `sp800-73pt1-5.txt` (P1), `sp800-73pt2-5.txt` (P2), `sp800-78-5.txt` (78). All three are the July 2024 final (page headers).
 
 ## 0. Method and a warning about the extracted text
 
 The `-layout` text is unreliable for tables: the two-column layout shifts cells between rows. I confirmed every table
 below against a second extraction of the PDF (`pdftotext -raw`, which keeps content-stream order, so each column reads
-top to bottom in row order), saved outside the repository under `...\scratchpad\piv_design\` (`p1.rawmode.txt`,
+top to bottom in row order), saved as scratch files outside the repository (`p1.rawmode.txt`,
 `p2.rawmode.txt`, `p78.rawmode.txt`). Concrete example of the hazard: in the layout text of P1 Table 3 (lines 1261-1330)
 the tag `'5FC107'` sits beside the row "Card Holder Unique Identifier", and `'5FC108'` is printed beside "X.509 Certificate
 for Card Authentication" with M/O/C `C`. Both are wrong. The raw extraction, and the sentence at P1 line 1256 ("the CHUID
@@ -17,7 +17,7 @@ is identified ... by the three-byte identifier '5FC102'"), give CHUID = 5FC102, 
 M/O/C = M. Anyone transcribing from the `.txt` alone gets the 36-row object table wrong. The tables in section 2 were
 rebuilt from the raw order and checked by counts (36 tags, 36 OIDs, 36 M/O/C cells).
 
-The corpus index headings for P1 and 78 are partly garbled (sections numbered "2.2, 3, 4, 5, 6, 7" appear between
+The index headings of the extracted text for P1 and 78 are partly garbled (sections numbered "2.2, 3, 4, 5, 6, 7" appear between
 unrelated headings). Section numbers below are the ones printed in the text, with the line where the heading sits.
 
 ---
@@ -38,7 +38,7 @@ conclusion drawn is not in it), NOT IN STANDARD (as the project itself says), CA
 | 5b | ROADMAP "Note on decipher" and standards.md: therefore "raw RSA decrypt is not available" on 9E, "the card cannot give the session-key decrypt" | OVERSTATED / not supported by that sentence | In P2 Table 7 (lines 1232-1250, raw extraction p.19) "Exponentiation" is the *name of tag `85`*: "A parameter used in ECDH key agreement protocol". The sentence bars the `85` ECDH operation on 9A/9C/9E. It does not name RSA, tag `80` or tag `81`. What does support "decrypt belongs on 9D": §3.2.4 lines 1194-1205 (key establishment, ECDH and RSA, SHALL use 9D and the retired keys 82-95), the RSA transport example A.5.1.1.1 (lines 2669-2730: `GENERAL AUTHENTICATE`, P1 07, P2 9D, data `7C{82 00, 81 L{C}}`), and SP 800-78 Table 1 (lines 419-437) which gives the 9E key only signature algorithms. So "do not build decipher against 9E" is a sound conclusion; "the standard forbids exponentiation, hence RSA decrypt, on 9E" is not what the text says, and the card's actual behaviour is the card's (the ROADMAP's own step 1 probe is the right way to settle it) |
 | 6 | Key reference per slot: 9A PIV Authentication, 9C Digital Signature, 9D Key Management, 9E Card Authentication | AGREES | P1 Table 5 (lines 1396-1426; raw order confirms 04, 9A, 9B, 9C, 9D, 9E, 82-95) and SP 800-78 Table 8 (lines 680-699). 9B is the PIV Card Application Administration key and 04 the PIV Secure Messaging key. The slot-to-cert map the crate uses (`piv.rs` OBJ_* constants) is right, see row 7 |
 | 7 | Object `5FC101` is the Card Authentication certificate (slot 9E); `5FC105` 9A, `5FC10A` 9C, `5FC10B` 9D | AGREES | P1 Table 3 (lines 1261-1330, raw order) and Table 8 (lines 1822-1942, whose row names carry the key reference: "Card Authentication (Key Reference '9E')" 5FC101, "PIV Authentication ('9A')" 5FC105, "Digital Signature ('9C')" 5FC10A, "Key Management ('9D')" 5FC10B). Card Authentication cert is Mandatory; Digital Signature and Key Management are Conditional (only if the cardholder has a government email account at issuance), P1 lines 514-517 and Table 2 |
-| 8 | `5FC10B` is empty on the owner's card; 9D has no certificate | CANNOT CHECK (an observation about one card). Consistent with the standard | 5FC10B is the Key Management cert, Conditional (P1 §3.2.2 lines 762-781), so absent/empty is conformant |
+| 8 | `5FC10B` is empty on the one card the prototype was tried on; 9D has no certificate | CANNOT CHECK (an observation about one card). Consistent with the standard | 5FC10B is the Key Management cert, Conditional (P1 §3.2.2 lines 762-781), so absent/empty is conformant |
 | 9 | Certificate compression flag `71 01 01`; ROADMAP: "not located in Part 2, check Part 1" | AGREES, and located. Not in P2; it is in P1 | P1 Appendix A, after Table 40, lines 2456-2467. Tag `71` is "CertInfo", 1 byte, in every certificate object (Tables 11, 16, 17, 18, 21-40, and 43 for the Secure Messaging Certificate Signer). Bit layout (raw extraction confirms the order): `b8..b4 = RFU8..RFU4`, `b3 = IsX509`, `b2 = CompressionTypeLsb`, `b1 = CompressionTypeMsb`. b1 = 0 uncompressed, b1 = 1 GZIP (footnote 29: RFC 1951 and RFC 1952). `CompressionTypeLsb` and `IsX509` SHALL be 0 for PIV, so CertInfo SHALL be `0x00` (uncompressed) or `0x01` (GZIP). So `71 01 01` = tag 71, length 1, CertInfo 0x01 = gzip. RFC 1952 is current, Informational (rfclib info). Nit: the standard names the bit `Msb` although it is the least significant bit; trust the number, 0x01 |
 | 10 | Empty objects read `53 00` with `90 00` | NOT IN STANDARD as a statement, as the ROADMAP says. Derivable for one case | P1 §4.1.1 lines 1226-1227: "Before the card is issued, data objects that are created but not used SHALL be set to zero-length value", plus P2 §3.1.2 lines 800-804 (response is tag `53` containing the object value) gives `53 00`. Only the pre-issuance case is covered. An object that does not exist at all is `6A 82` "Data object not found" (P2 lines 806-824, P1 Table 7 line 1660). The crate's `parse_certificate_object` maps `53 00` and also an object with no tag 70 to `Ok(None)`: that second rule has no source |
 | 11 | VERIFY: PIN supplied by the caller (ROADMAP row, §3.2.1) | AGREES | P2 §3.2.1 lines 828-999: INS 20, P1 00 or FF, P2 key reference (80 = PIV Card Application PIN), Lc 08. PIN encoding is §2.4.3 lines 532-559: 6 to 8 ASCII digits 0x30-0x39, padded with `FF` to 8 bytes; the pairing code is exactly 8 bytes; the PUK is 8 arbitrary bytes. P1 00 with no data returns retries left (`63 CX`) or `90 00` if no verification is needed (lines 879-881). Stale cross-reference in the standard: P2 line 978 says "See Part 1, Table 4a"; P1 has Table 4 (lines 1360-1390), no 4a |
@@ -518,7 +518,7 @@ Marked T = taken from the text as printed; C = constructed by me from the text's
 
 ## 3. What I did not verify
 
-- Anything about the owner's card: that 5FC10B is empty, that it returns `53 00` with `90 00`, that a gzip cert is in 5FC101, and that
+- Anything about that one card: that 5FC10B is empty, that it returns `53 00` with `90 00`, that a gzip cert is in 5FC101, and that
   scdaemon rejects it. Observations only; no card was touched.
 - SP 800-73-5 Part 3 (client API) was not read; FIPS 201-3 was not consulted (the statement that a government email account makes
   the 9C and 9D certificates mandatory is taken from P1 lines 514-517).

@@ -7,6 +7,25 @@
 //!
 //! Where a table in the extracted standards is ambiguous (the retry cells of Part 1 Table 4, the container
 //! capacities of Part 1 Table 8) the crate leaves it out; see `README.md`.
+//!
+//! # Example
+//!
+//! ```
+//! use piv_model::{DataObject, KeyRef, StatusKind, StatusWord};
+//!
+//! // The CHUID is object tag 5FC102 (SP 800-73-5 Part 1 §3.1.2, Table 3), and the tag maps back.
+//! let tag = DataObject::Chuid.tag();
+//! assert_eq!(tag.as_bytes(), [0x5F, 0xC1, 0x02]);
+//! assert_eq!(DataObject::from_tag(tag.as_bytes()), Some(DataObject::Chuid));
+//!
+//! // The PIV Authentication certificate belongs to key reference 9A.
+//! assert_eq!(DataObject::PivAuthCert.certificate_slot(), Some(KeyRef::PIV_AUTH));
+//!
+//! // `63 C2` is "verification failed, two retries left" (Part 1 §5.6, Table 7).
+//! let sw = StatusWord::from_bytes(0x63, 0xC2);
+//! assert_eq!(sw.retries_left(), Some(2));
+//! assert_eq!(sw.kind(), StatusKind::RetriesLeft(2));
+//! ```
 
 #![no_std]
 

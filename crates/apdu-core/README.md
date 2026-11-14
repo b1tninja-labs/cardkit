@@ -9,7 +9,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - It does not transmit, does not follow `61xx` or `6Cxx`, and has no PIV names. Those belong to `apdu-exchange`
   and `piv-model`.
 - Sources: SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 through the
-  primarysource `iso` collection (7816-4 has later editions; which is current is not recorded). Anchors name the
+  a local copy of the ISO text (7816-4 has later editions; which is current is not recorded). Anchors name the
   edition, `ISO/IEC 7816-4:2005 §x`.
 
 ## Public API (names)
@@ -99,13 +99,13 @@ Each was applied, the changed line printed, the tests run and the file restored 
 
 ## Corrections from ISO/IEC 7816
 
-Read against ISO/IEC 7816-4:2005 (the primarysource `iso` collection; later editions exist and the current one is
+Read against ISO/IEC 7816-4:2005 (a local copy of the ISO text; later editions exist and the current one is
 not recorded):
 
 - **`66xx` is an execution error.** Figure 1 of §5.1.3 groups `64XX` to `66XX` as execution errors and `67XX`
   to `6FXX` as checking errors; the status word class had `66xx` as unclassified. Fixed, with
   `response_status::sw1_66_is_an_execution_error_with_the_rest_of_64_to_66` and the `0x6600` row of
-  `classification_table`, which both failed on the old code. Found by a settle agent that wrote the failing test
+  `classification_table`, which both failed on the old code. Found by a review pass that wrote the failing test
   first; the clause was read again before the code was changed.
 - **The class-byte limit of the chaining helpers was misdescribed.** The doc comment on `CHAINING_BIT`, this README
   and the roadmap said bit 5 is chaining only in `0x` to `3x` and belongs to the channel and secure-messaging
