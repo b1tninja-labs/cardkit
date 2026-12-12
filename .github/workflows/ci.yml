@@ -27,8 +27,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
         with:
           components: clippy
-      - run: cargo test
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo +1.85 test
+      - run: cargo +1.85 clippy --all-targets -- -D warnings
   no_std:
     # Every crate is #![no_std]; building the libraries for bare-metal targets proves nothing
     # reaches for std. Build only: nothing is run on a target.
