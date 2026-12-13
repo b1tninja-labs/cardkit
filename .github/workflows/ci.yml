@@ -27,6 +27,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
         with:
           components: clippy
+      # `+1.85` is its own toolchain beside the 1.85.x the action installs, so it needs clippy added.
+      - run: rustup component add clippy --toolchain 1.85
       - run: cargo +1.85 test
       - run: cargo +1.85 clippy --all-targets -- -D warnings
   no_std:
