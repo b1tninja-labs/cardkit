@@ -216,6 +216,9 @@ pub enum Error<E> {
         /// How many ATR bytes the reader delivered into the caller's buffer.
         len: usize,
     },
+    /// The ATR does not give the `SetParameters` structure: nothing was sent.
+    /// CCID 1.1 §6.1.7; ISO/IEC 7816-3:2006 §8.3, §10.2, §11.4.
+    AtrParameters(crate::AtrParametersError),
     /// The slot is above `bMaxSlotIndex`. CCID 1.1 §5.1.
     SlotOutOfRange {
         /// The slot asked for.
@@ -327,6 +330,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Self::AtrNotParsed { error, len } => {
                 write!(f, "the {len} byte ATR does not parse: {error}")
             }
+            Self::AtrParameters(e) => write!(f, "no SetParameters from the ATR: {e}"),
             Self::SlotOutOfRange {
                 slot,
                 max_slot_index,
@@ -355,6 +359,7 @@ impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
             Self::Transport(e) => Some(e),
             Self::Frame(e) | Self::Encode(e) => Some(e),
             Self::AtrNotParsed { error, .. } => Some(error),
+            Self::AtrParameters(e) => Some(e),
             _ => None,
         }
     }

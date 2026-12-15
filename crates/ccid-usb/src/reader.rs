@@ -10,8 +10,9 @@ use ccid_proto::{
 
 use crate::queue::InFlight;
 use crate::{
-    ApduLevel, Error, ReaderInfo, SetupError, SlotEvent, SlotTracker, UsbBulk, UsbControl,
-    UsbControlIn, UsbInterrupt,
+    ApduLevel, AtrParametersError, Error, FiDiChoice, ReaderInfo, SetupError, SlotEvent,
+    SlotTracker, UsbBulk, UsbControl, UsbControlIn, UsbInterrupt, parameters_from_atr,
+    select_protocol,
 };
 
 /// The default bound on time extensions per command. The bound is this crate's; CCID 1.1 §6.2.6
@@ -108,6 +109,21 @@ struct Reply {
     protocol: Option<ProtocolParameters>,
     /// The settings of a `RDR_to_PC_DataRateAndClockFrequency`, CCID 1.1 §6.2.5.
     rate: Option<DataRateAndClock>,
+}
+
+/// What [`Reader::set_parameters_from_atr`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtrParametersOutcome {
+    /// `dwFeatures` has 00000040h: the reader picks the parameters and the host must not change
+    /// them. Nothing was sent. CCID 1.1 §5.1.
+    LeftToReader,
+    /// `SetParameters` was sent and accepted.
+    Applied {
+        /// The structure that went out.
+        sent: ProtocolParameters,
+        /// The structure the reader reported back, `None` for `dwLength` 0. CCID 1.1 §6.2.3.
+        reported: Option<ProtocolParameters>,
+    },
 }
 
 /// A CCID reader behind a [`UsbBulk`] pipe.
@@ -366,6 +382,50 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         Ok(self
             .command(CommandBody::SetParameters(parameters))?
             .protocol)
+    }
+
+    /// Derives the T=0 or T=1 structure the ATR implies ([`parameters_from_atr`]) and sends it
+    /// with [`set_parameters`](Self::set_parameters), but only when the descriptor says the
+    /// reader does not negotiate parameters by itself.
+    ///
+    /// A reader with `dwFeatures` 00000040h ("automatic parameters negotiation made by the
+    /// CCID") is left alone and nothing is sent: "the host shall not try to change the FI, DI,
+    /// and protocol currently selected" (CCID 1.1 §5.1). Every other reader gets the structure,
+    /// including one with only 00000002h (parameters from the ATR) or 00000080h (automatic PPS
+    /// "according to the active parameters", which the host supplies), because CCID 1.1 §6.1.7
+    /// leaves to the reader which parameters it lets the driver change; a value it will not
+    /// change comes back as [`Error::ParametersRefused`] with the settings it kept. The protocol
+    /// is [`select_protocol`]'s and must be in `dwProtocols`. `bClockStop` is 00h unless
+    /// `dwFeatures` has 00000100h.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AtrParameters`] (nothing sent) when the ATR gives no structure or the reader
+    /// lacks the protocol; otherwise as [`set_parameters`](Self::set_parameters).
+    pub fn set_parameters_from_atr(
+        &mut self,
+        atr: &Atr<'_>,
+        fi_di: FiDiChoice,
+    ) -> Result<AtrParametersOutcome, Error<U::Error>> {
+        let features = self.info.features;
+        if features.auto_param_negotiation() {
+            return Ok(AtrParametersOutcome::LeftToReader);
+        }
+        let t = select_protocol(atr).map_err(Error::AtrParameters)?;
+        let offered = if t == 0 {
+            self.info.protocols.t0()
+        } else {
+            self.info.protocols.t1()
+        };
+        if !offered {
+            return Err(Error::AtrParameters(
+                AtrParametersError::ProtocolNotSupportedByReader { t },
+            ));
+        }
+        let sent = parameters_from_atr(atr, t, fi_di, features.clock_stop())
+            .map_err(Error::AtrParameters)?;
+        let reported = self.set_parameters(sent)?;
+        Ok(AtrParametersOutcome::Applied { sent, reported })
     }
 
     /// `PC_to_RDR_T0APDU`: changes the class byte of the GET RESPONSE and ENVELOPE commands the
