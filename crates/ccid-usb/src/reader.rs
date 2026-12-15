@@ -2,11 +2,15 @@
 
 use apdu_exchange::{Capabilities, Transmit};
 use ccid_proto::{
-    ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits, Outcome,
-    PowerSelect, Response, ResponseBody, abort_request_setup, outcome,
+    ClockCommand, ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits,
+    Outcome, PowerSelect, ProtocolParameters, Response, ResponseBody, T0ApduChanges,
+    abort_request_setup, outcome,
 };
 
-use crate::{ApduLevel, Error, ReaderInfo, SetupError, UsbBulk, UsbControl, UsbInterrupt};
+use crate::{
+    ApduLevel, Error, ReaderInfo, SetupError, SlotEvent, SlotTracker, UsbBulk, UsbControl,
+    UsbInterrupt,
+};
 
 /// The default bound on time extensions per command. The bound is this crate's; CCID 1.1 §6.2.6
 /// sets none.
@@ -52,6 +56,15 @@ pub struct SlotReport {
     pub clock_status: ClockStatus,
 }
 
+/// `RDR_to_PC_DataRateAndClockFrequency`, read: the slot's current settings. CCID 1.1 §6.2.5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataRateAndClock {
+    /// `dwClockFrequency`, offset 10, in kHz.
+    pub clock_khz: u32,
+    /// `dwDataRate`, offset 14, in bits per second.
+    pub data_rate_bps: u32,
+}
+
 /// What `command` leaves behind: the final answer to one command, still in the scratch buffer.
 #[derive(Clone, Copy, Debug)]
 struct Reply {
@@ -59,6 +72,10 @@ struct Reply {
     clock_status: ClockStatus,
     chain: u8,
     data_len: usize,
+    /// The protocol data structure of a `RDR_to_PC_Parameters`, CCID 1.1 §6.2.3.
+    protocol: Option<ProtocolParameters>,
+    /// The settings of a `RDR_to_PC_DataRateAndClockFrequency`, CCID 1.1 §6.2.5.
+    rate: Option<DataRateAndClock>,
 }
 
 /// A CCID reader behind a [`UsbBulk`] pipe.
@@ -79,11 +96,13 @@ pub struct Reader<'b, U> {
     slot: u8,
     seq: u8,
     max_time_extensions: u32,
+    slots: SlotTracker,
 }
 
 impl<'b, U: UsbBulk> Reader<'b, U> {
     /// A reader on slot 0 with sequence number 0 and [`DEFAULT_MAX_TIME_EXTENSIONS`].
     pub fn new(usb: U, info: ReaderInfo, scratch: &'b mut [u8]) -> Self {
+        let slots = SlotTracker::new(u16::from(info.max_slot_index) + 1);
         Self {
             usb,
             info,
@@ -91,6 +110,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
             slot: 0,
             seq: 0,
             max_time_extensions: DEFAULT_MAX_TIME_EXTENSIONS,
+            slots,
         }
     }
 
@@ -176,6 +196,12 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         self.info.capabilities()
     }
 
+    /// The slots that hold a card, as the Interrupt-IN messages read so far reported them (all
+    /// empty until [`Reader::poll_slots`] has read a `NotifySlotChange`). CCID 1.1 §6.3.1.
+    pub fn slot_states(&self) -> &SlotTracker {
+        &self.slots
+    }
+
     /// `PC_to_RDR_IccPowerOn`: powers the slot and copies the ATR, untouched, into `atr`;
     /// returns its length. The ATR is not parsed. CCID 1.1 §6.1.1, §6.2.1.
     ///
@@ -190,6 +216,8 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         let reply = self.command(CommandBody::IccPowerOn {
             power_select: power,
         })?;
+        // the host powers the slot on again: an overcurrent mark (CCID 1.1 §6.3.2) is stale
+        self.slots.clear_overcurrent(self.slot);
         self.copy_out(reply.data_len, atr, 0)
     }
 
@@ -210,6 +238,126 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     /// See [`Error`].
     pub fn slot_status(&mut self) -> Result<SlotReport, Error<U::Error>> {
         let reply = self.command(CommandBody::GetSlotStatus)?;
+        Ok(reply.report())
+    }
+
+    /// `PC_to_RDR_GetParameters`: the slot's current protocol data structure, `None` when the
+    /// reader answers with `dwLength` 0. CCID 1.1 §6.1.5, §6.2.3.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn get_parameters(&mut self) -> Result<Option<ProtocolParameters>, Error<U::Error>> {
+        Ok(self.command(CommandBody::GetParameters)?.protocol)
+    }
+
+    /// `PC_to_RDR_ResetParameters`: the slot's parameters go back to their defaults and the
+    /// resulting structure is returned. A reader that lacks the command answers "Command Not
+    /// Supported", which is [`Error::CommandFailed`]. CCID 1.1 §6.1.6, §6.2.3.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn reset_parameters(&mut self) -> Result<Option<ProtocolParameters>, Error<U::Error>> {
+        Ok(self.command(CommandBody::ResetParameters)?.protocol)
+    }
+
+    /// `PC_to_RDR_SetParameters`: sends the T=0 or T=1 structure and returns the structure the
+    /// reader now reports. A refused value changes nothing and is
+    /// [`Error::ParametersRefused`]: `bError` is the message offset of the first parameter in
+    /// error and `current` the settings the reader keeps (CCID 1.1 §6.2.3). A reader that lacks
+    /// the command answers "Command Not Supported" with no structure, which is
+    /// [`Error::CommandFailed`]. CCID 1.1 §6.1.7.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn set_parameters(
+        &mut self,
+        parameters: ProtocolParameters,
+    ) -> Result<Option<ProtocolParameters>, Error<U::Error>> {
+        Ok(self
+            .command(CommandBody::SetParameters(parameters))?
+            .protocol)
+    }
+
+    /// `PC_to_RDR_T0APDU`: changes the class byte of the GET RESPONSE and ENVELOPE commands the
+    /// reader sends for this slot. A bit of `changes` that is clear selects the default of the
+    /// class descriptor; `FFh` in a class byte echoes the class byte of the APDU. The slot
+    /// returns to the defaults when it is powered off. CCID 1.1 §6.1.10, §6.2.2.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`]; a reader that lacks the command answers "Command Not Supported", which is
+    /// [`Error::CommandFailed`].
+    pub fn t0_apdu(
+        &mut self,
+        changes: T0ApduChanges,
+        class_get_response: u8,
+        class_envelope: u8,
+    ) -> Result<SlotReport, Error<U::Error>> {
+        let reply = self.command(CommandBody::T0Apdu {
+            changes,
+            class_get_response,
+            class_envelope,
+        })?;
+        Ok(reply.report())
+    }
+
+    /// `PC_to_RDR_SetDataRateAndClockFrequency`: asks for `clock_khz` and `data_rate_bps` and
+    /// returns what the reader now uses, which may differ from the request. With automatic
+    /// features on, the forced values are discarded and the active ones returned. CCID 1.1
+    /// §6.1.14, §6.2.5.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`]; a reader that lacks the command answers "Command Not Supported", which is
+    /// [`Error::CommandFailed`].
+    pub fn set_data_rate_and_clock_frequency(
+        &mut self,
+        clock_khz: u32,
+        data_rate_bps: u32,
+    ) -> Result<DataRateAndClock, Error<U::Error>> {
+        let reply = self.command(CommandBody::SetDataRateAndClockFrequency {
+            clock_khz,
+            data_rate_bps,
+        })?;
+        // the response parser guarantees the type, so the rate is there
+        reply.rate.ok_or(Error::UnexpectedMessage {
+            expected: ccid_proto::message_type::RDR_TO_PC_DATA_RATE_AND_CLOCK_FREQUENCY,
+            got: 0,
+        })
+    }
+
+    /// `PC_to_RDR_Escape`: `data` goes to the reader's control logic untouched and the answer's
+    /// `abData` is copied, untouched, into `out`; returns its length. The bytes mean whatever
+    /// the manufacturer says. CCID 1.1 §6.1.8, §6.2.4.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CommandTooLarge`] when `data` exceeds `dwMaxCCIDMessageLength` minus 10 (nothing
+    /// is sent); [`Error::ResponseTooLarge`] when the answer does not fit `out`; otherwise see
+    /// [`Error`].
+    pub fn escape(&mut self, data: &[u8], out: &mut [u8]) -> Result<usize, Error<U::Error>> {
+        let max = self.info.max_data_per_message();
+        if data.len() > max {
+            return Err(Error::CommandTooLarge {
+                needed: data.len(),
+                max,
+            });
+        }
+        let reply = self.command(CommandBody::Escape { data })?;
+        self.copy_out(reply.data_len, out, 0)
+    }
+
+    /// `PC_to_RDR_IccClock`: restarts the clock, or stops it in the state the slot's `bClockStop`
+    /// allows. The answer's `bClockStatus` is reported. CCID 1.1 §6.1.9, §6.2.2.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn icc_clock(&mut self, command: ClockCommand) -> Result<SlotReport, Error<U::Error>> {
+        let reply = self.command(CommandBody::IccClock { command })?;
         Ok(reply.report())
     }
 
@@ -306,22 +454,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
                 return Err(Error::UnexpectedMessage { expected, got });
             }
             match outcome(response.status, response.error) {
-                Outcome::Ok => {
-                    let (chain, data_len, clock_status) = match response.body {
-                        ResponseBody::DataBlock {
-                            chain_parameter,
-                            data,
-                        } => (chain_parameter, data.len(), ClockStatus::Running),
-                        ResponseBody::SlotStatus { clock_status } => (0, 0, clock_status),
-                        _ => (0, 0, ClockStatus::Running),
-                    };
-                    return Ok(Reply {
-                        icc_status: response.status.icc_status(),
-                        clock_status,
-                        chain,
-                        data_len,
-                    });
-                }
+                Outcome::Ok => return Ok(Reply::of(&response)),
                 Outcome::TimeExtension { .. } => {
                     extensions += 1;
                     if extensions > self.max_time_extensions {
@@ -331,6 +464,23 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
                     }
                 }
                 Outcome::Failed(kind) => {
+                    // CCID 1.1 §6.2.3: a refused SetParameters still reports the unchanged
+                    // settings
+                    let is_set = matches!(cmd.body, CommandBody::SetParameters(_));
+                    if let (
+                        true,
+                        ResponseBody::Parameters {
+                            protocol: Some(current),
+                        },
+                    ) = (is_set, &response.body)
+                    {
+                        return Err(Error::ParametersRefused {
+                            status: response.status,
+                            error: response.error,
+                            kind,
+                            current: *current,
+                        });
+                    }
                     return Err(Error::CommandFailed {
                         status: response.status,
                         error: response.error,
@@ -393,6 +543,45 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
             if reply.chain != CHAIN_SEND_NEXT || reply.data_len != 0 {
                 return Err(Error::UnexpectedChain { chain: reply.chain });
             }
+        }
+    }
+}
+
+impl Reply {
+    /// The answer of a message whose `bmCommandStatus` is 0.
+    fn of(response: &Response<'_>) -> Self {
+        let mut protocol = None;
+        let mut rate = None;
+        let (chain, data_len, clock_status) = match response.body {
+            ResponseBody::DataBlock {
+                chain_parameter,
+                data,
+            } => (chain_parameter, data.len(), ClockStatus::Running),
+            ResponseBody::SlotStatus { clock_status } => (0, 0, clock_status),
+            // CCID 1.1 §6.2.4: the manufacturer's bytes, kept in the scratch buffer
+            ResponseBody::Escape { data } => (0, data.len(), ClockStatus::Running),
+            ResponseBody::Parameters { protocol: p } => {
+                protocol = p;
+                (0, 0, ClockStatus::Running)
+            }
+            ResponseBody::DataRateAndClockFrequency {
+                clock_khz,
+                data_rate_bps,
+            } => {
+                rate = Some(DataRateAndClock {
+                    clock_khz,
+                    data_rate_bps,
+                });
+                (0, 0, ClockStatus::Running)
+            }
+        };
+        Self {
+            icc_status: response.status.icc_status(),
+            clock_status,
+            chain,
+            data_len,
+            protocol,
+            rate,
         }
     }
 }
@@ -552,6 +741,23 @@ impl<U: UsbInterrupt> Reader<'_, U> {
             });
         }
         Interrupt::parse(&buf[..n]).map(Some).map_err(Error::Frame)
+    }
+
+    /// Reads one Interrupt-IN message and folds it into [`Reader::slot_states`]: `None` when
+    /// nothing arrived. A `NotifySlotChange` updates which slots hold a card; a `HardwareError`
+    /// with the overcurrent bit marks its slot. The message that does not parse leaves the state
+    /// unchanged. CCID 1.1 §3.1.2, §6.3.1, §6.3.2.
+    ///
+    /// # Errors
+    ///
+    /// As [`Reader::read_interrupt`].
+    pub fn poll_slots(&mut self) -> Result<Option<SlotEvent>, Error<U::Error>> {
+        // 1 byte of type and 2 bits for each of at most 256 slots (CCID 1.1 §6.3.1)
+        let mut buf = [0u8; 65];
+        let Some(message) = self.read_interrupt(&mut buf)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.slots.apply(&message)))
     }
 }
 

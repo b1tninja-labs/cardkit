@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use ccid_proto::{ErrorKind, SlotError, SlotStatus};
+use ccid_proto::{ErrorKind, ProtocolParameters, SlotError, SlotStatus};
 use usb_descriptors::{CcidViolation, ExchangeLevel, SmartCardKind};
 
 /// Why a configuration descriptor does not describe a reader this crate can drive.
@@ -149,6 +149,19 @@ pub enum Error<E> {
         /// `bError` read as a Table 6.2-2 code.
         kind: ErrorKind,
     },
+    /// `SetParameters` was refused (`bmCommandStatus` 1) and the reader reported the settings it
+    /// kept in the same `RDR_to_PC_Parameters` message. `error` is the message offset of the
+    /// first parameter in error. CCID 1.1 §6.2.3.
+    ParametersRefused {
+        /// `bStatus`.
+        status: SlotStatus,
+        /// `bError`, kept raw.
+        error: SlotError,
+        /// `bError` read as a Table 6.2-2 code.
+        kind: ErrorKind,
+        /// The unchanged settings the reader reported.
+        current: ProtocolParameters,
+    },
     /// `bmCommandStatus` was 3, a reserved value. CCID 1.1 §6.2.6.
     ReservedCommandStatus(SlotStatus),
     /// The reader asked for more time more often than the bound allows. CCID 1.1 §6.2.6; the bound
@@ -221,6 +234,16 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             } => write!(
                 f,
                 "command failed: bStatus {:#04x}, bError {:#04x} ({kind:?})",
+                status.0, error.0
+            ),
+            Self::ParametersRefused {
+                status,
+                error,
+                kind,
+                ..
+            } => write!(
+                f,
+                "SetParameters refused: bStatus {:#04x}, bError {:#04x} ({kind:?}); settings unchanged",
                 status.0, error.0
             ),
             Self::ReservedCommandStatus(s) => {
