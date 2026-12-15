@@ -1303,6 +1303,230 @@ fn a_time_extension_is_followed_for_the_other_commands_too() {
     r.usb().finish();
 }
 
+// ---- GET_CLOCK_FREQUENCIES and GET_DATA_RATES (control-IN) --------------------------------
+
+/// The class descriptor offsets of `bNumClockSupported` and `bNumDataRatesSupported`
+/// (CCID 1.1 §5.1, offsets 18 and 27).
+const OFF_NUM_CLOCKS: usize = 18;
+const OFF_NUM_RATES: usize = 27;
+
+/// constructed: the standard blob with both list counts set and the interface number replaced.
+fn list_blob(clocks: u8, rates: u8, interface: u8) -> Vec<u8> {
+    let mut class = class_with(OFF_NUM_CLOCKS, &[clocks]);
+    class[OFF_NUM_RATES] = rates;
+    let mut iface = common::if_ccid();
+    iface[2] = interface;
+    common::assemble(&[
+        &iface,
+        &class,
+        &common::ep_bulk_out(),
+        &common::ep_bulk_in(),
+        &common::ep_int(),
+    ])
+}
+
+fn list_reader(
+    steps: Vec<Step>,
+    clocks: u8,
+    rates: u8,
+    interface: u8,
+    scratch: &mut [u8],
+) -> Reader<'_, Script> {
+    Reader::from_configuration(
+        Script::new(steps),
+        &list_blob(clocks, rates, interface),
+        scratch,
+    )
+    .unwrap()
+}
+
+fn setup(bytes: &str) -> [u8; 8] {
+    h(bytes).try_into().unwrap()
+}
+
+#[test]
+fn the_descriptor_counts_reach_reader_info() {
+    // constructed: counts 3 and 2 written at offsets 18 and 27 of the class descriptor
+    let info = ccid_usb::ReaderInfo::from_configuration(&list_blob(3, 2, 0)).unwrap();
+    assert_eq!(info.num_clocks_supported, 3);
+    assert_eq!(info.num_data_rates_supported, 2);
+    let plain = ccid_usb::ReaderInfo::from_configuration(&blob()).unwrap();
+    assert_eq!(plain.num_clocks_supported, 0);
+    assert_eq!(plain.num_data_rates_supported, 0);
+}
+
+#[test]
+fn get_clock_frequencies_sends_the_class_request_and_decodes_the_dwords() {
+    // constructed from CCID 1.1 §5.3.2: bmRequestType 10100001b = A1h, bRequest 02h, wValue 0000h,
+    // wIndex = interface 0, wLength = 3 * 4 = 000Ch. The data stage is three double-words, little
+    // endian (USB 2.0 §8.1): 4000 = 0FA0h, 8000 = 1F40h, 12000 = 2EE0h kHz.
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(
+        vec![Step::ControlIn(
+            setup("A1 02 00 00 00 00 0C 00"),
+            h("A0 0F 00 00 40 1F 00 00 E0 2E 00 00"),
+        )],
+        3,
+        0,
+        0,
+        &mut scratch,
+    );
+    let mut out = [0xFFFF_FFFFu32; 5];
+    assert_eq!(r.clock_frequencies_khz(&mut out), Ok(3));
+    assert_eq!(out, [4000, 8000, 12000, 0xFFFF_FFFF, 0xFFFF_FFFF]);
+    r.usb().finish();
+}
+
+#[test]
+fn get_data_rates_sends_request_03h_with_the_interface_and_length() {
+    // constructed from CCID 1.1 §5.3.3: bRequest 03h, wIndex = interface 1, wLength = 2 * 4 = 8.
+    // 9600 = 2580h bps, 115200 = 1C200h bps.
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(
+        vec![Step::ControlIn(
+            setup("A1 03 00 00 01 00 08 00"),
+            h("80 25 00 00 00 C2 01 00"),
+        )],
+        0,
+        2,
+        1,
+        &mut scratch,
+    );
+    let mut out = [0u32; 2];
+    assert_eq!(r.data_rates_bps(&mut out), Ok(2));
+    assert_eq!(out, [9600, 115_200]);
+    r.usb().finish();
+}
+
+#[test]
+fn a_list_the_descriptor_does_not_advertise_is_not_requested() {
+    // CCID 1.1 §5.3.2, §5.3.3: count 00h means the request need not be supported; nothing is sent
+    // (an empty script panics on any control request).
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(vec![], 0, 0, 0, &mut scratch);
+    let mut out = [0u32; 4];
+    assert_eq!(
+        r.clock_frequencies_khz(&mut out),
+        Err(Error::ListNotAdvertised)
+    );
+    assert_eq!(r.data_rates_bps(&mut out), Err(Error::ListNotAdvertised));
+    r.usb().finish();
+}
+
+#[test]
+fn an_output_array_shorter_than_the_announced_count_is_refused_unsent() {
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(vec![], 3, 0, 0, &mut scratch);
+    let mut out = [0u32; 2];
+    assert_eq!(
+        r.clock_frequencies_khz(&mut out),
+        Err(Error::ResponseTooLarge {
+            needed: 12,
+            capacity: 8
+        })
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn a_scratch_buffer_too_small_for_the_data_stage_is_refused_unsent() {
+    let mut scratch = [0u8; 8];
+    let mut r = list_reader(vec![], 3, 0, 0, &mut scratch);
+    let mut out = [0u32; 3];
+    assert_eq!(
+        r.clock_frequencies_khz(&mut out),
+        Err(Error::BufferTooSmall {
+            needed: 12,
+            capacity: 8
+        })
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn a_data_stage_that_is_not_whole_dwords_is_an_error() {
+    // constructed: 6 bytes arrive where 8 were asked for
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(
+        vec![Step::ControlIn(
+            setup("A1 02 00 00 00 00 08 00"),
+            h("A0 0F 00 00 40 1F"),
+        )],
+        2,
+        0,
+        0,
+        &mut scratch,
+    );
+    let mut out = [0u32; 2];
+    assert_eq!(
+        r.clock_frequencies_khz(&mut out),
+        Err(Error::ListLength { received: 6 })
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn a_reader_that_sends_fewer_whole_dwords_yields_fewer_entries() {
+    // constructed: 3 announced, 1 sent; this crate's tolerance, not the standard's rule
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(
+        vec![Step::ControlIn(
+            setup("A1 02 00 00 00 00 0C 00"),
+            h("A0 0F 00 00"),
+        )],
+        3,
+        0,
+        0,
+        &mut scratch,
+    );
+    let mut out = [7u32; 3];
+    assert_eq!(r.clock_frequencies_khz(&mut out), Ok(1));
+    assert_eq!(out, [4000, 7, 7]);
+    r.usb().finish();
+}
+
+#[test]
+fn a_stalled_list_request_is_carried_through_unchanged() {
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(
+        vec![Step::ControlInFail(
+            setup("A1 03 00 00 00 00 04 00"),
+            MockError(9),
+        )],
+        0,
+        1,
+        0,
+        &mut scratch,
+    );
+    let mut out = [0u32; 1];
+    assert_eq!(
+        r.data_rates_bps(&mut out),
+        Err(Error::Transport(MockError(9)))
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn a_backend_that_claims_more_than_wlength_is_refused() {
+    let mut scratch = [0u8; 16];
+    let mut r = list_reader(
+        vec![Step::ControlInClaim(setup("A1 02 00 00 00 00 04 00"), 8)],
+        1,
+        0,
+        0,
+        &mut scratch,
+    );
+    let mut out = [0u32; 1];
+    assert_eq!(
+        r.clock_frequencies_khz(&mut out),
+        Err(Error::TransportLength {
+            reported: 8,
+            capacity: 4
+        })
+    );
+    r.usb().finish();
+}
+
 // ---- the optional pipes -------------------------------------------------------------------
 
 #[test]

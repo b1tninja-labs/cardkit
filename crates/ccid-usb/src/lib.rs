@@ -9,12 +9,14 @@
 //!
 //! # Layout
 //!
-//! * [`UsbBulk`] is the pipe (plus the optional [`UsbInterrupt`] and [`UsbControl`]).
+//! * [`UsbBulk`] is the pipe (plus the optional [`UsbInterrupt`], [`UsbControl`] and
+//!   [`UsbControlIn`]).
 //! * [`ReaderInfo`] reads the configuration descriptor: the CCID interface, its endpoints, the
 //!   exchange level, `dwMaxCCIDMessageLength`. [`SetupError`] says why a descriptor is refused.
 //! * [`Reader`] owns the slot and the `bSeq` counter, sends `IccPowerOn`, `IccPowerOff`,
 //!   `GetSlotStatus`, `XfrBlock`, `GetParameters`, `ResetParameters`, `SetParameters`, `Escape`
-//!   `IccClock`, `T0APDU` and `SetDataRateAndClockFrequency`, checks every response and implements `Transmit`.
+//!   `IccClock`, `T0APDU` and `SetDataRateAndClockFrequency`, checks every response and implements `Transmit`; with [`UsbControlIn`] it also reads the
+//!   `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` lists.
 //!   [`Error`] says why a command failed.
 //!
 //! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
@@ -32,7 +34,7 @@ mod info;
 mod reader;
 mod slots;
 
-pub use bulk::{UsbBulk, UsbControl, UsbInterrupt};
+pub use bulk::{UsbBulk, UsbControl, UsbControlIn, UsbInterrupt};
 pub use error::{Error, SetupError};
 pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
 pub use reader::{DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader, SlotReport};
