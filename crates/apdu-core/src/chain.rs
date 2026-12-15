@@ -18,7 +18,9 @@ use crate::{Command, Error};
 /// `7F`, Table 3, where bit 6 is secure messaging and bits 4 to 1 the channel). `20` to `3F` is
 /// reserved, bit 5 of the proprietary class `80` to `FE` is defined by the application context
 /// and `FF` is invalid. The helpers do not check the class range, so on `20` to `3F` and `80`
-/// to `FE` they edit a bit that is not a chaining flag. A later edition of 7816-4 may differ.
+/// to `FE` they edit a bit that is not a chaining flag. [`try_set_chaining`](crate::try_set_chaining)
+/// and [`try_clear_chaining`](crate::try_clear_chaining) refuse those ranges. A later edition of
+/// 7816-4 may differ.
 pub const CHAINING_BIT: u8 = 0x10;
 
 /// `cla` with the chaining bit set.

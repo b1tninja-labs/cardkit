@@ -3,7 +3,7 @@
 //! Source: ISO/IEC 7816-3:2006 §8 (§8.1 characters, §8.2 the Answer-to-Reset, §8.3 global interface bytes).
 //!
 //! This parses the *structure* only: which interface bytes are present, which protocols are offered, the historical
-//! bytes and the check byte. The meaning of the historical bytes is ISO/IEC 7816-4 and is not decoded. The
+//! bytes and the check byte. The structure of the historical bytes is ISO/IEC 7816-4 §8.1.1 and is read by [`Historical`](crate::Historical), not here. The
 //! `Fi` and `Di` tables of §8.3 (Tables 7 and 8) are not decoded either: the extracted table text lists the
 //! columns out of order, so [`Atr::ta1`] returns the raw byte.
 
@@ -329,7 +329,7 @@ impl<'a> Atr<'a> {
         self.t0
     }
 
-    /// The historical bytes `T1` to `TK`; their structure is ISO/IEC 7816-4 and is not decoded here.
+    /// The historical bytes `T1` to `TK`; their structure is read by [`Historical`](crate::Historical) (ISO/IEC 7816-4:2005 §8.1.1).
     ///
     /// Source: ISO/IEC 7816-3:2006 §8.2.4.
     #[must_use]
