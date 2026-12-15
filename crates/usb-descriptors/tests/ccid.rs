@@ -4,13 +4,13 @@
 mod common;
 
 use common::{
-    assemble, blob, blob_iccd_bulk, ccid_iccd_bulk, ccid_pinpad, ccid_short_apdu, ep_bulk_in,
+    assemble, blob, blob_iccd_bulk, ccid_iccd_bulk, ccid_pinpad, ccid_short_apdu, dev, ep_bulk_in,
     ep_bulk_out, ep_int, if_ccid,
 };
 use usb_descriptors::{
     CcidContext, CcidDescriptor, CcidViolation, Classification, Confidence, Configuration,
-    EndpointDescriptor, ExchangeLevel, Features, InterfaceDescriptor, Profile, SmartCardKind,
-    classify,
+    DeviceDescriptor, EndpointDescriptor, ExchangeLevel, Features, IccdViolation,
+    InterfaceDescriptor, Profile, SmartCardKind, classify,
 };
 
 /// Writes `bytes` into a copy of `d` at `off`.
@@ -415,4 +415,183 @@ fn bulk_protocol_without_a_class_descriptor_is_a_heuristic_ccid() {
         (c.kind, c.confidence),
         (SmartCardKind::Ccid, Confidence::Heuristic)
     );
+}
+
+// ---- ICCD checks (ICCD 1.0 §4.1, §4.3, §5.1, §5.2) --------------------------------------------
+
+fn iccd(d: &[u8], protocol: u8) -> Vec<IccdViolation> {
+    CcidDescriptor::from_bytes(d)
+        .unwrap()
+        .iccd_violations(protocol)
+        .collect()
+}
+
+fn fixed(field: &'static str, found: u32) -> IccdViolation {
+    IccdViolation::FixedValue { field, found }
+}
+
+#[test]
+fn the_iccd_reference_descriptor_has_no_findings_in_either_transfer_mode() {
+    let d = ccid_iccd_bulk();
+    assert_eq!(iccd(&d, 0), []);
+    assert_eq!(iccd(&d, 1), []);
+    assert_eq!(iccd(&d, 2), []);
+}
+
+#[test]
+fn each_fixed_class_descriptor_value_is_checked_at_its_own_offset() {
+    let d = ccid_iccd_bulk();
+    // (offset, replacement bytes, field, value read back). Constructed: one wrong value each.
+    let cases: [(usize, &[u8], &str, u32); 17] = [
+        (2, &[0x00, 0x01], "bcdCCID", 0x0100),
+        (4, &[1], "bMaxSlotIndex", 1),
+        (5, &[2], "bVoltageSupport", 2),
+        (10, &[0xFD, 0x0D], "dwDefaultClock", 0x0DFD),
+        (14, &[0xFB, 0x0D], "dwMaximumClock", 0x0DFB),
+        (18, &[3], "bNumClockSupported", 3),
+        (19, &[0x81, 0x25], "dwDataRate", 0x2581),
+        (23, &[0x7F, 0x25], "dwMaxDataRate", 0x257F),
+        (27, &[4], "bNumDataRatesSupported", 4),
+        (28, &[0xFD], "dwMaxIFSD", 0xFD),
+        (32, &[1], "dwSynchProtocols", 1),
+        (36, &[0, 1], "dwMechanical", 0x100),
+        (40, &[0x00, 0x08], "dwFeatures low word", 0x0800),
+        (48, &[0xFE], "bClassGetResponse", 0xFE),
+        (49, &[0], "bClassEnveloppe", 0),
+        (50, &[0x10, 0x02], "wLcdLayout", 0x0210),
+        (52, &[3], "bPINSupport", 3),
+    ];
+    for (off, bytes, field, found) in cases {
+        let v = with(&d, off, bytes);
+        assert_eq!(iccd(&v, 0), [fixed(field, found)], "{field}");
+    }
+    assert_eq!(
+        iccd(&with(&d, 53, &[0]), 0),
+        [fixed("bMaxCCIDBusySlots", 0)]
+    );
+}
+
+#[test]
+fn max_ifsd_is_fixed_only_for_t1_and_the_protocol_level_pairs_are_the_supported_ones() {
+    let d = ccid_iccd_bulk(); // T=1, short APDU
+    // T=0, character level: dwMaxIFSD may be anything.
+    let t0 = with(&with(&d, 6, &[1]), 42, &[0, 0]);
+    let t0 = with(&t0, 28, &[0x20]);
+    assert_eq!(iccd(&t0, 0), []);
+    // T=1 with the extended APDU level is allowed.
+    assert_eq!(iccd(&with(&d, 42, &[4, 0]), 0), []);
+    // T=0 with an APDU level, T=1 with character level, an undefined level and an undefined
+    // protocol are not supported combinations.
+    for (proto, level) in [(1u8, 2u8), (2, 0), (2, 3), (3, 2), (0, 0)] {
+        let v = with(&with(&d, 6, &[proto]), 42, &[level, 0]);
+        assert_eq!(
+            iccd(&v, 0),
+            [IccdViolation::ProtocolLevelPair {
+                protocols: u32::from(proto),
+                level: u16::from(level)
+            }],
+            "{proto} {level}"
+        );
+    }
+}
+
+#[test]
+fn message_length_range_depends_on_the_transfer_mode() {
+    let d = ccid_iccd_bulk();
+    let len = |n: u32| with(&d, 44, &n.to_le_bytes());
+    let bad = |value, bulk| [IccdViolation::MessageLengthOutOfRange { value, bulk }];
+    // bulk: 261+10 ..= 65544+10
+    assert_eq!(iccd(&len(270), 0), bad(270, true));
+    assert_eq!(iccd(&len(271), 0), []);
+    assert_eq!(iccd(&len(65554), 0), []);
+    assert_eq!(iccd(&len(65555), 0), bad(65555, true));
+    // control: 261 ..= 65544
+    assert_eq!(iccd(&len(260), 1), bad(260, false));
+    assert_eq!(iccd(&len(261), 2), []);
+    assert_eq!(iccd(&len(65544), 2), []);
+    assert_eq!(iccd(&len(65545), 1), bad(65545, false));
+    // a reserved protocol value says nothing about the mode, so the range is not judged
+    assert_eq!(iccd(&len(0), 3), []);
+}
+
+#[test]
+fn the_iccd_device_descriptor_is_class_zero_sub_class_zero_protocol_zero() {
+    let b = dev();
+    let d = DeviceDescriptor::from_bytes(&b).unwrap();
+    assert_eq!(d.iccd_violations().count(), 0);
+    for off in [4, 5, 6] {
+        let v = with(&b, off, &[2]);
+        let d = DeviceDescriptor::from_bytes(&v).unwrap();
+        let (class, sub_class, protocol) = (v[4], v[5], v[6]);
+        assert_eq!(
+            d.iccd_violations().collect::<Vec<_>>(),
+            [IccdViolation::DeviceNotClassZero {
+                class,
+                sub_class,
+                protocol
+            }],
+            "offset {off}"
+        );
+    }
+}
+
+/// constructed: an ICCD bulk interface (protocol 00h, three endpoints) from the reference
+/// descriptor, with the interface and the bulk endpoints replaceable.
+fn iccd_interface_findings(
+    interface: &[u8],
+    bulk_out: &[u8],
+    bulk_in: &[u8],
+) -> Vec<IccdViolation> {
+    let b = assemble(&[interface, &ccid_iccd_bulk(), bulk_out, bulk_in, &ep_int()]);
+    let c = Configuration::parse(&b).unwrap();
+    let v = c.interfaces().next().unwrap().unwrap();
+    v.iccd_violations().collect()
+}
+
+#[test]
+fn iccd_interface_rules_for_alternate_setting_and_bulk_endpoints() {
+    let (i, o, n) = (if_ccid(), ep_bulk_out(), ep_bulk_in());
+    // The reference interface; the interrupt-IN endpoint keeps its bInterval of FFh.
+    assert_eq!(iccd_interface_findings(&i, &o, &n), []);
+    // 8, 16, 32 and 64 are the legal bulk sizes.
+    for size in [8u8, 16, 32, 64] {
+        let o = with(&o, 4, &[size, 0]);
+        assert_eq!(iccd_interface_findings(&i, &o, &n), [], "{size}");
+    }
+    assert_eq!(
+        iccd_interface_findings(&i, &with(&o, 4, &[0x00, 0x02]), &n),
+        [IccdViolation::BulkMaxPacketSize(512)]
+    );
+    assert_eq!(
+        iccd_interface_findings(&i, &o, &with(&n, 4, &[0x30, 0])),
+        [IccdViolation::BulkMaxPacketSize(0x30)]
+    );
+    assert_eq!(
+        iccd_interface_findings(&i, &with(&o, 6, &[5]), &n),
+        [IccdViolation::BulkIntervalNonZero(5)]
+    );
+    assert_eq!(
+        iccd_interface_findings(&i, &o, &with(&n, 6, &[1])),
+        [IccdViolation::BulkIntervalNonZero(1)]
+    );
+    assert_eq!(
+        iccd_interface_findings(&with(&i, 3, &[1]), &o, &n),
+        [IccdViolation::AlternateSettingNonZero(1)]
+    );
+}
+
+#[test]
+fn iccd_interface_rules_include_the_class_descriptor_and_skip_other_classes() {
+    let (iface, out, inn) = (if_ccid(), ep_bulk_out(), ep_bulk_in());
+    // a CCID descriptor in the same slot breaks several fixed values
+    let b = assemble(&[&iface, &ccid_short_apdu(), &out, &inn, &ep_int()]);
+    let c = Configuration::parse(&b).unwrap();
+    let v = c.interfaces().next().unwrap().unwrap();
+    assert!(v.iccd_violations().count() > 3);
+    // class FFh: not a smart card interface, so no ICCD rule applies, bulk endpoint or not
+    let other = with(&iface, 5, &[0xFF]);
+    let b = assemble(&[&other, &with(&out, 4, &[0, 2]), &with(&inn, 6, &[7])]);
+    let c = Configuration::parse(&b).unwrap();
+    let v = c.interfaces().next().unwrap().unwrap();
+    assert_eq!(v.iccd_violations().count(), 0);
 }
