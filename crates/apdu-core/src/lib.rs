@@ -55,13 +55,14 @@ mod envelope;
 mod error;
 mod get_response;
 mod historical;
+mod pps;
 mod response;
 mod status;
 pub mod t1;
 
 pub use atr::{
-    Atr, AtrError, Classes, ClockStop, Group, MAX_ATR_LEN, ProtocolSet, SpecificMode, TS_DIRECT,
-    TS_INVERSE,
+    Atr, AtrError, Classes, ClockCycles, ClockStop, Di, Fi, FiDi, FiDiError, Group, MAX_ATR_LEN,
+    ProtocolSet, SpecificMode, TS_DIRECT, TS_INVERSE, TimingError,
 };
 pub use chain::{
     CHAINING_BIT, DEFAULT_CHUNK_LEN, Fragmenter, MAX_CHUNK_LEN, clear_chaining, is_chaining,
@@ -81,5 +82,6 @@ pub use historical::{
     CardCapabilities, Category, CompactObject, Historical, HistoricalError, ObjectKind,
     StatusIndicator,
 };
+pub use pps::{ExchangeError, MAX_PPS_LEN, Negotiated, PPSS, Pps, PpsError};
 pub use response::Response;
 pub use status::{StatusClass, StatusWord, Validity};

@@ -3,9 +3,11 @@
 //! Source: ISO/IEC 7816-3:2006 §8 (§8.1 characters, §8.2 the Answer-to-Reset, §8.3 global interface bytes).
 //!
 //! This parses the *structure* only: which interface bytes are present, which protocols are offered, the historical
-//! bytes and the check byte. The structure of the historical bytes is ISO/IEC 7816-4 §8.1.1 and is read by [`Historical`](crate::Historical), not here. The
-//! `Fi` and `Di` tables of §8.3 (Tables 7 and 8) are not decoded either: the extracted table text lists the
-//! columns out of order, so [`Atr::ta1`] returns the raw byte.
+//! bytes and the check byte. The structure of the historical bytes is ISO/IEC 7816-4 §8.1.1 and is read by [`Historical`](crate::Historical), not here.
+//!
+//! `TA1` is decoded by [`FiDi`] (Tables 7 and 8 of §8.3, read from the PDF text in raw mode and cross-checked cell by
+//! cell against the layout extraction), and the waiting times that depend on it (§11.4.3, §11.2) by [`FiDi::bwt`],
+//! [`FiDi::cwt`] and [`FiDi::bgt`]. [`Atr::ta1`] still returns the raw byte.
 
 use core::fmt;
 
@@ -210,6 +212,337 @@ impl Classes {
     }
 }
 
+/// The clock rate conversion integer `Fi` of `TA1`, with the maximum clock frequency its row of Table 7 allows.
+///
+/// Source: ISO/IEC 7816-3:2006 §8.3 (Table 7, bits 8 to 5). The unused values (`0111`, `1000`, `1110`, `1111`) are
+/// reserved for future use and have no `Fi`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fi {
+    value: u16,
+    f_max_khz: u32,
+}
+
+impl Fi {
+    /// The default `Fd`, used until a PPS exchange succeeds and when `TA1` is absent.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.1 ("Fd = 372"), §8.3 (the default of `Fi` is 372 with 5 MHz).
+    pub const DEFAULT: Self = Self {
+        value: 372,
+        f_max_khz: 5_000,
+    };
+
+    /// Decodes bits 8 to 5 of `TA1`; the low nibble of `bits` is used, the high one ignored. `None` for a
+    /// reserved value.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (Table 7). `f (max.)` is kept in kHz because 7,5 MHz is a row.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        let (value, f_max_khz) = match bits & 0x0F {
+            0b0000 => (372, 4_000),
+            0b0001 => (372, 5_000),
+            0b0010 => (558, 6_000),
+            0b0011 => (744, 8_000),
+            0b0100 => (1116, 12_000),
+            0b0101 => (1488, 16_000),
+            0b0110 => (1860, 20_000),
+            0b1001 => (512, 5_000),
+            0b1010 => (768, 7_500),
+            0b1011 => (1024, 10_000),
+            0b1100 => (1536, 15_000),
+            0b1101 => (2048, 20_000),
+            _ => return None,
+        };
+        Some(Self { value, f_max_khz })
+    }
+
+    /// `Fi` itself: the number of clock cycles of an etu when `Di` is 1.
+    #[must_use]
+    pub const fn value(self) -> u16 {
+        self.value
+    }
+
+    /// The maximum clock frequency `f (max.)` the card supports with this `Fi`, in kHz.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (Table 7, second row).
+    #[must_use]
+    pub const fn f_max_khz(self) -> u32 {
+        self.f_max_khz
+    }
+}
+
+/// The baud rate adjustment integer `Di` of `TA1`.
+///
+/// Source: ISO/IEC 7816-3:2006 §8.3 (Table 8, bits 4 to 1). `0000` and `1010` to `1111` are reserved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Di(u8);
+
+impl Di {
+    /// The default `Dd`.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.1 ("Dd = 1"), §8.3.
+    pub const DEFAULT: Self = Self(1);
+
+    /// Decodes bits 4 to 1 of `TA1`; the high nibble of `bits` is ignored. `None` for a reserved value.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (Table 8).
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        let value = match bits & 0x0F {
+            0b0001 => 1,
+            0b0010 => 2,
+            0b0011 => 4,
+            0b0100 => 8,
+            0b0101 => 16,
+            0b0110 => 32,
+            0b0111 => 64,
+            0b1000 => 12,
+            0b1001 => 20,
+            _ => return None,
+        };
+        Some(Self(value))
+    }
+
+    /// `Di` itself.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        self.0
+    }
+}
+
+/// Why `TA1` (or `PPS1`, encoded the same way) did not decode.
+///
+/// Source: ISO/IEC 7816-3:2006 §8.3 (unused values are reserved for future use), §9.2 (`PPS1` is encoded as `TA1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FiDiError {
+    /// Bits 8 to 5 are a reserved value of Table 7. Checked before `Di`.
+    ReservedFi {
+        /// The four bits.
+        bits: u8,
+    },
+    /// Bits 4 to 1 are a reserved value of Table 8.
+    ReservedDi {
+        /// The four bits.
+        bits: u8,
+    },
+}
+
+impl fmt::Display for FiDiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::ReservedFi { bits } => write!(f, "Fi code {bits:04b} is reserved"),
+            Self::ReservedDi { bits } => write!(f, "Di code {bits:04b} is reserved"),
+        }
+    }
+}
+
+impl core::error::Error for FiDiError {}
+
+/// A duration in clock cycles of CLK, kept as an exact fraction because an etu of `F / D` cycles is not a whole
+/// number when `D` does not divide `F` (372 / 64 = 5,8125).
+///
+/// Source: ISO/IEC 7816-3:2006 §7.1 (the etu is `F / D` clock cycles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockCycles {
+    /// Numerator, in 1/`den` clock cycles.
+    pub num: u64,
+    /// Denominator, never 0.
+    pub den: u64,
+}
+
+impl ClockCycles {
+    /// Rounded down to a whole number of cycles.
+    #[must_use]
+    pub const fn floor(self) -> u64 {
+        self.num / self.den
+    }
+
+    /// Rounded up to a whole number of cycles.
+    #[must_use]
+    pub const fn ceil(self) -> u64 {
+        self.num.div_ceil(self.den)
+    }
+
+    /// The duration in nanoseconds at a clock of `f_hz` hertz, rounded up; `None` for 0 Hz or an overflow.
+    #[must_use]
+    pub fn nanos_ceil(self, f_hz: u32) -> Option<u64> {
+        if f_hz == 0 {
+            return None;
+        }
+        let num = u128::from(self.num) * 1_000_000_000;
+        let den = u128::from(self.den) * u128::from(f_hz);
+        u64::try_from(num.div_ceil(den)).ok()
+    }
+}
+
+/// Why a waiting time was not computed.
+///
+/// Source: ISO/IEC 7816-3:2006 §11.4.3 (BWI is zero to nine, "A" to "F" reserved; CWI is zero to fifteen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimingError {
+    /// BWI above 9.
+    ReservedBwi(u8),
+    /// CWI above 15.
+    InvalidCwi(u8),
+}
+
+impl fmt::Display for TimingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::ReservedBwi(v) => write!(f, "BWI {v} is reserved (0 to 9 are defined)"),
+            Self::InvalidCwi(v) => write!(f, "CWI {v} is above 15"),
+        }
+    }
+}
+
+impl core::error::Error for TimingError {}
+
+/// A pair `Fi`, `Di`: the transmission parameters `F` and `D` that fix the etu, as indicated by `TA1` or proposed
+/// by `PPS1`.
+///
+/// Source: ISO/IEC 7816-3:2006 §7.1 (etu = `F / D` clock cycles), §8.3 (`TA1`), §9.2 (`PPS1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FiDi {
+    /// `Fi`, with its `f (max.)`.
+    pub fi: Fi,
+    /// `Di`.
+    pub di: Di,
+}
+
+impl FiDi {
+    /// `Fd` and `Dd`: 372 and 1.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.1, §8.3.
+    pub const DEFAULT: Self = Self {
+        fi: Fi::DEFAULT,
+        di: Di::DEFAULT,
+    };
+
+    /// The `Fd` that §11.4.3 puts in the block waiting time whatever `Fi` is negotiated.
+    const FD: u64 = 372;
+
+    /// Decodes a `TA1` or `PPS1` byte: bits 8 to 5 are `Fi`, bits 4 to 1 are `Di`.
+    ///
+    /// # Errors
+    ///
+    /// [`FiDiError`] for a reserved value; reserved values are for future use and are not guessed at.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (Tables 7 and 8).
+    pub const fn from_byte(byte: u8) -> Result<Self, FiDiError> {
+        let Some(fi) = Fi::from_bits(byte >> 4) else {
+            return Err(FiDiError::ReservedFi { bits: byte >> 4 });
+        };
+        let Some(di) = Di::from_bits(byte & 0x0F) else {
+            return Err(FiDiError::ReservedDi { bits: byte & 0x0F });
+        };
+        Ok(Self { fi, di })
+    }
+
+    /// The byte that encodes this pair. Where two codes give the same `Fi` (`0000` and `0001` are both 372) the one
+    /// that [`Fi::from_bits`] decoded is not remembered, so this returns the code with the higher `f (max.)`.
+    #[must_use]
+    pub const fn to_byte(self) -> u8 {
+        let fi = match self.fi.value {
+            372 if self.fi.f_max_khz == 4_000 => 0b0000,
+            372 => 0b0001,
+            558 => 0b0010,
+            744 => 0b0011,
+            1116 => 0b0100,
+            1488 => 0b0101,
+            1860 => 0b0110,
+            512 => 0b1001,
+            768 => 0b1010,
+            1024 => 0b1011,
+            1536 => 0b1100,
+            _ => 0b1101,
+        };
+        let di = match self.di.0 {
+            1 => 0b0001,
+            2 => 0b0010,
+            4 => 0b0011,
+            8 => 0b0100,
+            16 => 0b0101,
+            32 => 0b0110,
+            64 => 0b0111,
+            12 => 0b1000,
+            _ => 0b1001,
+        };
+        (fi << 4) | di
+    }
+
+    /// The etu in clock cycles: `F / D`.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §7.1.
+    #[must_use]
+    pub const fn etu(self) -> ClockCycles {
+        ClockCycles {
+            num: self.fi.value as u64,
+            den: self.di.0 as u64,
+        }
+    }
+
+    /// `n` etu in clock cycles.
+    #[must_use]
+    pub const fn etus(self, n: u64) -> ClockCycles {
+        ClockCycles {
+            num: n * self.fi.value as u64,
+            den: self.di.0 as u64,
+        }
+    }
+
+    /// The bit rate in bits per second at a clock of `f_hz` hertz, `f * D / F`, rounded down (one etu carries
+    /// one bit of the character frame).
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §7.1 (etu = `F / D` cycles, so the rate is its inverse).
+    #[must_use]
+    pub fn bit_rate(self, f_hz: u32) -> u32 {
+        // D / F is below 1 for every pair in Tables 7 and 8, so the result never exceeds `f_hz`.
+        u32::try_from(u64::from(f_hz) * u64::from(self.di.0) / u64::from(self.fi.value))
+            .unwrap_or(u32::MAX)
+    }
+
+    /// The character waiting time of T=1, `(11 + 2^CWI) etu`.
+    ///
+    /// # Errors
+    ///
+    /// [`TimingError::InvalidCwi`] above 15.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.4.3.
+    pub const fn cwt(self, cwi: u8) -> Result<ClockCycles, TimingError> {
+        if cwi > 15 {
+            return Err(TimingError::InvalidCwi(cwi));
+        }
+        Ok(self.etus(11 + (1u64 << cwi)))
+    }
+
+    /// The block waiting time of T=1, `11 etu + 2^BWI * 960 * Fd / f`: the etu term follows the negotiated `F` and
+    /// `D`, the second term is counted in clock cycles with the default `Fd` = 372 whatever `Fi` is.
+    ///
+    /// # Errors
+    ///
+    /// [`TimingError::ReservedBwi`] above 9.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.4.3 (formula read from the PDF in raw and layout extraction; `Fd` over `f`
+    /// is the fraction, multiplying `2^BWI * 960`). The grouping is the one place the printed formula is two-dimensional.
+    pub const fn bwt(self, bwi: u8) -> Result<ClockCycles, TimingError> {
+        if bwi > 9 {
+            return Err(TimingError::ReservedBwi(bwi));
+        }
+        let d = self.di.0 as u64;
+        Ok(ClockCycles {
+            num: 11 * self.fi.value as u64 + (1u64 << bwi) * 960 * Self::FD * d,
+            den: d,
+        })
+    }
+
+    /// The block guard time of T=1, 22 etu.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.2.
+    #[must_use]
+    pub const fn bgt(self) -> ClockCycles {
+        self.etus(22)
+    }
+}
+
 /// A parsed Answer-to-Reset, borrowing its historical bytes from the input.
 ///
 /// Source: ISO/IEC 7816-3:2006 §8.2 (Table 6).
@@ -367,11 +700,24 @@ impl<'a> Atr<'a> {
         &self.groups[..self.group_count]
     }
 
-    /// `TA1`, raw. Its high nibble is `Fi` and its low nibble `Di` (ISO/IEC 7816-3:2006 §8.3); the tables that
-    /// map them to values are not decoded here. Absent means `Fi` 372, `Di` 1 and 5 MHz.
+    /// `TA1`, raw. Its high nibble is `Fi` and its low nibble `Di` (ISO/IEC 7816-3:2006 §8.3); [`Atr::fi_di`] decodes it.
     #[must_use]
     pub fn ta1(&self) -> Option<u8> {
         self.groups().first().and_then(|g| g.ta)
+    }
+
+    /// `Fi` and `Di` indicated by `TA1`; the defaults (372, 1, 5 MHz) when `TA1` is absent.
+    ///
+    /// This does not look at `TA2`: when the card is in specific mode and bit 5 of `TA2` is 1, the implicit
+    /// values apply and the indicated ones do not (see [`SpecificMode::implicit_parameters`]).
+    ///
+    /// # Errors
+    ///
+    /// [`FiDiError`] when `TA1` holds a reserved value.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (Tables 7 and 8; "default values are Fi = 372, Di = 1").
+    pub fn fi_di(&self) -> Result<FiDi, FiDiError> {
+        self.ta1().map_or(Ok(FiDi::DEFAULT), FiDi::from_byte)
     }
 
     /// The extra guard time integer `N`, `TC1`; 0 when `TC1` is absent.
