@@ -29,7 +29,12 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
   `LAST_COMMAND_OF_CHAIN_EXPECTED`, `COMMAND_CHAINING_NOT_SUPPORTED`, `WRONG_PARAMETERS_P1_P2`,
   `INSTRUCTION_NOT_SUPPORTED`, `CLASS_NOT_SUPPORTED`, `NO_PRECISE_DIAGNOSIS`.
 - Historical bytes: `Historical` (`parse`, `category`, `objects`, `status_indicator`, `dir_data_reference`,
-  `card_capabilities`), `Category`, `CompactObject`, `ObjectKind`, `StatusIndicator`, `CardCapabilities`, `HistoricalError`.
+  `card_capabilities`, `capability_tables`, `card_service_data`), `Category`, `CompactObject`, `ObjectKind`, `StatusIndicator`,
+  `CardCapabilities` (with `channel_assignment`, `max_channels`), `ChannelAssignment`, `MaxChannels`, `CapabilityTables`,
+  `SelectionMethods`, `DataCodingByte`, `WriteBehaviour`, `CardServiceData`, `DirAtrAccess`, `HistoricalError`.
+- INS and specific status words: `Instruction` (`ALL`, `ins_codes`, `defined_in`, `from_ins`, `for_command`), `DefinedIn`,
+  `InsKind`, `ins_kind`, `ins_data_is_ber_tlv`; `Specific` (`status_word`), `StatusWord::specific`,
+  `StatusWord::response_data_allowed`.
 - T=1 framing, in the module `t1` (`apdu_core::t1`, not re-exported flat): `Block` (`parse`, `encode_into`, `encoded_len`), `Pcb` (`from_byte`, `to_byte`),
   `SKind`, `RCode`, `Edc`, `lrc`, `nad`, `sad`, `dad`, `BlockError`, `Params` (`DEFAULT`, `from_atr`, `from_bytes`, `cwt_etu`), `ParamsError`,
   `MAX_INF_LEN`, `PROLOGUE_LEN`, `MAX_BLOCK_LEN_LRC`, `DEFAULT_IFS`, `DEFAULT_BWI`, `DEFAULT_CWI`, `NAD_INVALID`.
@@ -90,7 +95,9 @@ tests `sp800_73_vectors::table_22_second_command_printed_lc_does_not_match_its_d
 
 `M19` to `M37` belong to `src/t1.rs` and are caught by `tests/t1_blocks.rs`; `M38` to `M50` belong to the ISO/IEC
 7816-4 re-read (`src/class.rs`, `src/status.rs`, `src/get_response.rs`, `src/envelope.rs`, `src/historical.rs`) and are caught
-by `tests/iso7816_4.rs`; the sequence continues the one below.
+by `tests/iso7816_4.rs`; `M70` to `M86` belong to the Table 4, Table 6 and Tables 85 to 88 work (`src/ins.rs`,
+`src/specific.rs`, `src/historical.rs`) and are caught by `tests/iso7816_4_tables.rs`. Another branch numbers `M51` onward for the
+Answer-to-Reset; the ids `M51` to `M69` are not used here.
 
 Each was applied, the changed line printed, the tests run and the file restored from a copy outside the repository
 (restore verified with `diff`). Tests that failed are in the roadmap's Test cells.
@@ -147,6 +154,23 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M48 | compact header length taken from the high nibble | `iso7816_4::category_00_has_objects_then_a_three_byte_status_indicator`, `category_80_status_indicator_is_one_two_or_three_bytes`, `card_capabilities_bits_are_chaining_at_bit_8_and_extended_lengths_at_bit_7`, `historical_bytes_of_an_atr_parse`, `malformed_historical_bytes_each_have_their_own_error` |
 | M49 | `60XX` made proprietary in `validity` | `iso7816_4::validity_follows_the_interindustry_and_proprietary_lists` |
 | M50 | `6CFF` left out of the `WrongLength` arm (fell to `CheckingError`) | `iso7816_4::every_6c_answer_is_a_wrong_length_with_its_sw2`; **no earlier test failed**, a gap in `classification_table` closed by that test |
+| M70 | `Instruction::EraseBinary` codes `0E 0F` changed to `0E 0D` | `iso7816_4_tables::table_4_names_every_listed_code_and_nothing_else`, `table_4_clause_for_each_command_follows_the_clause_headings`, `table_4_has_39_commands_and_51_codes_each_code_in_one_command` |
+| M71 | `ins_data_is_ber_tlv` tests bit 2 instead of bit 1 | `iso7816_4_tables::odd_ins_values_ask_for_ber_tlv_data_fields` |
+| M72 | APPEND RECORD clause `7.3.6` changed to `7.3.7` (the value of Table 4.1) | `iso7816_4_tables::table_4_clause_for_each_command_follows_the_clause_headings` |
+| M73 | Table 6 `6283` and `6284` meanings swapped | `iso7816_4_tables::table_6_rows_read_as_the_raw_text_pairs_them`, `table_6_lists_nothing_but_these_values`, `the_62_block_is_not_shifted_by_one_row` |
+| M74 | the `62` triggering range ends at `7F` instead of `80` | `iso7816_4_tables::table_6_lists_nothing_but_these_values`, `table_6_ranges_and_reserved_neighbours` |
+| M75 | `63CX` counter taken from the high nibble of SW2 | `iso7816_4_tables::table_6_rows_read_as_the_raw_text_pairs_them`, `the_counter_row_carries_x` |
+| M76 | `response_data_allowed` stops at `6E` instead of `6F` | `iso7816_4_tables::an_aborted_process_with_sw1_64_to_6f_has_no_response_data` |
+| M77 | channel assignment bits swapped (card at bit 4, interface device at bit 5) | `iso7816_4_tables::table_88_channel_assignment_is_bit_5_by_the_card_and_bit_4_by_the_interface_device`, `the_tables_come_out_of_historical_bytes_by_header` |
+| M78 | maximum channels `4y+2z+t+1` without the `+1` | `iso7816_4_tables::table_88_maximum_number_of_channels_is_4y_plus_2z_plus_t_plus_1`, `the_tables_come_out_of_historical_bytes_by_header` |
+| M79 | `y = z = t = 1` test changed to `110` | `iso7816_4_tables::table_88_maximum_number_of_channels_is_4y_plus_2z_plus_t_plus_1` |
+| M80 | data unit size read from three bits instead of four | `iso7816_4_tables::table_87_data_coding_byte` |
+| M81 | card service data access `100` changed to `001` (READ BINARY) | `iso7816_4_tables::table_85_card_service_data` |
+| M82 | write behaviour `10` and `11` swapped (OR and AND) | `iso7816_4_tables::table_87_data_coding_byte` |
+| M83 | two-table capability object (`72`) loses its data coding byte | `iso7816_4_tables::the_tables_come_out_of_historical_bytes_by_header` |
+| M84 | `card_without_mf` read from bit 2 instead of bit 1 | `iso7816_4_tables::table_85_card_service_data` |
+| M85 | `Instruction::for_command` stops checking the class byte | `iso7816_4_tables::a_command_is_named_only_in_an_interindustry_class` |
+| M86 | Table 6 `6883` and `6884` rows swapped | `iso7816_4_tables::the_named_status_words_agree_with_table_6`, `table_6_rows_read_as_the_raw_text_pairs_them`, `table_6_lists_nothing_but_these_values` |
 
 ### Fi, Di, waiting times and PPS
 
@@ -219,3 +243,21 @@ Every row of `ROADMAP.md` that names 7816-4 or ENVELOPE was read again at its an
   Table 6 (the specific SW2 meanings; the `62` block's meanings are one place ahead of its codes). Table 88's
   logical-channel bits ran together and are not decoded. Tables 5, 81 and 82 have interleaved labels but values that can
   only belong to one field each; those rows say how each value was matched.
+
+### Tables read from the PDF text runs (Table 4, Tables 5 and 6, Tables 85 to 88)
+
+The rows the 2026-12-15 re-read left `[unread]` were read again from the PDF with `pdftotext -raw`, `-layout` and the text runs of
+the page content stream (Python `pypdf`, output outside the repository). Result:
+
+- **Table 4**: `-raw` prints each half one row per line. The two halves agree on all 51 INS codes and 39 command names, and
+  disagree on two clause numbers (APPEND RECORD, WRITE BINARY); the clause headings settle both. The layout text is the
+  scrambled one, `-raw` is not.
+- **Table 6**: the `62` block is not scrambled in `-raw` (eight codes, eight meanings, in order). The layout text puts each
+  meaning one line above its code; the content stream puts code and meaning in one run at one height, so the layout text was
+  the wrong one.
+- **Table 5**: the same check on the content stream pairs every code with its meaning; the earlier row's doubt about `6B00`,
+  `6E00`, `6F00` is gone.
+- **Table 88**: the two channel-assignment rows print one blank cell each. The content stream has the bit strings with the blank
+  in the second place and the first place: by the card is bit 5, by the interface device is bit 4. The standard does not
+  say what both set means.
+- **Still open**: what both assignment bits set means; Table 87 inside file control parameters; the initial data string.

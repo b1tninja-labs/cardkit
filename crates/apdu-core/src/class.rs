@@ -199,8 +199,8 @@ pub const fn try_clear_chaining(cla: u8) -> Option<u8> {
 /// True if `ins` is a valid instruction byte: the values `6X` and `9X` are invalid.
 ///
 /// Source: ISO/IEC 7816-4:2005 §5.1.2 ("Due to specifications in ISO/IEC 7816-3, the values '6X'
-/// and '9X' are invalid"). Which valid INS codes are defined is Table 4, whose extracted text is
-/// scrambled (its two halves interleave), so no INS name is built from it.
+/// and '9X' are invalid"). Which valid INS codes are defined is Table 4: see [`crate::ins_kind`]
+/// and [`crate::Instruction`].
 #[must_use]
 pub const fn ins_is_valid(ins: u8) -> bool {
     !matches!(ins >> 4, 0x6 | 0x9)
