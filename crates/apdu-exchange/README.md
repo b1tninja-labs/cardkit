@@ -29,6 +29,7 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 - T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
   `StartResynch`, `Received`, `Corrupt`, `Timeout`), `Step` (`Send`, `Done`, `WarmReset`), `T1Error`, `MAX_CONSECUTIVE_FAILURES`,
   `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side only, LRC only; it sits below `Transmit` and is not wired to it.
+- T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`, not wired to it.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
   `RepeatedWrongLe`, `TransportLength`.
 
@@ -149,7 +150,7 @@ against its values, so what rests on it is `[unread]`. Where the standard is sil
 
 `ROADMAP.md` cites mutation ids. Each was applied once to `src/`, the edit confirmed by printing the changed line,
 `cargo test -p apdu-exchange --no-fail-fast` run, a test seen to fail, and the file restored from a copy kept
-outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M62` to `M72` belong to the ENVELOPE option and the form of the `6Cxx` resend; each was applied to `src/exchange.rs` by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`. `M30` is the break of the corrected GET RESPONSE class rule.
+outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M62` to `M72` belong to the ENVELOPE option and the form of the `6Cxx` resend; each was applied to `src/exchange.rs` by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`. `M30` is the break of the corrected GET RESPONSE class rule. `M73` to `M90` belong to `src/t0.rs` and are caught by `tests/t0_engine.rs`; each was applied by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --test t0_engine --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`.
 
 | Id | The break |
 |---|---|
@@ -225,6 +226,24 @@ outside the repository and checked with `diff`. `M21` was not used. `M38` to `M6
 | M70 | the `6Cxx` resend of a command that was sent extended stays extended even when it fits the short form | `traffic::a_6cxx_resend_is_short_when_the_command_fits_the_short_form` |
 | M71 | the two bytes of the extended Lc in the encapsulated APDU are swapped | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and eight more |
 | M72 | a command too large for one APDU is sent by ENVELOPE whatever the policy says (the default must chain) | 25 chain tests, among them `traffic::the_default_policy_chains_and_the_envelope_policy_does_not` and `sp800_73_vectors::table_24_chain_then_61_08_then_get_response_08` |
+| M73 | Le 256 maps to `P3 = FF` instead of `00` | `case_2s_p3_is_the_le_byte_and_256_is_zero` and three more |
+| M74 | `P3 = 00` in an outgoing transfer is 0 bytes, not 256 | `case_2s_p3_is_the_le_byte_and_256_is_zero`, `outgoing_p3_zero_is_256_bytes`, `buffers_are_checked_before_anything_is_sent` |
+| M75 | the ACK for one byte is INS xor `01` instead of INS xor `FF` | `table_11_classes_hold_for_every_byte_and_every_valid_ins` and four more |
+| M76 | `60` is not recognised as NULL | `null_bytes_request_no_action_and_may_repeat` and three more |
+| M77 | ACK = INS xor `FF` sends all remaining incoming data | `incoming_ack_ins_xor_ff_sends_one_byte_at_a_time` |
+| M78 | ACK = INS xor `FF` on an outgoing transfer expects all remaining bytes | `outgoing_ack_ins_xor_ff_receives_one_byte_then_a_procedure_byte` |
+| M79 | after the data bytes the engine goes idle instead of waiting for a procedure byte | `outgoing_ack_ins_receives_p3_bytes_then_a_procedure_byte` and four more |
+| M80 | case 4S forgets the Le it cut off | `case_4s_cuts_off_le_and_keeps_it_for_the_get_response` |
+| M81 | INS `9X` accepted | `cla_ff_and_ins_6x_9x_are_invalid_in_the_header` |
+| M82 | a time-out is ignored | `a_time_out_at_any_point_is_the_card_showing_disapproval` |
+| M83 | CLA `FF` accepted | `cla_ff_and_ins_6x_9x_are_invalid_in_the_header` |
+| M84 | Le 257 accepted as a short Le | `extended_forms_and_bad_le_are_refused` |
+| M85 | SW1 `9X` not recognised | 11 tests, among them `sw1_of_9x_and_6x_ends_the_command_with_no_data_action` |
+| M86 | a `Busy` refusal ends the running command | `events_out_of_state_are_refused_and_a_refusal_does_not_end_the_command` |
+| M87 | NULL is treated as an invalid procedure byte | `null_bytes_request_no_action_and_may_repeat`, `outgoing_ack_ins_xor_ff_receives_one_byte_then_a_procedure_byte` |
+| M88 | after SW1 the engine does not wait for SW2 | 13 tests, among them `sw2_has_no_restriction_and_60_as_sw2_is_not_a_null_byte` |
+| M89 | the response-buffer check is off by one | `buffers_are_checked_before_anything_is_sent` |
+| M90 | incoming data is cut to 5 bytes when `tx` is large enough for the whole | `buffers_are_checked_before_anything_is_sent` |
 
 ## Corrections from ISO/IEC 7816
 
