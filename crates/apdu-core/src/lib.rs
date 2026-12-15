@@ -18,6 +18,8 @@
 //! * [`set_chaining`], [`clear_chaining`], [`is_chaining`] and [`Fragmenter`] implement command
 //!   chaining on the CLA byte.
 //! * [`get_response`] and [`get_response_for`] build the GET RESPONSE command.
+//! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
+//!   protocols, historical bytes and the check byte.
 //!
 //! ```
 //! use apdu_core::{Command, Form, Fragmenter};
@@ -38,6 +40,7 @@
 
 #![no_std]
 
+mod atr;
 mod chain;
 mod command;
 mod error;
@@ -45,6 +48,10 @@ mod get_response;
 mod response;
 mod status;
 
+pub use atr::{
+    Atr, AtrError, Classes, ClockStop, Group, MAX_ATR_LEN, ProtocolSet, SpecificMode, TS_DIRECT,
+    TS_INVERSE,
+};
 pub use chain::{
     CHAINING_BIT, DEFAULT_CHUNK_LEN, Fragmenter, MAX_CHUNK_LEN, clear_chaining, is_chaining,
     set_chaining,

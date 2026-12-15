@@ -64,6 +64,25 @@ standard are labelled `from SP 800-73-5 Part 2 <section>` in the test's comment,
 | [ok] | GET RESPONSE is `CLA C0 00 00 Le`, CLA configurable; `get_response_for` takes Le from SW2 of a `61xx` (`61 00` gives 256) and returns `None` for any other status word | SP 800-73-5 Part 2 Appendix A.4.1 Command 3, A.3 (`00 C0 00 00 08`), §4.2.6 (`00 C0 00 00 00`), A.6 Table 25 (`00 C0 00 00 1B`, `00 C0 00 00 A3`); CCID 1.1 §7.3 (CLA of GET RESPONSE varies) | response_status::get_response_builds_00_c0_00_00_le [M10]; response_status::get_response_class_is_configurable; response_status::get_response_for_takes_le_from_sw2_and_only_for_61xx; sp800_73_vectors::get_response_commands_of_the_standard; sp800_73_vectors::table_24_response_61_08_leads_to_get_response_08; sp800_73_vectors::table_25_61_00_requests_256 |
 | [ok] | INS `C0` is GET RESPONSE, `CLA C0 00 00 Le`, no Lc and no data | ISO/IEC 7816-4:2005 §7.6.1 (Table 81: INS `C0`, P1-P2 `0000`, Le present for Ne > 0) and §5.1.2 (Table 4); used at SP 800-73-5 Part 2 §3.1.2 footnote 5, §3.2.4, §4.2.6, Appendix A.3, A.4.1 Command 3, A.5.1.1.1 Command 3. INS `C2`/`C3` is ENVELOPE (§7.6.2), not built | response_status::get_response_builds_00_c0_00_00_le [M10] |
 
+## Answer-to-Reset
+
+Source: ISO/IEC 7816-3:2006 §8, read through the `primarysource` ISO collection on 2026-12-14. Every vector is `constructed`
+(the standard prints no complete Answer-to-Reset and no card was used). Parsing lives in `src/atr.rs`; mutations tried once
+each and caught: `t <= prev` for the ordering rule, `ta >> 5` for the clock-stop bits, the T=15 check in `TD1` disabled.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | `TS` is `3B` or `3F`; `T0` is mandatory; `Y1` of `T0` announces `TA1 TB1 TC1 TD1` and the low nibble `K` historical bytes follow the interface bytes | ISO/IEC 7816-3:2006 §8.1, §8.2.2, §8.2.3, §8.2.4 | atr::t0_alone_is_t0_by_default_with_no_check_byte; atr::the_inverse_convention_byte_is_accepted; atr::k_historical_bytes_follow_the_interface_bytes; atr::ta1_and_tc1_are_read_in_order_and_ta1_stays_raw; atr::malformed_strings_are_each_their_own_error |
+| [ok] | Each `TDi` announces the next group and its type `T`; with no `TD1` the only offer is T=0; types are in ascending order; T=15 is invalid in `TD1`; interface bytes after a type `T` from 0 to 14 are specific to it and the first `TA TB TC` for T=1 is `TA3 TB3 TC3` | ISO/IEC 7816-3:2006 §8.2.3 | atr::t1_offered_after_t0_needs_tck_and_the_t1_bytes_are_group_three [mutated]; atr::malformed_strings_are_each_their_own_error [mutated]; atr::the_longest_atr_parses_with_all_thirty_one_groups [mutated]; atr::t1_alone_in_td1_is_the_first_protocol_and_needs_tck |
+| [ok] | `TCK` is absent when only T=0 is indicated (possibly by default) and present otherwise; the exclusive-or of `T0` to `TCK` is `00`; `TS` is not in the sum | ISO/IEC 7816-3:2006 §8.2.5 | atr::malformed_strings_are_each_their_own_error (`MissingCheck`, `TrailingBytes`, `BadCheck`); atr::the_check_byte_covers_t0_to_tck_and_not_ts |
+| [ok] | `TC1` is the extra guard time `N` with default 0; `TA2` carries the mode-change bit (8), the implicit-parameter bit (5) and a type; the first `TA` for T=15 carries `X` (Table 9) and `Y` (Table 10, six listed values, others reserved) with defaults "not supported" and class A | ISO/IEC 7816-3:2006 §8.3 | atr::ta1_and_tc1_are_read_in_order_and_ta1_stays_raw; atr::ta2_decodes_mode_change_implicit_parameters_and_type; atr::the_first_ta_for_t15_gives_clock_stop_and_classes [mutated]; atr::a_t15_group_is_not_reported_as_t1_bytes |
+| [unread] | The longest Answer-to-Reset is 33 bytes with `TS`: §8.1 says `TS` is followed by at most 32 characters, Table 6 says the string is at most 32 bytes; the crate takes the wider reading. Settled by: a second reading, or a real card with 33 bytes | ISO/IEC 7816-3:2006 §8.1, §8.2.1 | atr::the_longest_atr_parses_with_all_thirty_one_groups; atr::one_byte_more_than_the_longest_is_too_long |
+| [unread] | Equal types in consecutive `TD` bytes are accepted: §8.2.3 says "ascending" and also allows a second `TA TB TC` for the same type | ISO/IEC 7816-3:2006 §8.2.3 | atr::the_longest_atr_parses_with_all_thirty_one_groups [mutated] |
+| [open] | `Fi` and `Di` are not decoded from `TA1` (Tables 7 and 8): the extracted table text lists the columns out of order, so the bit patterns could not be tied to values; `TA1` is returned raw | ISO/IEC 7816-3:2006 §8.3 (Tables 7, 8) | none |
+| [open] | Historical bytes are returned raw; their structure is ISO/IEC 7816-4 (not in the ISO collection of this tool) | ISO/IEC 7816-3:2006 §8.2.4 | none |
+| [open] | The T=0 `TC2` (waiting integer), the T=1 bytes of §11.4 (`IFSC`, `BWI`, `CWI`, the redundancy code) and `TB` for T=15 (SPU) are returned as raw bytes, not decoded; `TB1` and `TB2` (deprecated) are kept but ignored | ISO/IEC 7816-3:2006 §8.3, §10.2, §11.4 | none |
+| [open] | The Answer-to-Reset is checked against bytes from a real card | none | none |
+
 ## Not done
 
 | Status | Obligation | Anchor | Test |

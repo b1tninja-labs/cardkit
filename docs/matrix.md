@@ -4,20 +4,20 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 345. Placed under a clause: 292. Not placed (listed under Unanchored): 53.
+Rows read: 355. Placed under a clause: 301. Not placed (listed under Unanchored): 54.
 
 ## Summary by module
 
 | Module | `[ok]` | `[unread]` | `[open]` | Rows | Test names cited | Rows with a clause | Unanchored |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| apdu-core | 31 | 2 | 7 | 40 | 70 | 33 | 7 |
+| apdu-core | 35 | 4 | 11 | 50 | 83 | 42 | 8 |
 | apdu-exchange | 29 | 5 | 7 | 41 | 50 | 34 | 7 |
 | ccid-proto | 70 | 4 | 14 | 88 | 67 | 80 | 8 |
 | ccid-usb | 40 | 1 | 13 | 54 | 63 | 46 | 8 |
 | piv-model | 38 | 2 | 5 | 45 | 44 | 43 | 2 |
-| usb-descriptors | 50 | 10 | 7 | 67 | 65 | 51 | 16 |
+| usb-descriptors | 51 | 10 | 6 | 67 | 68 | 51 | 16 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 262 | 25 | 58 | 345 | 361 | 292 | 53 |
+| **Total** | 267 | 27 | 61 | 355 | 377 | 301 | 54 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -27,12 +27,12 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 
 | Module | `[ok]` stated / rows | `[unread]` stated / rows | `[open]` stated / rows | Tests stated / names cited |
 |---|---:|---:|---:|---:|
-| apdu-core | 31 / 31 | 2 / 2 | 7 / 7 | 76 / 70 **differs** |
+| apdu-core | 35 / 35 | 4 / 4 | 11 / 11 | 91 / 83 **differs** |
 | apdu-exchange | 29 / 29 | 5 / 5 | 7 / 7 | 54 / 50 **differs** |
 | ccid-proto | 69 / 70 **differs** | 4 / 4 | 15 / 14 **differs** | 70 / 67 **differs** |
 | ccid-usb | 40 / 40 | 1 / 1 | 13 / 13 | 63 / 63 |
 | piv-model | 38 / 38 | 2 / 2 | 5 / 5 | 68 / 44 **differs** |
-| usb-descriptors | 50 / 50 | 10 / 10 | 7 / 7 | 72 / 65 **differs** |
+| usb-descriptors | 51 / 51 | 10 / 10 | 6 / 6 | 75 / 68 **differs** |
 
 ## Summary by standard document
 
@@ -40,12 +40,12 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 |---|---:|---:|---:|---:|---:|
 | CCID 1.1 | 60 | 165 | 138 | 6 | 21 |
 | ICCD 1.0 | 4 | 6 | 3 | 2 | 1 |
-| ISO/IEC 7816-3:2006 | 15 | 25 | 14 | 5 | 6 |
+| ISO/IEC 7816-3:2006 | 25 | 34 | 18 | 7 | 9 |
 | ISO/IEC 7816-4:2005 | 14 | 25 | 15 | 6 | 4 |
 | SP 800-73-5 Part 1 | 19 | 27 | 24 | 1 | 2 |
 | SP 800-73-5 Part 2 | 29 | 56 | 48 | 2 | 6 |
 | SP 800-78-5 | 3 | 4 | 3 | 1 | 0 |
-| USB 2.0 | 12 | 30 | 26 | 1 | 3 |
+| USB 2.0 | 12 | 30 | 27 | 1 | 2 |
 | USB 3.2 | 3 | 3 | 0 | 2 | 1 |
 
 A row that cites several clauses of one document counts once for that document and once per document it cites, so the Rows column does not add up to the total.
@@ -309,13 +309,28 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 |---|---|---|---|---|
 | §6.3 | TPDU and character level readers: a T=0 / T=1 engine (character framing, procedure bytes, block waiting time, `bBWI`) | ccid-usb | `[open]` | none: refused with `UnsupportedExchangeLevel` |
 | §7 | TPDU and character level readers: a T=0 / T=1 engine (character framing, procedure bytes, block waiting time, `bBWI`) | ccid-usb | `[open]` | none: refused with `UnsupportedExchangeLevel` |
-| §8 | ATR parsing: the interface bytes, the historical bytes, the offered protocols; `power_on` returns the bytes untouched | ccid-usb | `[open]` | none |
+| §8 | ATR parsing in this crate: `apdu_core::Atr` now parses the structure (interface bytes, historical bytes, offered protocols, `TCK`), but `power_on` still returns the bytes untouched and nothing here calls it | ccid-usb | `[open]` | none |
+| §8.1 | `TS` is `3B` or `3F`; `T0` is mandatory; `Y1` of `T0` announces `TA1 TB1 TC1 TD1` and the low nibble `K` historical bytes follow the interface bytes | apdu-core | `[ok]` | atr::t0_alone_is_t0_by_default_with_no_check_byte; atr::the_inverse_convention_byte_is_accepted; atr::k_historical_bytes_follow_the_interface_bytes; atr::ta1_and_tc1_are_read_in_order_and_ta1_stays_raw; atr::malformed_strings_are_each_their_own_error |
+| §8.1 | The longest Answer-to-Reset is 33 bytes with `TS`: §8.1 says `TS` is followed by at most 32 characters, Table 6 says the string is at most 32 bytes; the crate takes the wider reading. Settled by: a second reading, or a real card with 33 bytes | apdu-core | `[unread]` | atr::the_longest_atr_parses_with_all_thirty_one_groups; atr::one_byte_more_than_the_longest_is_too_long |
+| §8.2.1 | The longest Answer-to-Reset is 33 bytes with `TS`: §8.1 says `TS` is followed by at most 32 characters, Table 6 says the string is at most 32 bytes; the crate takes the wider reading. Settled by: a second reading, or a real card with 33 bytes | apdu-core | `[unread]` | atr::the_longest_atr_parses_with_all_thirty_one_groups; atr::one_byte_more_than_the_longest_is_too_long |
+| §8.2.2 | `TS` is `3B` or `3F`; `T0` is mandatory; `Y1` of `T0` announces `TA1 TB1 TC1 TD1` and the low nibble `K` historical bytes follow the interface bytes | apdu-core | `[ok]` | atr::t0_alone_is_t0_by_default_with_no_check_byte; atr::the_inverse_convention_byte_is_accepted; atr::k_historical_bytes_follow_the_interface_bytes; atr::ta1_and_tc1_are_read_in_order_and_ta1_stays_raw; atr::malformed_strings_are_each_their_own_error |
+| §8.2.3 | `TS` is `3B` or `3F`; `T0` is mandatory; `Y1` of `T0` announces `TA1 TB1 TC1 TD1` and the low nibble `K` historical bytes follow the interface bytes | apdu-core | `[ok]` | atr::t0_alone_is_t0_by_default_with_no_check_byte; atr::the_inverse_convention_byte_is_accepted; atr::k_historical_bytes_follow_the_interface_bytes; atr::ta1_and_tc1_are_read_in_order_and_ta1_stays_raw; atr::malformed_strings_are_each_their_own_error |
+| §8.2.3 | Each `TDi` announces the next group and its type `T`; with no `TD1` the only offer is T=0; types are in ascending order; T=15 is invalid in `TD1`; interface bytes after a type `T` from 0 to 14 are specific to it and the first `TA TB TC` for T=1 is `TA3 TB3 TC3` | apdu-core | `[ok]` | atr::t1_offered_after_t0_needs_tck_and_the_t1_bytes_are_group_three [mutated]; atr::malformed_strings_are_each_their_own_error [mutated]; atr::the_longest_atr_parses_with_all_thirty_one_groups [mutated]; atr::t1_alone_in_td1_is_the_first_protocol_and_needs_tck |
+| §8.2.3 | Equal types in consecutive `TD` bytes are accepted: §8.2.3 says "ascending" and also allows a second `TA TB TC` for the same type | apdu-core | `[unread]` | atr::the_longest_atr_parses_with_all_thirty_one_groups [mutated] |
+| §8.2.4 | `TS` is `3B` or `3F`; `T0` is mandatory; `Y1` of `T0` announces `TA1 TB1 TC1 TD1` and the low nibble `K` historical bytes follow the interface bytes | apdu-core | `[ok]` | atr::t0_alone_is_t0_by_default_with_no_check_byte; atr::the_inverse_convention_byte_is_accepted; atr::k_historical_bytes_follow_the_interface_bytes; atr::ta1_and_tc1_are_read_in_order_and_ta1_stays_raw; atr::malformed_strings_are_each_their_own_error |
+| §8.2.4 | Historical bytes are returned raw; their structure is ISO/IEC 7816-4 (not in the ISO collection of this tool) | apdu-core | `[open]` | none |
+| §8.2.5 | `TCK` is absent when only T=0 is indicated (possibly by default) and present otherwise; the exclusive-or of `T0` to `TCK` is `00`; `TS` is not in the sum | apdu-core | `[ok]` | atr::malformed_strings_are_each_their_own_error (`MissingCheck`, `TrailingBytes`, `BadCheck`); atr::the_check_byte_covers_t0_to_tck_and_not_ts |
+| §8.3 | `TC1` is the extra guard time `N` with default 0; `TA2` carries the mode-change bit (8), the implicit-parameter bit (5) and a type; the first `TA` for T=15 carries `X` (Table 9) and `Y` (Table 10, six listed values, others reserved) with defaults "not supported" and class A | apdu-core | `[ok]` | atr::ta1_and_tc1_are_read_in_order_and_ta1_stays_raw; atr::ta2_decodes_mode_change_implicit_parameters_and_type; atr::the_first_ta_for_t15_gives_clock_stop_and_classes [mutated]; atr::a_t15_group_is_not_reported_as_t1_bytes |
+| §8.3 | `Fi` and `Di` are not decoded from `TA1` (Tables 7 and 8): the extracted table text lists the columns out of order, so the bit patterns could not be tied to values; `TA1` is returned raw | apdu-core | `[open]` | none |
+| §8.3 | The T=0 `TC2` (waiting integer), the T=1 bytes of §11.4 (`IFSC`, `BWI`, `CWI`, the redundancy code) and `TB` for T=15 (SPU) are returned as raw bytes, not decoded; `TB1` and `TB2` (deprecated) are kept but ignored | apdu-core | `[open]` | none |
 | §10 | T=0 and T=1 block framing, procedure bytes, WTX, I-block chaining | apdu-core | `[open]` | none: out of scope |
 | §10 | A T=0/T=1 engine for character and TPDU level readers (procedure bytes, ENVELOPE, WTX, T=1 blocks) is not built; the crate drives whole APDUs only | apdu-exchange | `[open]` | none |
 | §10 | TPDU and character level readers: a T=0 / T=1 engine (character framing, procedure bytes, block waiting time, `bBWI`) | ccid-usb | `[open]` | none: refused with `UnsupportedExchangeLevel` |
+| §10.2 | The T=0 `TC2` (waiting integer), the T=1 bytes of §11.4 (`IFSC`, `BWI`, `CWI`, the redundancy code) and `TB` for T=15 (SPU) are returned as raw bytes, not decoded; `TB1` and `TB2` (deprecated) are kept but ignored | apdu-core | `[open]` | none |
 | §10.3.3 | `62xx` and other `63xx` are warnings; `64xx` to `66xx` execution errors; `67xx` to `6Fxx` checking errors; anything else (`90xx` other than `9000`, `60xx`, `7xxx`) unclassified | apdu-core | `[ok]` | response_status::classification_table [M15]; status::tests::counter_is_checked_before_the_generic_63_warning [M15] |
 | §11 | T=0 and T=1 block framing, procedure bytes, WTX, I-block chaining | apdu-core | `[open]` | none: out of scope |
 | §11 | TPDU and character level readers: a T=0 / T=1 engine (character framing, procedure bytes, block waiting time, `bBWI`) | ccid-usb | `[open]` | none: refused with `UnsupportedExchangeLevel` |
+| §11.4 | The T=0 `TC2` (waiting integer), the T=1 bytes of §11.4 (`IFSC`, `BWI`, `CWI`, the redundancy code) and `TB` for T=15 (SPU) are returned as raw bytes, not decoded; `TB1` and `TB2` (deprecated) are kept but ignored | apdu-core | `[open]` | none |
 | §12 | A T=0/T=1 engine for character and TPDU level readers (procedure bytes, ENVELOPE, WTX, T=1 blocks) is not built; the crate drives whole APDUs only | apdu-exchange | `[open]` | none |
 | §12.1.1 | A command shorter than 4 bytes is `CommandTooShort`; short Lc 0 and extended Lc 0 are `BadCommandLength` | apdu-core | `[ok]` | command_forms::parse_rejects_malformed_input [M13, M18]; command_forms::parse_rejects_extended_lc_zero_even_when_the_rest_looks_like_a_case_4e [M17] |
 | §12.1.3 | `apdu-core`'s extended-length framing, length decoding, status groupings (including `66xx`), `6Cxx` and INS `C0` agree with ISO/IEC 7816-4:2005 and 7816-3:2006 | (across the modules) | `[ok]` | `crates/apdu-core/tests/` (rows in its ROADMAP); two rows stay `[unread]`: the header-only form label, which the standard does not define, and the class range, which is documentation only. Later editions of 7816-4 were not read |
@@ -346,6 +361,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §12.2.6 | T=0: the reader answers `6Cxx` itself (case 2) by resending with P3 = SW2, so the response APDU has none and the host resends nothing. CONFIRMED by the standards; kept `[unread]` because the only test is the flag, not the byte exchange, which is the reader's | ccid-usb | `[unread]` | the flag only: setup::short_level_capabilities_follow_the_message_length [M20] |
 | §12.3 | T=0 and T=1 block framing, procedure bytes, WTX, I-block chaining | apdu-core | `[open]` | none: out of scope |
 | §12.3 | `reader_resolves` is true for every card, but the standards show the resolution only for T=0: a first-answer `6Cxx` of case 4 is passed on unchanged (7816-3:2006 §12.2.5 case 4S.1, §12.2.8 4E.1 a), cases 1 and 3 have no rule, and T=1 carries the APDU unchanged (§12.3.3, §12.3.5); 7816-4:2005 §5.1.3 lets the host re-issue. Setting it false is a no-op against a resolving reader (the host sees `9000`) and covers those cases; left true because it changes `apdu-exchange` behaviour for this crate | ccid-usb | `[open]` | none |
+| Tables 7, 8 | `Fi` and `Di` are not decoded from `TA1` (Tables 7 and 8): the extracted table text lists the columns out of order, so the bit patterns could not be tied to values; `TA1` is returned raw | apdu-core | `[open]` | none |
 | Table 13 | `Command::parse` applies the ISO length-decoding rule on the first byte after the header (0 bytes case 1; 1 byte Le; non-zero first byte short Lc; zero first byte with 3 or more bytes extended), and rejects a length that fits no case | apdu-core | `[ok]` | command_forms::parse_every_short_case; command_forms::parse_every_extended_case; command_forms::parse_ambiguity_resolved_by_first_body_byte; command_forms::parse_rejects_malformed_input [M13]; command_forms::encode_then_parse_agrees_on_every_form_and_case; command::tests::short_le_and_extended_le_decode_zero_as_the_maximum [M2, M9] |
 | Table 13 | An extended command that would fit the short form parses as extended: the first body byte `00` decides | apdu-core | `[ok]` | command_forms::encode_then_parse_agrees_on_every_form_and_case [M14]; command_forms::parse_every_extended_case [M14] |
 
@@ -586,7 +602,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §9.6.6 Table 9-13 | Endpoint offsets, number, direction, transfer type | usb-descriptors | `[ok]` | S `endpoint_fields_for_the_three_ccid_endpoints`; U `endpoint::tests::*` (broke: number mask, direction bit, transfer-type mask) |
 | §9.6.6 | `wMaxPacketSize` bits 10..0, additional transactions bits 12..11 | usb-descriptors | `[ok]` | U `max_packet_size_and_additional_transactions_split_the_word`; S `endpoint_decodes_additional_transactions_and_flags_reserved_bits` (broke: mask 0x0FFF; shift 12) |
 | §9.6.6 | Reserved bits of address, attributes and `wMaxPacketSize` reported by `reserved_bits_clean` | usb-descriptors | `[ok]` | U `reserved_address_bits_neither_count_as_number_nor_pass_the_clean_check` (broke: address mask 0x30) |
-| §9.6.6 Table 9-13 | `interval(speed)` helper for `bInterval` | usb-descriptors | `[open]` | none |
+| §9.6.6 Table 9-13 | `EndpointDescriptor::interval_rule(Speed)` gives `bInterval` as a period in frames or microframes (isochronous 1 to 16 as `2^(n-1)`, interrupt 1 to 255 below high speed and 1 to 16 as `2^(n-1)` at it) or a maximum NAK rate (high-speed bulk OUT and control), and `None` outside those ranges and for the combinations the table does not define. The design called it `interval(speed)`; that name is the raw accessor | usb-descriptors | `[ok]` | endpoint::tests::isochronous_interval_is_a_power_of_two_from_one_to_sixteen; endpoint::tests::interrupt_interval_is_linear_below_high_speed_and_exponential_at_it; endpoint::tests::high_speed_bulk_out_and_control_carry_a_nak_rate_and_nothing_else_does (mutated: shift by `b`, and the bulk-OUT guard removed) |
 | §9.6.7 Tables 9-15, 9-16 | String descriptor 0 is a LANGID array; others are UTF-16LE without NUL, lossy | usb-descriptors | `[ok]` | S `string_descriptor_zero_is_a_langid_array`, `string_descriptor_decodes_utf16le_without_terminator` (broke: unit width; U+FFFD replaced) |
 | §9.7.1 | The scoping of class descriptor types by interface class is inferred, not stated (A4) | usb-descriptors | `[unread]` | same test as above; the code does what the inference says |
 
@@ -601,7 +617,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 
 ## Unanchored
 
-53 rows have no recognisable clause in their Anchor cell. They are listed in full with the Anchor as written and the reason.
+54 rows have no recognisable clause in their Anchor cell. They are listed in full with the Anchor as written and the reason.
 
 | Module | Status | What the code does | Anchor as written | Test | Reason |
 |---|---|---|---|---|---|
@@ -615,6 +631,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | apdu-core | `[ok]` | Fewer than two bytes is the distinct `ResponseTooShort` | the same syntaxes: `SW1-SW2` is always present | response_status::response_of_one_byte_or_none_is_too_short | no recognisable clause |
 | apdu-core | `[ok]` | `apdu-core` has no PIV dependency and no source line using a PIV crate | design: layers.md §2 (`apdu-core` must not depend on PIV) | `tests/no_piv.rs::the_manifest_names_no_piv_dependency`, `no_source_file_uses_a_piv_crate`; breaks: a `piv-model` dependency in Cargo.toml fails the first, a `"piv_model"` use in `src/lib.rs` fails the second. It does not check PIV-specific names or meanings (a review of `src/status.rs` found `StatusClass` naming only ISO families; not a test) | refers to the repository's own notes |
 | apdu-core | `[ok]` | The chunk length is configurable, default 255, valid 1..=255, else `InvalidChunkLen` | design: layers.md (chunk length configurable) | chaining::chunk_length_is_configurable; chaining::chunk_length_must_be_1_to_255 | refers to the repository's own notes |
+| apdu-core | `[open]` | The Answer-to-Reset is checked against bytes from a real card | none | none | no anchor |
 | apdu-core | `[open]` | The APDUs are checked against bytes captured from a real card or reader | none | none: every vector is from the standard's tables or constructed | no anchor |
 | apdu-core | `[open]` | The source tables were read from a rendered page | none | none: the worked APDUs were read from the layout text and `pdftotext -raw`, which share one text layer; no page image was viewed | no anchor |
 | apdu-exchange | `[unread]` | A PC/SC transport cannot learn the exchange level (invisible via PC/SC), so it leaves `reader_resolves` false; the host loop is then a no-op when the reader already resolved the status (it sees `9000`). Settled by: PC/SC Part 3 (`SCardTransmit`, `SCardGetAttrib`) and a trace from a real reader | PC/SC (not in corpus); design: layers.md §2 and §3 | traffic::a_host_resolving_transport_that_already_got_9000_sends_no_get_response; traffic::the_default_capabilities_leave_resolution_to_the_host [M26] | standard named, no clause: PC/SC |

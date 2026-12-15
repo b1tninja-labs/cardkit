@@ -37,7 +37,7 @@ pub use config::{
     Endpoints, InterfaceView, Interfaces,
 };
 pub use device::{DeviceDescriptor, DeviceQualifier};
-pub use endpoint::{Direction, EndpointDescriptor, TransferType};
+pub use endpoint::{Direction, EndpointDescriptor, IntervalRule, Speed, TransferType};
 pub use error::{Error, Issue, Kind, TotalLengthProblem};
 pub use iface::{InterfaceAssociation, InterfaceDescriptor};
 pub use raw::{RawDescriptor, RawDescriptors};

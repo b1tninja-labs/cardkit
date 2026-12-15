@@ -101,7 +101,7 @@ column are those of the standards; `design` means `docs/design/usb-descriptors.m
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [open] | Builders: `Encode`, `ConfigurationBuilder` | design §4 | none |
-| [open] | `interval(speed)` helper for `bInterval` | USB 2.0 §9.6.6 Table 9-13 | none |
+| [ok] | `EndpointDescriptor::interval_rule(Speed)` gives `bInterval` as a period in frames or microframes (isochronous 1 to 16 as `2^(n-1)`, interrupt 1 to 255 below high speed and 1 to 16 as `2^(n-1)` at it) or a maximum NAK rate (high-speed bulk OUT and control), and `None` outside those ranges and for the combinations the table does not define. The design called it `interval(speed)`; that name is the raw accessor | USB 2.0 §9.6.6 Table 9-13 | endpoint::tests::isochronous_interval_is_a_power_of_two_from_one_to_sixteen; endpoint::tests::interrupt_interval_is_linear_below_high_speed_and_exponential_at_it; endpoint::tests::high_speed_bulk_out_and_control_carry_a_nak_rate_and_nothing_else_does (mutated: shift by `b`, and the bulk-OUT guard removed) |
 | [open] | ICCD-specific checks: `bAlternateSetting` 0, bulk `wMaxPacketSize` 8..64, bulk `bInterval` 0, device class 0/0/0, fixed class descriptor values | ICCD 1.0 §4.1, §4.3, §5.1, §5.2 | none |
 | [open] | IAD checks: `bFunctionClass` non-zero, contiguous interface numbers, IAD precedes its interfaces | USB 3.2 §9.6.4 | none |
 | [open] | Device_Qualifier `bcdUSB` at least 0200h; `bcdUSB` rules for device descriptors | USB 2.0 §9.6.1, §9.6.2 | none |
