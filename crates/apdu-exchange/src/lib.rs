@@ -4,7 +4,7 @@
 //!
 //! * `SP 800-73-5 Part 2 §x` is NIST SP 800-73-5 Part 2 (July 2024), read from a local copy of the standard.
 //! * `CCID 1.1 §x` is the USB *Smart Card CCID Specification* Rev 1.1, read from a local copy of the standard.
-//! * `ISO/IEC 7816-4:2005 §x` and `ISO/IEC 7816-3:2006 §x` are read in a local copy of the ISO
+//! * `ISO/IEC 7816-4:2005 §x` and `ISO/IEC 7816-3:2006 §x` are read in the `primarysource` ISO
 //!   collection (later editions of 7816-4 exist and the current one is not recorded).
 //!   `PC/SC (not in corpus)` marks a rule whose only source was NOT available; the roadmap lists
 //!   those as `[unread]`.
@@ -16,7 +16,8 @@
 //!   `61xx` and `6Cxx`.
 //! * [`exchange`] sends a [`Command`](apdu_core::Command) and returns the complete response:
 //!   it chains data that does not fit one APDU, follows `61xx` with GET RESPONSE and resends once
-//!   after `6Cxx`, all under a [`Policy`] and into caller-supplied [`Buffers`].
+//!   after `6Cxx`, all under a [`Policy`] and into caller-supplied [`Buffers`]. A command too
+//!   large for one APDU is split by command chaining or, if the policy says so, by ENVELOPE.
 //! * [`t1`] is a sans-IO T=1 engine for the interface-device side (chaining, IFSC and IFSD, waiting time
 //!   extension, error recovery) over the block framing of `apdu_core::t1`. It sits below [`Transmit`], is
 //!   not called by [`exchange`], and is not wired to a reader.
@@ -70,6 +71,7 @@ pub use capabilities::Capabilities;
 pub use error::Error;
 pub use exchange::{Buffers, exchange};
 pub use policy::{
-    Chaining, DEFAULT_CHAIN_CHUNK_LEN, DEFAULT_MAX_GET_RESPONSE, GetResponseCla, Policy, WrongLe,
+    Chaining, DEFAULT_CHAIN_CHUNK_LEN, DEFAULT_MAX_GET_RESPONSE, GetResponseCla, Oversize, Policy,
+    WrongLe,
 };
 pub use transmit::Transmit;
