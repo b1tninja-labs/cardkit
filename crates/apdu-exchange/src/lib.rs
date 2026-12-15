@@ -21,6 +21,9 @@
 //! * [`t1`] is a sans-IO T=1 engine for the interface-device side (chaining, IFSC and IFSD, waiting time
 //!   extension, error recovery) over the block framing of `apdu_core::t1`. It sits below [`Transmit`], is
 //!   not called by [`exchange`], and is not wired to a reader.
+//! * [`t0`] is a sans-IO T=0 engine for the interface-device side: the five-byte header, the procedure bytes
+//!   (NULL, `SW1`, ACK) and the data transfer of one command TPDU, and the mapping of a short command APDU onto the
+//!   header. It leaves `61xx` and `6Cxx` to [`exchange`], sits below [`Transmit`], and is not wired to a reader.
 //! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
 //!   bound.
 //!
@@ -64,6 +67,7 @@ mod capabilities;
 mod error;
 mod exchange;
 mod policy;
+pub mod t0;
 pub mod t1;
 mod transmit;
 
