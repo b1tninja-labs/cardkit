@@ -13,7 +13,6 @@
 //! # Not built
 //!
 //! * The card side. Only the interface device's rules are implemented.
-//! * The CRC: see `apdu_core::t1`. [`T1Engine::new`] refuses [`Edc::Crc`].
 //! * Timing. The caller measures BWT, CWT and BGT; [`Step::Send`] carries the BWT multiplier of a waiting
 //!   time extension. The BWT formula of §11.4.3 was garbled in the extracted text and is not computed.
 //! * An interface-device ABORT request, and what follows an ABORT response (see [`Event::Received`]).
@@ -102,8 +101,6 @@ pub enum Step {
 /// Why a transaction failed without a protocol recovery, or an event was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum T1Error {
-    /// The parameters ask for the CRC, which is not built.
-    CrcUnsupported,
     /// NAD `FF` is invalid.
     InvalidNad,
     /// A command APDU of no bytes.
@@ -121,7 +118,7 @@ pub enum T1Error {
     NeedsWarmReset,
     /// The `command` argument is shorter than what was already sent: it is not the APDU that was started.
     CommandChanged,
-    /// A block could not be built, normally because `tx` is too small (258 bytes always suffice).
+    /// A block could not be built, normally because `tx` is too small (259 bytes always suffice, 258 with an LRC).
     Block(BlockError),
     /// The response APDU does not fit `out`. The card still holds the rest of the chain: resynchronise.
     ResponseBufferTooSmall {
@@ -144,7 +141,6 @@ pub enum T1Error {
 impl fmt::Display for T1Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::CrcUnsupported => f.write_str("the CRC is not implemented"),
             Self::InvalidNad => f.write_str("NAD FF is invalid"),
             Self::EmptyCommand => f.write_str("empty command APDU"),
             Self::InvalidIfs(v) => write!(f, "IFS {v:02X} is outside 01..=FE"),
@@ -241,11 +237,8 @@ impl T1Engine {
     ///
     /// # Errors
     ///
-    /// [`T1Error::CrcUnsupported`] if `params.edc` is the CRC; [`T1Error::InvalidNad`] for `FF`.
+    /// [`T1Error::InvalidNad`] for `FF`.
     pub fn new(params: Params, nad: u8) -> Result<Self, T1Error> {
-        if params.edc == Edc::Crc {
-            return Err(T1Error::CrcUnsupported);
-        }
         if nad == NAD_INVALID {
             return Err(T1Error::InvalidNad);
         }
@@ -283,7 +276,7 @@ impl T1Engine {
     /// Advances the machine by one event.
     ///
     /// `command` is the command APDU and must be the same slice on every call of one transaction (it is
-    /// only read; the engine keeps an offset, not a copy). `tx` receives the block to send and should be 258
+    /// only read; the engine keeps an offset, not a copy). `tx` receives the block to send and should be 259
     /// bytes. `out` receives the response APDU and grows as I-blocks arrive.
     ///
     /// # Errors

@@ -60,6 +60,10 @@ impl Link {
     }
 }
 
+/// FCS of `00 00 02 90 00` and of `00 81 00`, low byte first (constructed, see the test that uses them).
+const CRC_REPLY: [u8; 2] = [0x92, 0x63];
+const CRC_R: [u8; 2] = [0xD8, 0x53];
+
 const SELECT: [u8; 4] = [0x00, 0xA4, 0x04, 0x00];
 
 fn payload(n: usize) -> Vec<u8> {
@@ -329,6 +333,56 @@ fn a_bad_lrc_after_an_i_block_is_answered_with_r_n_r_and_the_edc_code() {
 }
 
 #[test]
+fn the_engine_runs_with_the_crc_epilogue() {
+    // constructed: the CRC bytes are literals computed by a separate bitwise script from the algebra of
+    // ISO/IEC 13239:2002 §4.2.5.2, low byte first; `reflected` below cross-checks them in this file.
+    fn reflected(bytes: &[u8]) -> [u8; 2] {
+        let mut reg = 0xFFFFu16;
+        for b in bytes {
+            reg ^= u16::from(*b);
+            for _ in 0..8 {
+                reg = if reg & 1 == 1 {
+                    (reg >> 1) ^ 0x1021u16.reverse_bits()
+                } else {
+                    reg >> 1
+                };
+            }
+        }
+        (!reg).to_le_bytes()
+    }
+    let with_crc = |body: &[u8], crc: [u8; 2]| {
+        assert_eq!(reflected(body), crc);
+        let mut v = body.to_vec();
+        v.extend(crc);
+        v
+    };
+    let mut l = Link::with(Params {
+        edc: Edc::Crc,
+        ..Params::DEFAULT
+    });
+    assert_eq!(
+        l.block(&SELECT, Event::Start),
+        with_crc(&[0x00, 0x00, 0x04, 0x00, 0xA4, 0x04, 0x00], [0xB6, 0xAA])
+    );
+    // a corrupted CRC is a redundancy code error: R(0) with `0001`, itself closed by a CRC
+    let reply = with_crc(&[0x00, 0x00, 0x02, 0x90, 0x00], CRC_REPLY);
+    let mut bad = reply.clone();
+    bad[6] ^= 0x01;
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&bad)),
+        with_crc(&[0x00, 0x81, 0x00], CRC_R)
+    );
+    assert_eq!(l.done(&SELECT, Event::Received(&reply)), [0x90, 0x00]);
+    // an LRC-closed block is not a CRC block: the length does not fit, so the answer is R(1) with `0010`
+    let lrc_block = blk(&[0x00, 0x40, 0x02, 0x90, 0x00]);
+    l.block(&SELECT, Event::Start);
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&lrc_block)),
+        with_crc(&[0x00, 0x92, 0x00], [0x21, 0xEC])
+    );
+}
+
+#[test]
 fn a_timeout_after_an_i_block_is_answered_with_r_and_the_other_error_code() {
     // rules 7.1 and 7.6: no block within BWT -> R(0) (here with `0010`, "other errors")
     let mut l = Link::new();
@@ -580,19 +634,17 @@ fn ifs_00_and_ff_cannot_be_offered() {
 }
 
 #[test]
-fn the_crc_and_nad_ff_are_refused_at_construction() {
-    let crc = Params {
-        edc: Edc::Crc,
-        ..Params::DEFAULT
-    };
-    assert!(matches!(
-        T1Engine::new(crc, 0),
-        Err(T1Error::CrcUnsupported)
-    ));
+fn nad_ff_is_refused_at_construction() {
     assert!(matches!(
         T1Engine::new(Params::DEFAULT, 0xFF),
         Err(T1Error::InvalidNad)
     ));
+    let crc = Params {
+        edc: Edc::Crc,
+        ..Params::DEFAULT
+    };
+    assert!(matches!(T1Engine::new(crc, 0xFF), Err(T1Error::InvalidNad)));
+    assert!(T1Engine::new(crc, 0).is_ok());
 }
 
 #[test]

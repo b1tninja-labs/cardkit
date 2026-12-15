@@ -312,3 +312,13 @@ code was changed to correct it; what changed is the evidence and one new feature
   with a CLA chaining bit is not what the standard says, so the segments are of the whole encoded APDU.
 - Two tensions are recorded in the roadmap and left alone: GET RESPONSE is not bounded by Ne as 7816-3 §12.2.5 and
   §12.2.6 d) bound it, and chaining edits bit 5 of any CLA.
+
+### T=1 CRC in the engine
+
+Ids `M123` and `M124`, applied once each to `src/t1.rs`, `cargo test -p apdu-exchange --test t1_engine` run, the file restored from a copy outside the
+repository and compared with `diff`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M123 | the engine encodes every block it sends with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
+| M124 | the engine parses every block it receives with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
