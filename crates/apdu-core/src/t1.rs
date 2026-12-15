@@ -5,10 +5,9 @@
 //! The rules that decide *when* to send which block (chaining, waiting time extension, error
 //! recovery) are a state machine and live in the `apdu-exchange` crate.
 //!
-//! Not built: the CRC. ISO/IEC 7816-3:2006 §11.3.4 only says "For its value, see ISO/IEC 13239", and
-//! that standard is not in the local ISO collection, so no polynomial or initial value could be read.
-//! [`Edc::Crc`] exists (the epilogue is two bytes and bit 1 of the first `TC` for T=1 selects it) but
-//! every function that would have to compute it returns [`BlockError::CrcUnsupported`].
+//! The CRC: ISO/IEC 7816-3:2006 §11.3.4 says "CRC consists of two bytes. For its value, see ISO/IEC
+//! 13239", so the 16-bit frame checking sequence of ISO/IEC 13239:2002 §4.2.5.2 is used; see [`crc16`]
+//! for what was read and what was derived.
 
 use core::fmt;
 
@@ -30,6 +29,12 @@ pub const PROLOGUE_LEN: usize = 3;
 /// Source: ISO/IEC 7816-3:2006 §11.4.2 note 2 ("The maximum block size is set to IFS plus four or five,
 /// depending upon the size of the epilogue field"), with IFS at most 254.
 pub const MAX_BLOCK_LEN_LRC: usize = PROLOGUE_LEN + MAX_INF_LEN + 1;
+
+/// The longest block with a CRC epilogue: prologue, 254 bytes of information and two epilogue bytes.
+///
+/// Source: ISO/IEC 7816-3:2006 §11.4.2 note 2 (block size is IFS plus four or five depending upon the size of
+/// the epilogue field), §11.3.4 (CRC is two bytes).
+pub const MAX_BLOCK_LEN_CRC: usize = PROLOGUE_LEN + MAX_INF_LEN + 2;
 
 /// The initial and default value of IFSC and the initial value of IFSD.
 ///
@@ -86,7 +91,8 @@ pub enum Edc {
     /// One byte: exclusive-or of every byte of the block from NAD to LRC inclusive is `00`.
     #[default]
     Lrc,
-    /// Two bytes, defined by ISO/IEC 13239, which this crate could not read: see the module documentation.
+    /// Two bytes: the 16-bit frame checking sequence of ISO/IEC 13239:2002 §4.2.5.2 over NAD to INF, low
+    /// byte first on the wire. See [`crc16`].
     Crc,
 }
 
@@ -119,6 +125,72 @@ impl Edc {
 #[must_use]
 pub fn lrc(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0, |acc, b| acc ^ b)
+}
+
+/// The generator polynomial `x^16 + x^12 + x^5 + 1` without its `x^16` term, as a bit mask with `x^i` at bit `i`:
+/// `x^12` is bit 12, `x^5` is bit 5 and `1` is bit 0.
+///
+/// Source: ISO/IEC 13239:2002 §4.2.5.2 ("the generator polynomial x16 + x12 + x5 + 1"; Annex A repeats it as
+/// P(x)).
+const CRC_POLY: u16 = (1 << 12) | (1 << 5) | 1;
+
+/// The same polynomial with the bit order reversed, for a register that is shifted right: octets are
+/// sent low-order bit first and the first bit sent is the most significant of G(x), so bit 0 of the register
+/// holds the coefficient of `x^15`.
+const CRC_POLY_REFLECTED: u16 = CRC_POLY.reverse_bits();
+
+const CRC_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut i = 0u16;
+    while i < 256 {
+        let mut reg = i;
+        let mut bit = 0;
+        while bit < 8 {
+            reg = if reg & 1 == 1 {
+                (reg >> 1) ^ CRC_POLY_REFLECTED
+            } else {
+                reg >> 1
+            };
+            bit += 1;
+        }
+        table[i as usize] = reg;
+        i += 1;
+    }
+    table
+};
+
+/// The 16-bit frame checking sequence of `bytes`, as the value whose little-endian bytes are the two epilogue
+/// bytes on the wire (`crc16(body).to_le_bytes()` is the CRC to append). For a block pass NAD, PCB, LEN and
+/// INF.
+///
+/// What the standard fixes (ISO/IEC 13239:2002):
+///
+/// * §4.2.5.2: the FCS is the ones complement of the remainder of the protected bits, multiplied by `x^16`,
+///   divided modulo 2 by `x^16 + x^12 + x^5 + 1`, plus the remainder of `x^k (x^15 + ... + 1)` divided by the
+///   same polynomial; "typical implementation": register preset to all ones, ones complement of the final
+///   remainder is the FCS. A receiver that runs the same division over the protected bits and the FCS ends at
+///   `0001 1101 0000 1111` (`x^15` through `x^0`).
+/// * Annex A c): the first bit after the opening flag is the most significant bit of G(x).
+/// * §4.4.1: octets are transmitted low-order bit first; "The FCS ... shall be transmitted to the line
+///   commencing with the coefficient of the highest term."
+///
+/// Applied to bytes: the stream is each byte's bit 0 first, so the register is a right-shifting one holding
+/// `x^15` at bit 0, and the first FCS byte on the wire carries `x^15` to `x^8` at its bits 0 to 7, which is
+/// the low byte of the register.
+///
+/// What ISO/IEC 7816-3:2006 §11.3.4 leaves open: it says only "CRC consists of two bytes. For its value, see
+/// ISO/IEC 13239", naming neither the 16-bit option nor the bit or byte order of the T=1 epilogue; that the
+/// 16-bit FCS is meant (the one 13239 calls "normally used", §4.2.5.1) and that its octets are ordered as 13239
+/// orders them is an inference from the two lengths agreeing, and no worked example in either standard
+/// confirms it.
+#[must_use]
+pub fn crc16(bytes: &[u8]) -> u16 {
+    let mut reg = 0xFFFFu16;
+    for &b in bytes {
+        let index = usize::from((reg ^ u16::from(b)) & 0xFF);
+        reg = (reg >> 8) ^ CRC_TABLE[index];
+    }
+    !reg
 }
 
 /// The four S-block functions.
@@ -297,12 +369,13 @@ pub enum BlockError {
         /// The information bytes the byte string has room for.
         available: usize,
     },
-    /// The LRC does not make the exclusive-or of the block `00` (§11.3.4).
+    /// The LRC does not make the exclusive-or of the block `00`, or the CRC is not the one the other bytes
+    /// need (§11.3.4).
     BadEdc {
-        /// The LRC that the other bytes need.
-        expected: u8,
-        /// The last byte of the block.
-        found: u8,
+        /// The epilogue the other bytes need: the LRC, or the CRC as [`crc16`] returns it.
+        expected: u16,
+        /// The epilogue the block has: its last byte, or its last two bytes read low byte first.
+        found: u16,
     },
     /// NAD is `FF` (§11.3.2.1).
     InvalidNad,
@@ -323,8 +396,6 @@ pub enum BlockError {
         /// Bytes the buffer has.
         available: usize,
     },
-    /// The CRC was asked for and this crate has no CRC (see the module documentation).
-    CrcUnsupported,
 }
 
 impl fmt::Display for BlockError {
@@ -340,7 +411,7 @@ impl fmt::Display for BlockError {
                 "LEN says {declared} information bytes, block has {available}"
             ),
             Self::BadEdc { expected, found } => {
-                write!(f, "LRC is {found:02X}, the block needs {expected:02X}")
+                write!(f, "epilogue is {found:X}, the block needs {expected:X}")
             }
             Self::InvalidNad => f.write_str("NAD FF is invalid"),
             Self::InvalidPcb(b) => write!(f, "PCB {b:02X} is not a valid encoding"),
@@ -349,7 +420,6 @@ impl fmt::Display for BlockError {
             Self::BufferTooSmall { needed, available } => {
                 write!(f, "buffer of {available} bytes cannot hold {needed}")
             }
-            Self::CrcUnsupported => f.write_str("CRC is not implemented (ISO/IEC 13239 not read)"),
         }
     }
 }
@@ -378,11 +448,8 @@ impl<'a> Block<'a> {
     ///
     /// # Errors
     ///
-    /// A [`BlockError`] naming the first rule broken; [`BlockError::CrcUnsupported`] for [`Edc::Crc`].
+    /// A [`BlockError`] naming the first rule broken.
     pub fn parse(bytes: &'a [u8], edc: Edc) -> Result<Self, BlockError> {
-        if edc == Edc::Crc {
-            return Err(BlockError::CrcUnsupported);
-        }
         let epilogue = edc.len();
         if bytes.len() < PROLOGUE_LEN + epilogue {
             return Err(BlockError::TooShort { len: bytes.len() });
@@ -399,12 +466,13 @@ impl<'a> Block<'a> {
                 available,
             });
         }
-        let (body, last) = bytes.split_at(bytes.len() - 1);
-        if lrc(body) != last[0] {
-            return Err(BlockError::BadEdc {
-                expected: lrc(body),
-                found: last[0],
-            });
+        let (body, last) = bytes.split_at(bytes.len() - epilogue);
+        let (expected, found) = match edc {
+            Edc::Lrc => (u16::from(lrc(body)), u16::from(last[0])),
+            Edc::Crc => (crc16(body), u16::from_le_bytes([last[0], last[1]])),
+        };
+        if expected != found {
+            return Err(BlockError::BadEdc { expected, found });
         }
         if bytes[0] == NAD_INVALID {
             return Err(BlockError::InvalidNad);
@@ -429,13 +497,10 @@ impl<'a> Block<'a> {
     ///
     /// # Errors
     ///
-    /// [`BlockError::CrcUnsupported`], [`BlockError::InvalidNad`], [`BlockError::InfTooLong`],
+    /// [`BlockError::InvalidNad`], [`BlockError::InfTooLong`],
     /// [`BlockError::BadInf`] (the information field does not fit the PCB) or
     /// [`BlockError::BufferTooSmall`].
     pub fn encode_into(&self, edc: Edc, out: &mut [u8]) -> Result<usize, BlockError> {
-        if edc == Edc::Crc {
-            return Err(BlockError::CrcUnsupported);
-        }
         if self.nad == NAD_INVALID {
             return Err(BlockError::InvalidNad);
         }
@@ -457,7 +522,15 @@ impl<'a> Block<'a> {
         // The length was checked against MAX_INF_LEN above.
         out[2] = u8::try_from(self.inf.len()).unwrap_or(0xFE);
         out[PROLOGUE_LEN..PROLOGUE_LEN + self.inf.len()].copy_from_slice(self.inf);
-        out[needed - 1] = lrc(&out[..needed - 1]);
+        let body = needed - edc.len();
+        match edc {
+            Edc::Lrc => out[body] = lrc(&out[..body]),
+            Edc::Crc => {
+                let [lo, hi] = crc16(&out[..body]).to_le_bytes();
+                out[body] = lo;
+                out[body + 1] = hi;
+            }
+        }
         Ok(needed)
     }
 }

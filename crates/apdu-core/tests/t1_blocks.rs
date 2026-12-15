@@ -6,8 +6,9 @@
 
 use apdu_core::Atr;
 use apdu_core::t1::{
-    Block, BlockError, DEFAULT_BWI, DEFAULT_CWI, DEFAULT_IFS, Edc, MAX_BLOCK_LEN_LRC, MAX_INF_LEN,
-    Params, ParamsError, Pcb, RCode, SKind, dad, lrc, nad, sad,
+    Block, BlockError, DEFAULT_BWI, DEFAULT_CWI, DEFAULT_IFS, Edc, MAX_BLOCK_LEN_CRC,
+    MAX_BLOCK_LEN_LRC, MAX_INF_LEN, Params, ParamsError, Pcb, RCode, SKind, crc16, dad, lrc, nad,
+    sad,
 };
 
 // --- the protocol control byte (§11.3.2.2) -------------------------------------------------------
@@ -327,26 +328,196 @@ fn encode_refuses_nad_ff_and_information_that_does_not_fit_the_type() {
     );
 }
 
+// --- the CRC epilogue (§11.3.4, ISO/IEC 13239:2002 §4.2.5.2) ------------------------------------
+//
+// The standards print no CRC example. The reference below is written from the algebra of 13239 §4.2.5.2 and
+// Annex A (polynomial long division on a vector of bits, first bit transmitted is the highest degree), a
+// different structure from the table-driven register in the crate, and the literals that follow were
+// computed by a third, separate bitwise script. All are `constructed`. The one value the standard does print,
+// the receiver's remainder `0001 1101 0000 1111`, is checked against the reference.
+
+/// The terms of the generator polynomial `x^16 + x^12 + x^5 + 1`, as printed in 13239 §4.2.5.2.
+const EXPONENTS: [usize; 4] = [16, 12, 5, 0];
+
+/// Octets as the bit stream of 13239 §4.4.1: low-order bit of each octet first.
+fn bit_stream(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .flat_map(|b| (0..8).map(move |i| (b >> i) & 1))
+        .collect()
+}
+
+/// Remainder (x^15 first) of `bits` (highest degree first, at least 16 long) divided modulo 2 by the
+/// generator polynomial.
+fn remainder(mut bits: Vec<u8>) -> Vec<u8> {
+    let poly: Vec<u8> = (0..=16)
+        .map(|i| u8::from(EXPONENTS.contains(&(16 - i))))
+        .collect();
+    for i in 0..bits.len() - 16 {
+        if bits[i] == 1 {
+            for (j, p) in poly.iter().enumerate() {
+                bits[i + j] ^= p;
+            }
+        }
+    }
+    bits.split_off(bits.len() - 16)
+}
+
+/// `x^16 * stream(x) + x^n * (x^15 + ... + 1)` as a bit vector: 16 zeros appended, the top 16 bits inverted.
+fn dividend(stream: &[u8]) -> Vec<u8> {
+    let mut v = stream.to_vec();
+    v.extend([0; 16]);
+    for bit in &mut v[..16] {
+        *bit ^= 1;
+    }
+    v
+}
+
+/// The two FCS bytes as they go on the line: ones complement of the remainder, x^15 first, each octet filled
+/// from its low-order bit.
+fn model_fcs(message: &[u8]) -> [u8; 2] {
+    let fcs: Vec<u8> = remainder(dividend(&bit_stream(message)))
+        .iter()
+        .map(|b| 1 - b)
+        .collect();
+    let byte = |chunk: &[u8]| chunk.iter().enumerate().fold(0u8, |a, (i, b)| a | (b << i));
+    [byte(&fcs[..8]), byte(&fcs[8..])]
+}
+
+const CRC_MESSAGES: [&[u8]; 6] = [
+    &[],
+    &[0x00],
+    &[0x00, 0x00, 0x00],
+    &[0x00, 0xA4, 0x04, 0x00, 0xA4, 0x04, 0x00],
+    &[0x12, 0x34],
+    &[0xFF; 40],
+];
+
 #[test]
-fn the_crc_is_not_built_and_says_so() {
+fn crc16_follows_the_division_of_13239_clause_4_2_5_2() {
+    for m in CRC_MESSAGES {
+        assert_eq!(crc16(m).to_le_bytes(), model_fcs(m), "{m:02X?}");
+    }
+}
+
+#[test]
+fn crc16_of_known_inputs_is_the_value_computed_by_the_independent_script() {
+    // constructed; the empty message is also worked by hand: the remainder is x^15 + ... + 1 itself (degree
+    // below 16), its complement is 0000
+    assert_eq!(crc16(&[]), 0x0000);
+    assert_eq!(crc16(&[0x00]).to_le_bytes(), [0x78, 0xF0]);
+    assert_eq!(crc16(&[0x00, 0x00, 0x00]).to_le_bytes(), [0xCC, 0xC6]);
+    assert_eq!(
+        crc16(&[0x00, 0xA4, 0x04, 0x00, 0xA4, 0x04, 0x00]).to_le_bytes(),
+        [0xD8, 0x3A]
+    );
+    assert_eq!(crc16(&[0x12, 0x34]).to_le_bytes(), [0xC1, 0xDE]);
+}
+
+#[test]
+fn a_message_followed_by_its_fcs_leaves_the_standards_remainder() {
+    // 13239 §4.2.5.2: "0001 1101 0000 1111 (x15 through x0, respectively)" in the absence of errors
+    for m in CRC_MESSAGES {
+        let mut whole = m.to_vec();
+        whole.extend(crc16(m).to_le_bytes());
+        assert_eq!(
+            remainder(dividend(&bit_stream(&whole))),
+            [0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1],
+            "{m:02X?}"
+        );
+    }
+}
+
+#[test]
+fn a_crc_block_is_the_body_then_the_fcs_low_byte_first() {
+    // constructed: I(0,0), INF 00 A4 04 00 -> NAD 00, PCB 00, LEN 04
+    let inf = [0x00, 0xA4, 0x04, 0x00];
     let block = Block {
         nad: 0,
         pcb: Pcb::I {
             ns: false,
             more: false,
         },
-        inf: &[],
+        inf: &inf,
     };
+    let mut out = [0u8; 16];
+    let n = block.encode_into(Edc::Crc, &mut out).unwrap();
+    assert_eq!(n, 9);
+    assert_eq!(block.encoded_len(Edc::Crc), 9);
+    assert_eq!(&out[..7], &[0x00, 0x00, 0x04, 0x00, 0xA4, 0x04, 0x00]);
+    assert_eq!(&out[7..9], &model_fcs(&out[..7]));
+    assert_eq!(&out[7..9], &[0xB6, 0xAA]); // the independent script
+    assert_eq!(Block::parse(&out[..n], Edc::Crc), Ok(block));
+}
+
+#[test]
+fn every_single_bit_error_in_a_crc_block_is_refused() {
+    let inf: Vec<u8> = (0..20).collect();
+    let block = Block {
+        nad: 0x21,
+        pcb: Pcb::I {
+            ns: true,
+            more: true,
+        },
+        inf: &inf,
+    };
+    let mut out = [0u8; MAX_BLOCK_LEN_CRC];
+    let n = block.encode_into(Edc::Crc, &mut out).unwrap();
+    for bit in 0..n * 8 {
+        let mut bad = out[..n].to_vec();
+        bad[bit / 8] ^= 1 << (bit % 8);
+        assert!(Block::parse(&bad, Edc::Crc).is_err(), "bit {bit}");
+    }
+}
+
+#[test]
+fn a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong() {
+    // constructed: body 00 00 00 (the script's value is asserted below)
+    let body = [0x00, 0x00, 0x00];
+    let [lo, hi] = crc16(&body).to_le_bytes();
+    assert_eq!([lo, hi], [0xCC, 0xC6]);
+    let good = [0x00, 0x00, 0x00, lo, hi];
+    assert!(Block::parse(&good, Edc::Crc).is_ok());
+    let swapped = [0x00, 0x00, 0x00, hi, lo];
+    assert_eq!(
+        Block::parse(&swapped, Edc::Crc),
+        Err(BlockError::BadEdc {
+            expected: 0xC6CC,
+            found: 0xCCC6
+        })
+    );
+    // an LRC-sized epilogue is not a CRC
+    assert!(Block::parse(&[0x00, 0x00, 0x00, 0x00], Edc::Crc).is_err());
+}
+
+#[test]
+fn the_largest_crc_block_is_259_bytes() {
+    let inf = [0xA5; MAX_INF_LEN];
+    let block = Block {
+        nad: 0,
+        pcb: Pcb::I {
+            ns: false,
+            more: false,
+        },
+        inf: &inf,
+    };
+    let mut out = [0u8; MAX_BLOCK_LEN_CRC];
+    assert_eq!(block.encode_into(Edc::Crc, &mut out), Ok(259));
+    assert_eq!(MAX_BLOCK_LEN_CRC, 259);
+    assert_eq!(
+        block.encode_into(Edc::Crc, &mut [0u8; 258]),
+        Err(BlockError::BufferTooSmall {
+            needed: 259,
+            available: 258
+        })
+    );
+    assert_eq!(Block::parse(&out, Edc::Crc), Ok(block));
+}
+
+#[test]
+fn epilogue_lengths_are_one_for_the_lrc_and_two_for_the_crc() {
     assert_eq!(Edc::Crc.len(), 2);
     assert_eq!(Edc::Lrc.len(), 1);
-    assert_eq!(
-        block.encode_into(Edc::Crc, &mut [0u8; 8]),
-        Err(BlockError::CrcUnsupported)
-    );
-    assert_eq!(
-        Block::parse(&[0, 0, 0, 0, 0], Edc::Crc),
-        Err(BlockError::CrcUnsupported)
-    );
 }
 
 // --- parameters from TA3 TB3 TC3 (§11.4) --------------------------------------------------------

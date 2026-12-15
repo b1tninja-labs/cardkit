@@ -36,8 +36,8 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
   `InsKind`, `ins_kind`, `ins_data_is_ber_tlv`; `Specific` (`status_word`), `StatusWord::specific`,
   `StatusWord::response_data_allowed`.
 - T=1 framing, in the module `t1` (`apdu_core::t1`, not re-exported flat): `Block` (`parse`, `encode_into`, `encoded_len`), `Pcb` (`from_byte`, `to_byte`),
-  `SKind`, `RCode`, `Edc`, `lrc`, `nad`, `sad`, `dad`, `BlockError`, `Params` (`DEFAULT`, `from_atr`, `from_bytes`, `cwt_etu`), `ParamsError`,
-  `MAX_INF_LEN`, `PROLOGUE_LEN`, `MAX_BLOCK_LEN_LRC`, `DEFAULT_IFS`, `DEFAULT_BWI`, `DEFAULT_CWI`, `NAD_INVALID`.
+  `SKind`, `RCode`, `Edc`, `lrc`, `crc16`, `nad`, `sad`, `dad`, `BlockError`, `Params` (`DEFAULT`, `from_atr`, `from_bytes`, `cwt_etu`), `ParamsError`,
+  `MAX_INF_LEN`, `PROLOGUE_LEN`, `MAX_BLOCK_LEN_LRC`, `MAX_BLOCK_LEN_CRC`, `DEFAULT_IFS`, `DEFAULT_BWI`, `DEFAULT_CWI`, `NAD_INVALID`.
 - Fi, Di and timing (`atr.rs`): `Fi` (`from_bits`, `value`, `f_max_khz`), `Di`, `FiDi` (`from_byte`, `to_byte`, `etu`, `etus`, `bit_rate`, `cwt`, `bwt`, `bgt`, `DEFAULT`),
   `FiDiError`, `ClockCycles` (`floor`, `ceil`, `nanos_ceil`, `reduced`), `TimingError`, `Atr::fi_di`.
 - Guard time, clock, `TA2`, `TC2`, SPU (`atr.rs`): `FiDi::{guard_time, t1_character_guard_time, t0_waiting_time, t0_command_delay_at_d64}`,
@@ -302,3 +302,18 @@ changed nothing; it was redone as a change of the invalid arm and the valid arm 
 | M121 | EF.ATR path `3F002F00` | `fcp_initial::ef_dir_and_ef_atr_are_under_the_mf` |
 | M122 | file descriptor bits 6 to 1 read through bit 7 | `fcp_initial::table_14_rows`, `table_14_every_other_value_is_reserved`, `a_select_response_gives_its_descriptor_and_life_cycle_whatever_precedes_them` |
 | M123 | SPU proprietary test on bit 7, not bit 8 | `timing_clock::the_first_tb_for_t15_says_how_spu_is_used` |
+
+### T=1 CRC
+
+Ids `M130` to `M136`. Applied once each with `sed` to `src/t1.rs`, `cargo test -p apdu-core --test t1_blocks` run, the file restored from a copy outside the
+repository and compared with `diff`; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M130 | generator polynomial term `x^5` moved to `x^4` | `t1_blocks::crc16_follows_the_division_of_13239_clause_4_2_5_2`, `a_message_followed_by_its_fcs_leaves_the_standards_remainder`, `crc16_of_known_inputs_is_the_value_computed_by_the_independent_script`, `a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong` |
+| M131 | register preset to zeros, not all ones | the same five tests |
+| M132 | the final ones complement removed | the same five tests |
+| M133 | `encode_into` writes the CRC high byte first | `t1_blocks::a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `the_largest_crc_block_is_259_bytes` |
+| M134 | `parse` reads the CRC high byte first | `t1_blocks::a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `the_largest_crc_block_is_259_bytes` |
+| M135 | `parse` leaves NAD out of the CRC | `t1_blocks::a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `the_largest_crc_block_is_259_bytes` |
+| M136 | the table is built with the unreflected polynomial | the same five tests as `M130` |
