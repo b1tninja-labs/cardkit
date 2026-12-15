@@ -207,6 +207,48 @@ pub enum Error<E> {
         /// The bytes that arrived.
         received: usize,
     },
+    /// `PowerOn` succeeded but the bytes the reader returned are not an Answer-to-Reset that
+    /// `apdu_core::Atr` accepts. The card is powered; the bytes are the first `len` of the
+    /// caller's buffer. ISO/IEC 7816-3:2006 §8.
+    AtrNotParsed {
+        /// Why the structure was refused.
+        error: apdu_core::AtrError,
+        /// How many ATR bytes the reader delivered into the caller's buffer.
+        len: usize,
+    },
+    /// The slot is above `bMaxSlotIndex`. CCID 1.1 §5.1.
+    SlotOutOfRange {
+        /// The slot asked for.
+        slot: u8,
+        /// `bMaxSlotIndex`.
+        max_slot_index: u8,
+    },
+    /// A command is already in flight on this slot, and a slot takes one command at a time.
+    /// CCID 1.1 §3.1.3.
+    SlotBusy {
+        /// The slot.
+        slot: u8,
+    },
+    /// `bMaxCCIDBusySlots` commands are already in flight; the host must not exceed it.
+    /// CCID 1.1 §3.1.3.
+    TooManyBusySlots {
+        /// `bMaxCCIDBusySlots`.
+        max: u8,
+    },
+    /// A queued command is in flight, so a command that waits for its own answer cannot be
+    /// sent: the next Bulk-IN message could belong to the queued one. Collect it with
+    /// `poll_response` first (or abort it). CCID 1.1 §3.1.3.
+    CommandsPending {
+        /// How many slots have a command in flight.
+        count: usize,
+    },
+    /// `poll_response` was called with no command in flight.
+    NothingPending,
+    /// A Bulk-IN message arrived for a slot with no command in flight. CCID 1.1 §3.1.3, §6.2.1.
+    NotPending {
+        /// The `bSlot` of the message.
+        slot: u8,
+    },
 }
 
 impl<E: fmt::Display> fmt::Display for Error<E> {
@@ -282,6 +324,27 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Self::ListLength { received } => {
                 write!(f, "list of {received} bytes is not whole double-words")
             }
+            Self::AtrNotParsed { error, len } => {
+                write!(f, "the {len} byte ATR does not parse: {error}")
+            }
+            Self::SlotOutOfRange {
+                slot,
+                max_slot_index,
+            } => write!(f, "slot {slot} is above bMaxSlotIndex {max_slot_index}"),
+            Self::SlotBusy { slot } => write!(f, "slot {slot} already has a command in flight"),
+            Self::TooManyBusySlots { max } => {
+                write!(f, "bMaxCCIDBusySlots is {max}, all of them are busy")
+            }
+            Self::CommandsPending { count } => {
+                write!(f, "{count} queued command(s) in flight; collect them first")
+            }
+            Self::NothingPending => f.write_str("no command in flight"),
+            Self::NotPending { slot } => {
+                write!(
+                    f,
+                    "a message for slot {slot}, which has no command in flight"
+                )
+            }
         }
     }
 }
@@ -291,6 +354,7 @@ impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
         match self {
             Self::Transport(e) => Some(e),
             Self::Frame(e) | Self::Encode(e) => Some(e),
+            Self::AtrNotParsed { error, .. } => Some(error),
             _ => None,
         }
     }

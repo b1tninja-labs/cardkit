@@ -19,7 +19,9 @@ Path dependencies on cardkit crates only, and nothing else:
   extension, chaining), not another codec.
 - `usb-descriptors`: `Configuration`, `classify` (CCID against ICCD), `CcidDescriptor` and its `validate`.
 - `apdu-exchange`: the `Transmit` trait and `Capabilities`, which this crate implements and derives.
-- dev only: `apdu-core`, for the `Command` that the end-to-end tests give to `exchange`.
+- `apdu-core`: `Atr`, which `power_on_atr` parses the answer to `IccPowerOn` with (ISO/IEC 7816-3:2006 §8). It was
+  a dev dependency (the `Command` the end-to-end tests give to `exchange`) and is already in the graph through
+  `apdu-exchange`.
 
 ## Public API (names)
 
@@ -30,9 +32,10 @@ Path dependencies on cardkit crates only, and nothing else:
   `max_slot_index`, `features`, `level`, `max_message_length`, `protocols`, `max_busy_slots`), `EndpointInfo`
   (`address`, `max_packet_size`), `ApduLevel` (`Short`, `Extended`).
 - Reader: `Reader` (`new`, `from_configuration`, `info`, `slot`, `set_slot`, `next_seq`, `max_time_extensions`,
-  `set_max_time_extensions`, `usb`, `into_usb`, `capabilities`, `power_on`, `power_off`, `slot_status`; `Transmit`;
+  `set_max_time_extensions`, `usb`, `into_usb`, `capabilities`, `power_on`, `power_off`, `power_on_atr`, `slot_status`, `mechanical`, `secure`; `Transmit`;
   with `UsbControl` `abort`; with `UsbInterrupt` `read_interrupt`, `poll_slots`; `slot_states`, `get_parameters`,
   `reset_parameters`, `set_parameters`, `escape`, `icc_clock`, `t0_apdu`, `set_data_rate_and_clock_frequency`),
+  queue: `submit`, `poll_response`, `busy_slots`, `is_busy`; `Completed` (`slot`, `len`);
   `SlotReport` (`icc_status`, `clock_status`), `DataRateAndClock` (`clock_khz`, `data_rate_bps`),
   `SlotTracker` (`new`, `slot_count`, `present`, `overcurrent`, `clear_overcurrent`, `apply`), `SlotEvent`
   (`SlotChange`, `HardwareError`), `ChangedSlots` (`changed`, `present`, `iter`), `DEFAULT_MAX_TIME_EXTENSIONS`.
@@ -41,7 +44,9 @@ Path dependencies on cardkit crates only, and nothing else:
   `SlotOutOfRange`), `Error<E>` (`Transport`, `TransportLength`, `ZeroLengthTransfer`, `Interrupted`, `Frame`,
   `Encode`, `BufferTooSmall`, `SlotMismatch`, `SeqMismatch`, `UnexpectedMessage`, `CommandFailed`,
   `ReservedCommandStatus`, `TimeExtensionLimit`, `CommandTooLarge`, `ResponseTooLarge`, `UnexpectedChain`,
-  `EmptyChainBlock`, `AbortNotAcknowledged`, `ParametersRefused`).
+  `EmptyChainBlock`, `AbortNotAcknowledged`, `ParametersRefused`, `ListNotAdvertised`, `ListLength`,
+  `AtrNotParsed`, `SlotOutOfRange`, `SlotBusy`, `TooManyBusySlots`, `CommandsPending`, `NothingPending`,
+  `NotPending`).
 
 ```rust,ignore
 let info = ReaderInfo::from_configuration(&config_descriptor_bytes)?;   // before opening the device
@@ -88,6 +93,16 @@ through `Error::Transport` unchanged.
   Bulk-IN is read until the matching `SlotStatus`, discarding up to four other messages (CCID 1.1 §5.3.1). A response the reader cut short ("interrupted",
   §6.2.7) while the abort is pending is discarded like any other, not reported.
 
+- **Secure and Mechanical.** `secure(operation, out)` sends the whole `abPINOperationDataStructure` (build it with
+  `ccid_proto::PinOperation::encode_into`) as `abData` of `PC_to_RDR_Secure`, chained like an `XfrBlock` at extended
+  level (CCID 1.1 §6.1.11: 0001h, 0003h, ..., 0002h, and 0010h for a response in several blocks). `bPINSupport` is not
+  checked: a reader without a pad answers "Command Not Supported". `mechanical(function)` sends `PC_to_RDR_Mechanical`.
+- **Queued commands.** `submit(slot, apdu)` sends one `XfrBlock` and returns; `poll_response(out)` reads Bulk-IN until
+  some queued command is answered and names its slot. The host enforces what CCID 1.1 §3.1.3 puts on it: one command
+  per slot, at most `bMaxCCIDBusySlots` slots busy. Every other command, `Transmit` included, returns
+  `CommandsPending` while one is queued, because the next Bulk-IN message could belong to the queued command; an
+  ABORT is refused the same way when another slot is busy. A queued command is never chained.
+
 ## Deviations from the layer map (`docs/design/layers.md`) and from the brief
 
 1. **Extended level `max_command` is 65 544, not `dwMaxCCIDMessageLength - 10`.** Chaining is implemented, so the
@@ -114,8 +129,8 @@ through `Error::Transport` unchanged.
    to call `poll_slots`, and `SlotTracker` needs no pipe.
 8. **A refused `SetParameters` is `Error::ParametersRefused`**, not `CommandFailed`, when the reader attaches its
    unchanged settings (CCID 1.1 §6.2.3). A `CommandFailed` from `set_parameters` now means the reader sent no structure.
-9. **The `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` requests are not implemented.** They need a control-IN data stage and
-   `UsbControl` has only `control_out_no_data`; adding a pipe is a change to the backend contract that was not asked for.
+9. **`GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` need a third pipe**, `UsbControlIn` (a control-IN data stage), beside
+   `UsbControl` (no data stage): `clock_frequencies_khz` and `data_rates_bps` exist only with it.
 
 ## Corrections from ISO/IEC 7816
 
@@ -181,4 +196,14 @@ test fail. The ids appear in `ROADMAP.md`.
 | M51, M54 | `IccClock` always restarts / `bClockStatus` dropped | `icc_clock_stops_and_restarts_and_reports_the_clock_state`, 2 more |
 | M52 | Escape answer data dropped | `escape_sends_the_bytes_untouched_and_returns_the_answer_untouched`, 2 more |
 | M69-M80 | control-IN lists: `bRequest` swapped, `bmRequestType` 21h, `wLength` not times 4, `wIndex` dropped, big endian, count-zero check removed, output / scratch / length / transport-length checks removed, wrong count field used (reader and `ReaderInfo`) | `get_data_rates_sends_request_03h_with_the_interface_and_length` (M69, M72), `get_clock_frequencies_sends_the_class_request_and_decodes_the_dwords` (M70, M71, M73, M77), `a_list_the_descriptor_does_not_advertise_is_not_requested` (M74), `an_output_array_shorter_than_the_announced_count_is_refused_unsent` (M75), `a_data_stage_that_is_not_whole_dwords_is_an_error` (M76), `a_backend_that_claims_more_than_wlength_is_refused` (M78), `a_scratch_buffer_too_small_for_the_data_stage_is_refused_unsent` (M79), `the_descriptor_counts_reach_reader_info` (M80) |
+| M81-M83 | `Secure` sends `XfrBlock` / `Mechanical` sends `GetSlotStatus` / `Mechanical` always sends lock | `a_pin_verification_is_one_secure_message_and_the_cards_answer_comes_back` (M81, 6 more), `lock_and_unlock_send_function_04h_and_05h_and_report_the_slot_status` (M82, M83) |
+| M84, M85 | `power_on_atr`: error length dropped / the whole buffer parsed | `an_atr_the_standard_refuses_is_an_error_that_keeps_the_bytes_and_the_length`, one more each |
+| M86-M89 | queue: slot not freed after an answer, busy-slot check removed, `>=` became `>`, `bMaxCCIDBusySlots` 0 not read as 1 | `commands_to_two_slots_are_both_sent_before_either_is_answered_and_answers_may_cross` (M86), `a_slot_takes_one_command_at_a_time` (M87), `a_command_beyond_bmaxccidbusyslots_is_not_sent_until_one_is_answered` (M88), `a_descriptor_that_says_zero_busy_slots_is_read_as_one` (M89) |
+| M90, M107, M102 | queue: the extension count shared by all slots / not bounded / not reset by a new command | `each_slot_counts_its_own_time_extensions` (M90, M107), `the_extension_count_starts_again_with_each_command_on_a_slot` (M102) |
+| M91, M92, M106 | queue: `bSeq` check removed / idle-slot check removed / type check removed | `an_answer_for_an_idle_slot_or_with_the_wrong_seq_or_type_is_refused` |
+| M93, M105 | synchronous commands not refused while a command is queued / `submit` does not record the command | `a_command_that_waits_for_its_own_answer_is_refused_while_one_is_queued` (M93), 18 tests (M105) |
+| M94, M99, M100, M101, M110 | queue: a failure / a reserved status does not free the slot, copy before freeing, chain check removed / applied below extended level | `a_failed_command_makes_its_slot_idle_and_leaves_the_other_busy` (M94), `a_reserved_status_also_ends_the_command` (M99), `a_response_that_does_not_fit_frees_the_slot_and_reports_the_size` (M100), `a_queued_response_in_several_blocks_is_refused_at_extended_level_and_the_slot_stays_busy` (M101), `below_extended_level_bchainparameter_is_ignored_on_the_queue_too` (M110) |
+| M95, M96 | ABORT with queued commands: other slots not checked / own slot not freed | `an_abort_is_refused_unsent_while_another_slot_has_a_queued_command` (M95), `an_acknowledged_abort_makes_its_slot_idle_again` (M96) |
+| M97, M98, M109 | `submit`: slot range check removed / scratch buffer ignored; `poll_response` with nothing in flight reads | `a_slot_above_the_highest_and_a_command_larger_than_one_message_are_refused_unsent` (M97, M98), `polling_with_nothing_in_flight_reads_nothing` (M109) |
+| M103, M104, M108 | `Secure` chain blocks / continuation sent as `XfrBlock`; the below-extended size check removed | `a_modification_structure_larger_than_one_message_is_chained_at_extended_level` (M103), `a_secure_answer_in_several_blocks_is_joined_with_empty_secure_messages` (M104), `a_structure_larger_than_one_message_is_refused_unsent_below_extended_level` and `an_apdu_larger_than_the_message_length_minus_ten_is_refused_unsent` (M108) |
 | M39-M45 | interrupt parse, transport errors, `TransportLength`, slot in command, type check, `BufferTooSmall` | one named test each |

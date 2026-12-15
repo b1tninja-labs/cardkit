@@ -15,7 +15,7 @@
 //!   exchange level, `dwMaxCCIDMessageLength`. [`SetupError`] says why a descriptor is refused.
 //! * [`Reader`] owns the slot and the `bSeq` counter, sends `IccPowerOn`, `IccPowerOff`,
 //!   `GetSlotStatus`, `XfrBlock`, `GetParameters`, `ResetParameters`, `SetParameters`, `Escape`
-//!   `IccClock`, `T0APDU` and `SetDataRateAndClockFrequency`, checks every response and implements `Transmit`; with [`UsbControlIn`] it also reads the
+//!   `IccClock`, `T0APDU`, `Secure`, `Mechanical` and `SetDataRateAndClockFrequency`, checks every response and implements `Transmit`; with [`UsbControlIn`] it also reads the
 //!   `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` lists.
 //!   [`Error`] says why a command failed.
 //!
@@ -31,11 +31,12 @@ extern crate std;
 mod bulk;
 mod error;
 mod info;
+mod queue;
 mod reader;
 mod slots;
 
 pub use bulk::{UsbBulk, UsbControl, UsbControlIn, UsbInterrupt};
 pub use error::{Error, SetupError};
 pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
-pub use reader::{DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader, SlotReport};
+pub use reader::{Completed, DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader, SlotReport};
 pub use slots::{ChangedSlots, SlotEvent, SlotTracker};

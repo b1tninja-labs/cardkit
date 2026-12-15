@@ -1,12 +1,14 @@
 //! The reader: sequence numbers, the command and response loop, `Transmit`.
 
+use apdu_core::Atr;
 use apdu_exchange::{Capabilities, Transmit};
 use ccid_proto::{
     ClockCommand, ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits,
-    Outcome, PowerSelect, ProtocolParameters, Response, ResponseBody, T0ApduChanges,
-    abort_request_setup, outcome,
+    MechanicalFunction, Outcome, PowerSelect, ProtocolParameters, Response, ResponseBody,
+    T0ApduChanges, abort_request_setup, outcome,
 };
 
+use crate::queue::InFlight;
 use crate::{
     ApduLevel, Error, ReaderInfo, SetupError, SlotEvent, SlotTracker, UsbBulk, UsbControl,
     UsbControlIn, UsbInterrupt,
@@ -75,6 +77,26 @@ pub struct DataRateAndClock {
     pub data_rate_bps: u32,
 }
 
+/// The command that finished a queued exchange: which slot answered and how many bytes of its
+/// response APDU are in the caller's buffer. See [`Reader::poll_response`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Completed {
+    /// `bSlot` of the answered command.
+    pub slot: u8,
+    /// Bytes written to the caller's buffer.
+    pub len: usize,
+}
+
+/// Which message carries a block of data to the reader: the two commands whose `wLevelParameter`
+/// chains an APDU (CCID 1.1 §6.1.4, §6.1.11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    /// `PC_to_RDR_XfrBlock`.
+    Xfr,
+    /// `PC_to_RDR_Secure`.
+    Secure,
+}
+
 /// What `command` leaves behind: the final answer to one command, still in the scratch buffer.
 #[derive(Clone, Copy, Debug)]
 struct Reply {
@@ -91,8 +113,9 @@ struct Reply {
 /// A CCID reader behind a [`UsbBulk`] pipe.
 ///
 /// Owns the slot number and the `bSeq` counter, verifies what comes back and implements
-/// [`Transmit`]. One command is in flight at a time (CCID 1.1 §3.1.3: a slot takes one command at
-/// a time; this type also never queues across slots).
+/// [`Transmit`]. The commands of this type wait for their own answer, so one is in flight at a
+/// time; [`Reader::submit`] and [`Reader::poll_response`] queue `XfrBlock`s on different slots
+/// up to `bMaxCCIDBusySlots` (CCID 1.1 §3.1.3).
 ///
 /// The `scratch` buffer, supplied by the caller, holds the one CCID message being sent or
 /// received (a command is sent before its answer is read, so one buffer serves both). It should
@@ -107,6 +130,7 @@ pub struct Reader<'b, U> {
     seq: u8,
     max_time_extensions: u32,
     slots: SlotTracker,
+    in_flight: InFlight,
 }
 
 impl<'b, U: UsbBulk> Reader<'b, U> {
@@ -121,6 +145,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
             seq: 0,
             max_time_extensions: DEFAULT_MAX_TIME_EXTENSIONS,
             slots,
+            in_flight: InFlight::new(),
         }
     }
 
@@ -229,6 +254,58 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         // the host powers the slot on again: an overcurrent mark (CCID 1.1 §6.3.2) is stale
         self.slots.clear_overcurrent(self.slot);
         self.copy_out(reply.data_len, atr, 0)
+    }
+
+    /// `PC_to_RDR_IccPowerOn` as [`power_on`](Self::power_on), then parses the answer as an
+    /// Answer-to-Reset with [`apdu_core::Atr::parse`] (ISO/IEC 7816-3:2006 §8). The ATR is
+    /// copied into `buf` and the returned [`Atr`] borrows it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AtrNotParsed`] when the reader powered the slot but the bytes are not a
+    /// well-formed ATR (the card stays powered and the bytes are in `buf[..len]`); otherwise as
+    /// [`power_on`](Self::power_on).
+    pub fn power_on_atr<'a>(
+        &mut self,
+        power: PowerSelect,
+        buf: &'a mut [u8],
+    ) -> Result<Atr<'a>, Error<U::Error>> {
+        let len = self.power_on(power, buf)?;
+        Atr::parse(&buf[..len]).map_err(|error| Error::AtrNotParsed { error, len })
+    }
+
+    /// `PC_to_RDR_Mechanical`: asks a motorized reader to lock or unlock the card (or to accept,
+    /// eject or capture it, which the specification names "for completeness" only). The answer
+    /// is a `SlotStatus`. A reader without the function answers "Command Not Supported", which
+    /// is [`Error::CommandFailed`]. CCID 1.1 §6.1.12.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn mechanical(
+        &mut self,
+        function: MechanicalFunction,
+    ) -> Result<SlotReport, Error<U::Error>> {
+        let reply = self.command(CommandBody::Mechanical { function })?;
+        Ok(reply.report())
+    }
+
+    /// `PC_to_RDR_Secure`: the reader collects the PIN from its own pad and the answer is the
+    /// card's response, copied into `out`; returns its length. `operation` is the whole
+    /// `abPINOperationDataStructure` (build it with `ccid_proto::PinOperation::encode_into`). At
+    /// extended APDU level a structure larger than one message goes out in several `Secure`
+    /// messages with `wLevelParameter` 0001h, 0003h, ..., 0002h and a response in several
+    /// `DataBlock`s is joined, as for [`Transmit::transmit`]; below it the structure must fit one
+    /// message. A time extension is followed (PIN entry is slow; the bound of
+    /// [`max_time_extensions`](Self::max_time_extensions) applies). A reader without a PIN pad
+    /// answers "Command Not Supported" and a user who gives up gets `PIN_CANCELLED` or
+    /// `PIN_TIMEOUT`, both [`Error::CommandFailed`]. CCID 1.1 §6.1.11, §6.1.11.10.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CommandTooLarge`] below extended level; otherwise as [`Transmit::transmit`].
+    pub fn secure(&mut self, operation: &[u8], out: &mut [u8]) -> Result<usize, Error<U::Error>> {
+        self.block_exchange(Block::Secure, operation, out)
     }
 
     /// `PC_to_RDR_IccPowerOff`. CCID 1.1 §6.1.2, §6.2.2.
@@ -430,6 +507,11 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     /// §6.2.6), and maps status 1 and 3 to errors. The answer's data stays in the scratch buffer
     /// at `HEADER_LEN..HEADER_LEN + data_len`.
     fn command(&mut self, body: CommandBody<'_>) -> Result<Reply, Error<U::Error>> {
+        if self.in_flight.count() > 0 {
+            return Err(Error::CommandsPending {
+                count: self.in_flight.count(),
+            });
+        }
         let cmd = Command {
             slot: self.slot,
             seq: self.take_seq(),
@@ -528,7 +610,12 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     /// Sends the command APDU in as many `XfrBlock`s as the reader's message size needs, at
     /// extended APDU level. CCID 1.1 §6.1.4 (`wLevelParameter`), §6.2.1 (`bChainParameter` 10h
     /// after every block but the last). Returns the reply to the last block.
-    fn send_chained(&mut self, command: &[u8], room: usize) -> Result<Reply, Error<U::Error>> {
+    fn send_chained(
+        &mut self,
+        kind: Block,
+        command: &[u8],
+        room: usize,
+    ) -> Result<Reply, Error<U::Error>> {
         let mut sent = 0;
         loop {
             let remaining = command.len() - sent;
@@ -541,11 +628,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
                 (false, false) => LEVEL_CONTINUES_MORE,
                 (false, true) => LEVEL_CONTINUES_ENDS,
             };
-            let reply = self.command(CommandBody::XfrBlock {
-                bwi: 0,
-                level_parameter,
-                data: &command[sent..sent + take],
-            })?;
+            let reply = self.block(kind, level_parameter, &command[sent..sent + take])?;
             sent += take;
             if last {
                 return Ok(reply);
@@ -621,6 +704,39 @@ impl<U: UsbBulk> Transmit for Reader<'_, U> {
     /// values of CCID 1.1 §6.1.4 and §6.2.1. The reader performs GET RESPONSE and answers `6Cxx`
     /// itself at both levels (CCID 1.1 §7.3).
     fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
+        self.block_exchange(Block::Xfr, command, response)
+    }
+}
+
+impl<U: UsbBulk> Reader<'_, U> {
+    /// Sends one `XfrBlock` or `Secure` message and returns its final answer.
+    fn block(
+        &mut self,
+        kind: Block,
+        level_parameter: u16,
+        data: &[u8],
+    ) -> Result<Reply, Error<U::Error>> {
+        self.command(match kind {
+            Block::Xfr => CommandBody::XfrBlock {
+                bwi: 0,
+                level_parameter,
+                data,
+            },
+            Block::Secure => CommandBody::Secure {
+                bwi: 0,
+                level_parameter,
+                data,
+            },
+        })
+    }
+
+    /// The exchange of [`Transmit::transmit`], for `kind`: `data` in, the joined answer out.
+    fn block_exchange(
+        &mut self,
+        kind: Block,
+        command: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Error<U::Error>> {
         let limit = self.info.max_data_per_message();
         let extended = self.info.level == ApduLevel::Extended;
         if !extended && command.len() > limit {
@@ -634,18 +750,14 @@ impl<U: UsbBulk> Transmit for Reader<'_, U> {
         // makes more blocks; at short level the command is one block or nothing.
         let room = if extended { self.block_room() } else { limit };
         let mut reply = if command.len() <= room {
-            self.command(CommandBody::XfrBlock {
-                bwi: 0,
-                level_parameter: LEVEL_BEGINS_AND_ENDS,
-                data: command,
-            })?
+            self.block(kind, LEVEL_BEGINS_AND_ENDS, command)?
         } else if room == 0 {
             return Err(Error::BufferTooSmall {
                 needed: HEADER_LEN + 1,
                 capacity: self.scratch.len(),
             });
         } else {
-            self.send_chained(command, room)?
+            self.send_chained(kind, command, room)?
         };
 
         let mut got = 0;
@@ -670,11 +782,158 @@ impl<U: UsbBulk> Transmit for Reader<'_, U> {
                 return Ok(got);
             }
             continuing = true;
-            reply = self.command(CommandBody::XfrBlock {
+            reply = self.block(kind, LEVEL_RESPONSE_WANTED, &[])?;
+        }
+    }
+}
+
+impl<U: UsbBulk> Reader<'_, U> {
+    /// How many slots have a queued command in flight (see [`submit`](Self::submit)).
+    #[must_use]
+    pub fn busy_slots(&self) -> usize {
+        self.in_flight.count()
+    }
+
+    /// Whether a queued command is in flight on `slot`.
+    #[must_use]
+    pub fn is_busy(&self, slot: u8) -> bool {
+        self.in_flight.is_busy(slot)
+    }
+
+    /// Sends the command APDU `command` to `slot` as one `XfrBlock` (`wLevelParameter` 0000h)
+    /// and returns without reading the answer, so that commands for several slots can be in
+    /// flight at once: the host sends up to `bMaxCCIDBusySlots` commands, each to a different
+    /// idle slot, and keeps track of the busy slots itself. Returns the `bSeq` used. Collect the
+    /// answers with [`poll_response`](Self::poll_response). CCID 1.1 §3.1.3.
+    ///
+    /// Nothing is sent when the slot is above `bMaxSlotIndex`, the APDU does not fit one message
+    /// (`dwMaxCCIDMessageLength` minus 10, or the scratch buffer; a queued command is never
+    /// chained), the slot is already busy, or `bMaxCCIDBusySlots` slots are busy. While any queued
+    /// command is in flight the commands that wait for their own answer are refused with
+    /// [`Error::CommandsPending`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SlotOutOfRange`], [`Error::CommandTooLarge`], [`Error::SlotBusy`],
+    /// [`Error::TooManyBusySlots`] (all before anything is sent); [`Error::BufferTooSmall`] or
+    /// the backend's error when sending.
+    pub fn submit(&mut self, slot: u8, command: &[u8]) -> Result<u8, Error<U::Error>> {
+        if slot > self.info.max_slot_index {
+            return Err(Error::SlotOutOfRange {
+                slot,
+                max_slot_index: self.info.max_slot_index,
+            });
+        }
+        let max = self.info.max_data_per_message().min(self.block_room());
+        if command.len() > max {
+            return Err(Error::CommandTooLarge {
+                needed: command.len(),
+                max,
+            });
+        }
+        if self.in_flight.is_busy(slot) {
+            return Err(Error::SlotBusy { slot });
+        }
+        // bMaxCCIDBusySlots is 1 or more (CCID 1.1 §5.1); a descriptor that says 0 is read as 1
+        let max_busy = self.info.max_busy_slots.max(1);
+        if self.in_flight.count() >= usize::from(max_busy) {
+            return Err(Error::TooManyBusySlots { max: max_busy });
+        }
+        let seq = self.take_seq();
+        let cmd = Command {
+            slot,
+            seq,
+            body: CommandBody::XfrBlock {
                 bwi: 0,
-                level_parameter: LEVEL_RESPONSE_WANTED,
-                data: &[],
+                level_parameter: LEVEL_BEGINS_AND_ENDS,
+                data: command,
+            },
+        };
+        self.send(&cmd)?;
+        self.in_flight.begin(slot, seq);
+        Ok(seq)
+    }
+
+    /// Reads Bulk-IN until one queued command is answered, copies its response APDU into `out`
+    /// and says which slot it was. Time extensions are followed (each slot counts its own, bound
+    /// [`max_time_extensions`](Self::max_time_extensions)). The slot of a command that is
+    /// answered, whether with data or with a failure, is idle again.
+    ///
+    /// The message must be the `DataBlock` of the command in flight on its `bSlot` with that
+    /// command's `bSeq`; a response APDU in several blocks (`bChainParameter` other than 00h) is
+    /// not supported on the queue and is [`Error::UnexpectedChain`], with the slot left busy. A
+    /// response that does not fit `out` is lost and the slot is idle again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NothingPending`] when nothing is in flight; [`Error::NotPending`],
+    /// [`Error::SeqMismatch`], [`Error::UnexpectedMessage`], [`Error::Interrupted`],
+    /// [`Error::TimeExtensionLimit`] (all leave the slot busy: abort it);
+    /// [`Error::CommandFailed`], [`Error::ReservedCommandStatus`] (the slot is idle);
+    /// [`Error::ResponseTooLarge`]; otherwise see [`Error`].
+    pub fn poll_response(&mut self, out: &mut [u8]) -> Result<Completed, Error<U::Error>> {
+        if self.in_flight.count() == 0 {
+            return Err(Error::NothingPending);
+        }
+        let limits = self.limits();
+        let extended = self.info.level == ApduLevel::Extended;
+        loop {
+            let n = self.read_message()?;
+            let response = Response::parse(&self.scratch[..n], &limits).map_err(|e| match e {
+                ccid_proto::Error::Truncated { needed, have } => {
+                    Error::Interrupted { needed, have }
+                }
+                other => Error::Frame(other),
             })?;
+            let slot = response.slot;
+            if !self.in_flight.is_busy(slot) {
+                return Err(Error::NotPending { slot });
+            }
+            let expected = self.in_flight.seq_of(slot);
+            if response.seq != expected {
+                return Err(Error::SeqMismatch {
+                    expected,
+                    got: response.seq,
+                });
+            }
+            let want = ccid_proto::message_type::RDR_TO_PC_DATA_BLOCK;
+            let got = response.body.message_type();
+            if got != want {
+                return Err(Error::UnexpectedMessage {
+                    expected: want,
+                    got,
+                });
+            }
+            match outcome(response.status, response.error) {
+                Outcome::Ok => {
+                    let reply = Reply::of(&response);
+                    if extended && reply.chain != CHAIN_BEGINS_AND_ENDS {
+                        return Err(Error::UnexpectedChain { chain: reply.chain });
+                    }
+                    self.in_flight.finish(slot);
+                    let len = self.copy_out(reply.data_len, out, 0)?;
+                    return Ok(Completed { slot, len });
+                }
+                Outcome::TimeExtension { .. } => {
+                    if !self.in_flight.extend(slot, self.max_time_extensions) {
+                        return Err(Error::TimeExtensionLimit {
+                            limit: self.max_time_extensions,
+                        });
+                    }
+                }
+                Outcome::Failed(kind) => {
+                    self.in_flight.finish(slot);
+                    return Err(Error::CommandFailed {
+                        status: response.status,
+                        error: response.error,
+                        kind,
+                    });
+                }
+                Outcome::RfuStatus => {
+                    self.in_flight.finish(slot);
+                    return Err(Error::ReservedCommandStatus(response.status));
+                }
+            }
         }
     }
 }
@@ -683,13 +942,21 @@ impl<U: UsbControl> Reader<'_, U> {
     /// Aborts the command in progress on this slot: the class ABORT request on the control pipe,
     /// then `PC_to_RDR_Abort` on Bulk-OUT with the same `bSlot` and `bSeq`, then reads Bulk-IN
     /// until the `RDR_to_PC_SlotStatus` with that `bSeq` arrives, discarding the answers of the
-    /// aborted command. CCID 1.1 §5.3.1, §6.1.13.
+    /// aborted command. CCID 1.1 §5.3.1, §6.1.13. A queued command on this slot is idle again
+    /// once the abort is acknowledged; queued commands on other slots make it
+    /// [`Error::CommandsPending`], nothing sent.
     ///
     /// # Errors
     ///
     /// [`Error::AbortNotAcknowledged`] when no matching `SlotStatus` arrives within a few
     /// messages; [`Error::CommandFailed`] when it reports a failure; otherwise see [`Error`].
     pub fn abort(&mut self) -> Result<(), Error<U::Error>> {
+        // the answers of other slots' queued commands would be discarded with the aborted one's
+        if self.in_flight.any_other_than(self.slot) {
+            return Err(Error::CommandsPending {
+                count: self.in_flight.count(),
+            });
+        }
         let seq = self.take_seq();
         let setup = abort_request_setup(self.slot, seq, u16::from(self.info.interface_number));
         self.usb
@@ -715,7 +982,11 @@ impl<U: UsbControl> Reader<'_, U> {
                 continue;
             }
             return match outcome(response.status, response.error) {
-                Outcome::Ok => Ok(()),
+                Outcome::Ok => {
+                    // the slot is ready for a new command again (CCID 1.1 §6.1.13)
+                    self.in_flight.finish(self.slot);
+                    Ok(())
+                }
                 Outcome::Failed(kind) => Err(Error::CommandFailed {
                     status: response.status,
                     error: response.error,
