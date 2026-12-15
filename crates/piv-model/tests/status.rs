@@ -1,6 +1,8 @@
 //! Status words (Part 1 Table 7) and per-command sets (Part 2 §3).
 
-use piv_model::{Command, SECURE_MESSAGING_STATUS, StatusKind, StatusPattern, StatusWord};
+use piv_model::{
+    Command, ContactlessUse, SECURE_MESSAGING_STATUS, StatusKind, StatusPattern, StatusWord,
+};
 
 /// Vector 16: the families are from the standard (Part 1 Table 7); the sample values are constructed.
 #[test]
@@ -148,4 +150,28 @@ fn cla_values() {
     );
     assert_eq!(Command::PutData.cla_values(), &[0x00, 0x10]);
     assert_eq!(Command::GenerateKeyPair.cla_values(), &[0x00, 0x10]);
+}
+
+/// From the standard: Part 2 Table 2, "Contactless Interface" column, with the "No" rows answering `6A 81`
+/// ("Function not supported") according to the paragraph under the table.
+#[test]
+fn contactless_availability_of_table_2() {
+    use ContactlessUse::{No, SmOrVci, Vci, Yes, YesAfterVciForPinKeys};
+    let rows = [
+        (Command::Select, Yes),
+        (Command::GetData, Yes),
+        (Command::Verify, SmOrVci),
+        (Command::ChangeReferenceData, Vci),
+        (Command::ResetRetryCounter, No),
+        (Command::GeneralAuthenticate, YesAfterVciForPinKeys),
+        (Command::PutData, No),
+        (Command::GenerateKeyPair, No),
+    ];
+    for (c, want) in rows {
+        assert_eq!(c.contactless(), Some(want), "{c:?}");
+    }
+    // The key establishment protocol is not a row of Table 2.
+    assert_eq!(Command::KeyEstablishment.contactless(), None);
+    // The status the "No" rows answer with is in the sets of the commands that have one.
+    assert_eq!(StatusWord::FUNCTION_NOT_SUPPORTED, StatusWord(0x6A81));
 }

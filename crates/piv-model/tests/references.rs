@@ -169,3 +169,23 @@ fn auth_reference_kinds_and_conditions() {
         assert_eq!(a.security_condition(), cond);
     }
 }
+
+/// From the standard: Part 1 Table 4, "Retry Counter Value" and "Number of Unblocks". Read from the raw
+/// extraction, where the rows for `96`, `97` and `98` are contiguous.
+#[test]
+fn auth_reference_retry_and_unblock_cells() {
+    use piv_model::{RetryLimit::IssuerSpecific as RI, RetryLimit::TenOrLower, Unblocks};
+    let rows = [
+        (0x00, TenOrLower, Unblocks::PlatformSpecific),
+        (0x80, TenOrLower, Unblocks::IssuerSpecific),
+        (0x81, RI, Unblocks::IssuerSpecific),
+        (0x96, TenOrLower, Unblocks::IssuerSpecific),
+        (0x97, TenOrLower, Unblocks::IssuerSpecific),
+        (0x98, RI, Unblocks::IssuerSpecific),
+    ];
+    for (v, retry, unblocks) in rows {
+        let a = AuthRef::new(v).unwrap();
+        assert_eq!(a.retry_limit(), retry, "{v:#04X}");
+        assert_eq!(a.unblocks(), unblocks, "{v:#04X}");
+    }
+}

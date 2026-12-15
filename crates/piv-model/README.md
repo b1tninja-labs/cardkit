@@ -12,9 +12,13 @@ FIPS 201 policy.
 
 ## Left out on purpose
 
-- The retry-counter and number-of-unblocks columns of Part 1 Table 4, and the container minimum capacities of
-  Part 1 Table 8 ("Max. Bytes" of Tables 9 to 44): footnote digits are glued to the numbers in both text
-  extractions, so the figures cannot be told from the footnotes without the page image.
+- Nothing of Part 1 Tables 4 and 8 to 44 is left out any more. The glued footnote digits of the text extraction
+  (`185619`) are separate runs of text in the PDF (6.5 pt markers, 10 pt figures) and were read that way; see
+  `ROADMAP.md`. One cell stays `MaxBytesNote::Unread`: the footnote marker of the certificate row of Tables 39 and
+  40 is the text "Error! Bookmark not defined.", so the standard's own text does not say there whether 1856 is a
+  recommended length.
+- Table 4 prints "Issuer Specific" as the retry counter of the pairing code (`98`), while Part 2 §3.2.1 footnote 7
+  says it has no retry counter. `AuthRef::retry_limit` returns what Table 4 prints.
 - Part 1 Table 19 prints "Max. Bytes 12" for the Discovery AID element while §3.3.2 shows `4F 0B` (11 bytes). The
   crate follows §3.3.2 (`DISCOVERY_AID_LEN`).
 - The check marks of Part 1 Table 1 (PIN Usage Policy) are not recoverable from the text. The twelve first-byte

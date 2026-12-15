@@ -31,6 +31,29 @@ pub enum Command {
     KeyEstablishment,
 }
 
+/// The "Contactless Interface" cell of Part 2 Table 2.
+///
+/// SP 800-73-5 Part 2 §3, Table 2, with Notes 1 and 2 under it. A command marked "No" gets `6A 81`
+/// (Function not supported) on the contactless interface, though the card "may return a different status
+/// word (e.g., '69 82') if the card command can be performed over the contactless interface in support of
+/// card management".
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum ContactlessUse {
+    /// "Yes".
+    Yes,
+    /// "No".
+    No,
+    /// "VCI": the command must be sent over a virtual contact interface.
+    Vci,
+    /// "SM or VCI (see Note 1)": the SM, OCC and pairing-code references alone can be submitted over
+    /// secure messaging; all other key references need a VCI.
+    SmOrVci,
+    /// "Yes (See Note 2)": protocols with keys whose condition is "PIN" or "OCC" are used on the
+    /// contactless interface only after a VCI is established.
+    YesAfterVciForPinKeys,
+}
+
 const fn e(w: StatusWord) -> StatusPattern {
     StatusPattern::Exact(w)
 }
@@ -93,6 +116,26 @@ impl Command {
             Self::GeneralAuthenticate | Self::KeyEstablishment => header::INS_GENERAL_AUTHENTICATE,
             Self::PutData => header::INS_PUT_DATA,
             Self::GenerateKeyPair => header::INS_GENERATE_KEY_PAIR,
+        }
+    }
+
+    /// Whether the command is available on the contactless interface. `None` for
+    /// [`Command::KeyEstablishment`], which is not a row of Table 2 (it is the GENERAL AUTHENTICATE row
+    /// with key reference `04`). Every command is "Yes" on the contact interface.
+    ///
+    /// SP 800-73-5 Part 2 §3, Table 2, columns "Contact Interface" and "Contactless Interface", and
+    /// Notes 1 and 2.
+    #[must_use]
+    pub const fn contactless(self) -> Option<ContactlessUse> {
+        match self {
+            Self::Select | Self::GetData => Some(ContactlessUse::Yes),
+            Self::Verify => Some(ContactlessUse::SmOrVci),
+            Self::ChangeReferenceData => Some(ContactlessUse::Vci),
+            Self::ResetRetryCounter | Self::PutData | Self::GenerateKeyPair => {
+                Some(ContactlessUse::No)
+            }
+            Self::GeneralAuthenticate => Some(ContactlessUse::YesAfterVciForPinKeys),
+            Self::KeyEstablishment => None,
         }
     }
 
