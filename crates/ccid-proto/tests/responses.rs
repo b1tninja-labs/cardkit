@@ -276,6 +276,31 @@ fn parameters_command_not_supported_has_no_structure() {
     );
 }
 
+// A3, constructed from CCID 1.1 §6.2.3 (read with usb_read): the text gives the pattern
+// "01xx0000" for bStatus of a "Command Not Supported" answer. bmICCStatus (bits 1-0) is
+// reported by the slot and can be 0, 1 or 2 for any command (the per-command tables list
+// "0,1,2"), so the codec does not match the pattern: it recognises the answer by bError 00h
+// with dwLength 0 and bmCommandStatus 1, whatever the other bits are.
+#[test]
+fn parameters_command_not_supported_any_icc_status() {
+    for status in [0x40u8, 0x41, 0x42, 0x50, 0x70, 0x7C] {
+        let bytes = [0x82, 0, 0, 0, 0, 0x00, 0x03, status, 0x00, 0x00];
+        let r = rsp(
+            0,
+            3,
+            status,
+            0x00,
+            ResponseBody::Parameters { protocol: None },
+        );
+        check_response(&bytes, &r);
+        assert_eq!(
+            outcome(r.status, r.error),
+            Outcome::Failed(ErrorKind::CommandNotSupported),
+            "bStatus {status:#04x}"
+        );
+    }
+}
+
 // constructed: bProtocolNum must agree with dwLength; other lengths are rejected.
 #[test]
 fn parameters_inconsistent() {

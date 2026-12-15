@@ -239,3 +239,35 @@ fn outcome_rfu_command_status() {
     // bmCommandStatus 0: bError is RFU and must not be read as a failure
     assert_eq!(outcome(SlotStatus(0x00), SlotError(0xFE)), Outcome::Ok);
 }
+
+// A2, from the spec (CCID 1.1 §6.2.6 Table 6.2-2, read with usb_read): the table names 15 codes,
+// 01h..7Fh as a parameter index, 00h as "command not supported", C0h..81h as user defined and
+// "80h and those filling the gaps" as reserved. The expected class of every one of the 256
+// bytes is built here from that wording, independently of `SlotError::kind`.
+#[test]
+fn error_byte_classification_is_exhaustive() {
+    // the 15 named codes of the table, binary column
+    const NAMED: [u8; 15] = [
+        0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xF8, 0xF7, 0xF6, 0xF5, 0xF4, 0xF3, 0xF2, 0xF0, 0xEF, 0xE0,
+    ];
+    for b in 0..=255u8 {
+        let kind = SlotError(b).kind();
+        let reserved = b == 0x80 || (b > 0xC0 && !NAMED.contains(&b));
+        match b {
+            0x00 => assert_eq!(kind, ErrorKind::CommandNotSupported),
+            0x01..=0x7F => assert_eq!(kind, ErrorKind::BadParameterIndex(b)),
+            0x81..=0xC0 => assert_eq!(kind, ErrorKind::UserDefined(b)),
+            _ if reserved => assert_eq!(kind, ErrorKind::Reserved(b), "{b:#04x}"),
+            _ => {
+                assert!(NAMED.contains(&b));
+                assert!(!matches!(kind, ErrorKind::Reserved(_)), "{b:#04x}");
+                assert_eq!(SlotError::from_kind(kind), SlotError(b));
+            }
+        }
+    }
+    // the reserved set has 80h plus the gaps: F9 FA, F1, EE..E1, DF..C1 = 1 + 2 + 1 + 14 + 31
+    let count = (0..=255u8)
+        .filter(|&b| matches!(SlotError(b).kind(), ErrorKind::Reserved(_)))
+        .count();
+    assert_eq!(count, 49);
+}

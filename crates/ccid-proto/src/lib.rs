@@ -49,8 +49,8 @@ pub use header::{HEADER_LEN, Header, Limits, Seq, Slot, bulk_frame_len, message_
 pub use interrupt::{HardwareErrorCode, Interrupt, SlotChanges};
 pub use params::{ClockStop, ProtocolParameters, T0Parameters, T1Parameters};
 pub use pin::{
-    ConfirmPin, EntryValidation, ModifyTail, PinBlock, PinFormat, PinFormatType, PinLengthFormat,
-    PinModify, PinOperation, PinVerify, pin_operation,
+    ConfirmPin, EntryValidation, ModifyTail, PinBlock, PinDigitLimits, PinFormat, PinFormatType,
+    PinLengthFormat, PinModify, PinOperation, PinVerify, pin_digit_limits, pin_operation,
 };
 pub use response::{ClockStatus, Response, ResponseBody};
 pub use status::{

@@ -135,6 +135,30 @@ impl EntryValidation {
     }
 }
 
+/// The minimum and maximum PIN size in digits, read from `wPINMaxExtraDigit`.
+///
+/// Source: CCID 1.1 §6.1.11.2 and §6.1.11.7 print the value as "`XXYYh`", XX the minimum and
+/// YY the maximum PIN size in digits, and §1.3 stores fields larger than a byte in little
+/// endian. Applying the second to the first puts YY (maximum) at the lower offset and XX
+/// (minimum) at the higher one. **This is an interpretation**: the specification does not say
+/// so for this field (ambiguity A7), and it has not been checked against a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinDigitLimits {
+    /// XX, the minimum PIN size in digits.
+    pub min: u8,
+    /// YY, the maximum PIN size in digits.
+    pub max: u8,
+}
+
+/// Read the two wire bytes of `wPINMaxExtraDigit` as [`PinDigitLimits`] (interpretation A7).
+#[must_use]
+pub fn pin_digit_limits(wire: [u8; 2]) -> PinDigitLimits {
+    PinDigitLimits {
+        min: wire[1],
+        max: wire[0],
+    }
+}
+
 /// `bConfirmPIN` of the PIN Modification structure.
 ///
 /// Source: CCID 1.1 §6.1.11.7. b0 1: confirmation requested (the new PIN is entered twice);
