@@ -138,7 +138,7 @@ the procedure-byte rules were also read in `pdftotext -raw` output of the PDF (p
 beside it states the same rules, so no row below rests on the table alone. One command TPDU at a time, sans-IO, below `Transmit`, not wired to a reader. `61xx`,
 `6Cxx` and the second TPDU of a case 4S command are not repeated here: they are the `61xx` and `6Cxx` sections above (`apdu_core::get_response*`,
 `exchange`). The standard has no byte-level T=0 example, so every vector is `constructed`. Mutations `M73` to `M90` are listed in `README.md`.
-The row of the `Open` section below that says a T=0 engine "is not built" predates this section and is superseded by it for the TPDU level.
+The `Open` section below keeps one row for what this section does not build: the APDU-level driver, the extended cases, driver timing and wiring.
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
@@ -167,7 +167,7 @@ The row of the `Open` section below that says a T=0 engine "is not built" predat
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [open] | Secure messaging: wrapping and unwrapping (`0C`/`1C`, the MAC chaining value, response chaining under SM) is not done; only the GET RESPONSE class for `0C` is configurable | SP 800-73-5 Part 2 §4 | none |
-| [open] | A T=0 engine for character and TPDU level readers (procedure bytes) is not built; ENVELOPE at the APDU level is the `Policy::oversize` option above; the crate drives whole APDUs only. The T=1 interface-device engine is the `t1` module (section above), below `Transmit`, not wired to a reader | ISO/IEC 7816-3:2006 §10, §12.2; CCID 1.1 §7.4 | none |
+| [open] | The TPDU-level T=0 engine is the `t0` module (section above); what is not built is the APDU-level driver that loops over TPDUs (case 4 GET RESPONSE, the case 2 resend), the extended cases, driver timing and any wiring to a reader. ENVELOPE at the APDU level is the `Policy::oversize` option above; the crate drives whole APDUs only. The T=1 interface-device engine is the `t1` module (section above), below `Transmit`, not wired to a reader | ISO/IEC 7816-3:2006 §10, §12.2; CCID 1.1 §7.4 | none |
 | [open] | No real transport implements `Transmit` (`pcsc-transport`, `ccid-usb`); the only transport is the scripted test mock | design: layers.md §2 | none |
 | [open] | No trace from a real reader: every vector is constructed or taken from the standard's worked examples, whose elided bytes are filled with constructed ones | none | none: no device trace in the corpus |
 | [open] | CCID exchange-level discovery: nothing sets `reader_resolves` from `dwFeatures` (`ccid-proto` decodes it); a real CCID transport must set it from the descriptor | CCID 1.1 §5.1 `dwFeatures` | none |
