@@ -443,6 +443,230 @@ fn an_extended_transport_with_a_small_command_limit_chains_in_smaller_chunks() {
     assert_eq!(run(&mut m, &ga(&data), &D, 16).unwrap(), (h("AA"), 0x9000));
 }
 
+// A chain on an extended transport: chunk length is the policy's, default 255 (short).
+
+#[test]
+fn the_default_policy_chains_in_short_chunks_even_on_an_extended_transport() {
+    // constructed: max_command 400 makes 600 bytes a chain; the default keeps 255 short chunks.
+    let data = payload(600);
+    let steps = vec![
+        (cat(&[&h("10 87 07 9A FF"), &data[..255]]), ok(h("90 00"))),
+        (
+            cat(&[&h("10 87 07 9A FF"), &data[255..510]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 87 07 9A 5A"), &data[510..], &h("00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let caps = Capabilities::EXTENDED_APDU.with_max_command(400);
+    let mut m = Mock::new(caps, steps);
+    assert_eq!(run(&mut m, &ga(&data), &D, 16).unwrap(), (h("AA"), 0x9000));
+}
+
+#[test]
+fn a_large_chunk_limit_chains_in_extended_chunks_on_an_extended_transport() {
+    // constructed: chunks of 1000 (03E8) with the extended Lc, no Le on a non-last command; the
+    // last holds 500 (01F4) and Le 256 as `01 00`.
+    let data = payload(2500);
+    let steps = vec![
+        (
+            cat(&[&h("10 87 07 9A 00 03 E8"), &data[..1000]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("10 87 07 9A 00 03 E8"), &data[1000..2000]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 87 07 9A 00 01 F4"), &data[2000..], &h("01 00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let caps = Capabilities::EXTENDED_APDU.with_max_command(1009);
+    let mut m = Mock::new(caps, steps);
+    let policy = D.with_chain_chunk_len(1000);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
+#[test]
+fn the_last_extended_chunk_of_255_or_fewer_bytes_goes_short() {
+    // constructed: 1100 bytes in chunks of 1000, so the last holds 100 (64) and is a short command.
+    let data = payload(1100);
+    let steps = vec![
+        (
+            cat(&[&h("10 87 07 9A 00 03 E8"), &data[..1000]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 87 07 9A 64"), &data[1000..], &h("00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let caps = Capabilities::EXTENDED_APDU.with_max_command(1009);
+    let mut m = Mock::new(caps, steps);
+    let policy = D.with_chain_chunk_len(1000);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
+#[test]
+fn a_short_only_transport_clamps_a_large_chunk_limit_to_255() {
+    // constructed: the limit asks for 1000 and max_command would allow it, but the transport
+    // cannot carry extended, so 255 + 45.
+    let data = payload(300);
+    let steps = vec![
+        (cat(&[&h("10 87 07 9A FF"), &data[..255]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 87 07 9A 2D"), &data[255..], &h("00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT.with_max_command(2000), steps);
+    let policy = D.with_chain_chunk_len(1000);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
+#[test]
+fn the_extended_chunk_is_bounded_by_max_command() {
+    // constructed: max_command 700 leaves 700 - 9 = 691 (02B3) data bytes per extended command;
+    // 1500 = 691 + 691 + 118 (76, short).
+    let data = payload(1500);
+    let steps = vec![
+        (
+            cat(&[&h("10 87 07 9A 00 02 B3"), &data[..691]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("10 87 07 9A 00 02 B3"), &data[691..1382]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 87 07 9A 76"), &data[1382..], &h("00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let caps = Capabilities::EXTENDED_APDU.with_max_command(700);
+    let mut m = Mock::new(caps, steps);
+    let policy = D.with_chain_chunk_len(5000);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
+#[test]
+fn the_smallest_extended_chunk_is_256_bytes() {
+    // constructed: 256 is the first length that needs the extended Lc (0100); 300 = 256 + 44 (2C).
+    let data = payload(300);
+    let steps = vec![
+        (
+            cat(&[&h("10 87 07 9A 00 01 00"), &data[..256]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 87 07 9A 2C"), &data[256..], &h("00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let caps = Capabilities::EXTENDED_APDU.with_max_command(290);
+    let mut m = Mock::new(caps, steps);
+    let policy = D.with_chain_chunk_len(256);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
+#[test]
+fn with_no_room_for_a_256_byte_extended_chunk_the_chunk_falls_back_to_short() {
+    // constructed: max_command 200 leaves 191 for an extended chunk, under 256, so the chunk is a
+    // short one of 200 - 6 = 194 (C2); 300 = 194 + 106 (6A).
+    let data = payload(300);
+    let steps = vec![
+        (cat(&[&h("10 87 07 9A C2"), &data[..194]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 87 07 9A 6A"), &data[194..], &h("00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let caps = Capabilities::EXTENDED_APDU.with_max_command(200);
+    let mut m = Mock::new(caps, steps);
+    let policy = D.with_chain_chunk_len(1000);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
+#[test]
+fn an_extended_chunk_never_exceeds_65535_bytes() {
+    // constructed: max_command 100000 would allow more, the extended Lc cannot; 70000 =
+    // 65535 (FFFF) + 4465 (1171).
+    let data = payload(70_000);
+    let steps = vec![
+        (
+            cat(&[&h("10 87 07 9A 00 FF FF"), &data[..65_535]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 87 07 9A 00 11 71"), &data[65_535..], &h("01 00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let caps = Capabilities::EXTENDED_APDU.with_max_command(100_000);
+    let mut m = Mock::new(caps, steps);
+    let policy = D.with_chain_chunk_len(usize::MAX);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
+#[test]
+fn a_chunk_limit_of_zero_is_an_error_and_sends_nothing() {
+    // constructed
+    let data = payload(300);
+    let mut m = Mock::new(SHORT, vec![]);
+    let policy = D.with_chain_chunk_len(0);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16),
+        Err(Error::Apdu(apdu_core::Error::InvalidChunkLen { len: 0 }))
+    );
+}
+
+#[test]
+fn a_chunk_limit_below_255_shortens_the_chunks() {
+    // constructed: a limit of 100 (64) on a short transport; 250 = 100 + 100 + 50 (32).
+    let data = payload(250);
+    let steps = vec![
+        (cat(&[&h("10 87 07 9A 64"), &data[..100]]), ok(h("90 00"))),
+        (
+            cat(&[&h("10 87 07 9A 64"), &data[100..200]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 87 07 9A 32"), &data[200..], &h("00")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT.with_max_command(100 + 6 + 100), steps);
+    let policy = D.with_chain_chunk_len(100);
+    assert_eq!(
+        run(&mut m, &ga(&data), &policy, 16).unwrap(),
+        (h("AA"), 0x9000)
+    );
+}
+
 #[test]
 fn le_above_256_needs_extended_and_is_an_error_on_a_short_transport() {
     // constructed: Le 1000 is `03 E8` extended, with no data a case 2 extended `00 03 E8`.

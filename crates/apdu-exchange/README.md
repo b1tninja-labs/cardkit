@@ -23,9 +23,9 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 - Transport: `Transmit` (`type Error`, `capabilities`, `transmit`), `Capabilities` (`max_command`, `max_response`,
   `extended`, `reader_resolves`; `SHORT_APDU`, `EXTENDED_APDU`, `with_*`; `Default` is `SHORT_APDU`).
 - Procedure: `exchange`, `Buffers` (`command`, `response`).
-- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`; `DEFAULT`, `with_*`), `Chaining`
+- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`; `DEFAULT`, `with_*`), `Chaining`
   (`Never`, `WhenNeeded`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
-  `DEFAULT_MAX_GET_RESPONSE`.
+  `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
   `RepeatedWrongLe`, `TransportLength`.
 
@@ -54,8 +54,8 @@ assert_eq!(reply.data, [1, 2]);
 1. **Form.** The command goes out as ONE APDU if it can: short if data is 0..=255 bytes, Le is at most 256 and the
    whole APDU is within `max_command`; else extended if `extended` is set and it fits. Otherwise the data is the
    problem and the command is CHAINED (`Policy::chaining` permitting): CLA chaining bit set on every command but
-   the last, data in chunks of at most 255 bytes (fewer when `max_command` leaves no room for Lc and a one-byte
-   Le), Le only on the last. A command that no form can carry because of its Le (above 256 on a short-only
+   the last, data in chunks of at most `Policy::chain_chunk_len` bytes (255 by default; more only on an extended
+   transport; fewer when `max_command` leaves no room for Lc and Le), Le only on the last. A command that no form can carry because of its Le (above 256 on a short-only
    transport) is `Error::Apdu(LeOutOfRange)`, never clamped and never chained.
 2. **Chain failure.** If a command of the chain other than the last does not answer `9000`, nothing more is sent
    and that status is returned (with that response's data, normally none). `61xx` on a non-final command is
@@ -84,9 +84,11 @@ assert_eq!(reply.data, [1, 2]);
   7816-4:2005 §5.1.3 and what CCID's `bClassGetResponse = FFh` does. It equals `00` for a plain command and for a
   finished chain (the last command of a chain has bit 5 clear), but sends `0C C0` after a `0C` command, which
   SP 800-73-5 Part 2 does not. Use `GetResponseCla::Fixed(0x00)` for secure messaging.
-- **Chunks are always short.** A chain uses short commands of at most 255 data bytes even on an extended-capable
-  transport; extended chunks of up to 65535 bytes are not used (the data of a command over 65535 bytes on such a
-  transport is chained in 255-byte pieces).
+- **Chunks are short unless the caller asks.** By default a chain uses short commands of at most 255 data bytes even
+  on an extended-capable transport. `Policy::with_chain_chunk_len(n)` with `n` above 255 makes the chunks extended,
+  up to `n`, `max_command` less 9 and 65535, on a transport that declares `extended` only (a short-only transport
+  is clamped to 255). Whether a card accepts extended commands inside a chain is ISO/IEC 7816-4 (`[unread]`) and is
+  not checked: use it only for a card known to take them.
 - **Data of an intermediate `9000` is discarded.** SP 800-73-5 Part 2 A.4.1 Response 1 shows none.
 - **`6Cxx` is corrected only on the command, not on GET RESPONSE.** A `6Cxx` answering a GET RESPONSE is returned
   as the status. A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
@@ -155,6 +157,13 @@ outside the repository and checked with `diff`. `M21` was not used. `M30` is the
 | M28 | chunk of 254 instead of 255 |
 | M29 | SW2 `00` of `61xx` taken as Le 0 |
 | M30 | GET RESPONSE clears the chaining bit of the command CLA (the behaviour before the correction) |
+| M31 | chain chunk length ignores `Policy::chain_chunk_len` (always 255) |
+| M32 | a short-only transport is not clamped to 255 |
+| M33 | extended chunk sized with the short overhead |
+| M34 | no 65535 ceiling on an extended chunk |
+| M35 | a chunk limit of 0 is not refused |
+| M36 | no fallback to a short chunk when the extended room is 255 or less |
+| M37 | `DEFAULT_CHAIN_CHUNK_LEN` 1000 |
 
 ## Corrections from ISO/IEC 7816
 

@@ -65,5 +65,7 @@ mod transmit;
 pub use capabilities::Capabilities;
 pub use error::Error;
 pub use exchange::{Buffers, exchange};
-pub use policy::{Chaining, DEFAULT_MAX_GET_RESPONSE, GetResponseCla, Policy, WrongLe};
+pub use policy::{
+    Chaining, DEFAULT_CHAIN_CHUNK_LEN, DEFAULT_MAX_GET_RESPONSE, GetResponseCla, Policy, WrongLe,
+};
 pub use transmit::Transmit;
