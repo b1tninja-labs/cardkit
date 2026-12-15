@@ -33,6 +33,9 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - T=1 framing, in the module `t1` (`apdu_core::t1`, not re-exported flat): `Block` (`parse`, `encode_into`, `encoded_len`), `Pcb` (`from_byte`, `to_byte`),
   `SKind`, `RCode`, `Edc`, `lrc`, `nad`, `sad`, `dad`, `BlockError`, `Params` (`DEFAULT`, `from_atr`, `from_bytes`, `cwt_etu`), `ParamsError`,
   `MAX_INF_LEN`, `PROLOGUE_LEN`, `MAX_BLOCK_LEN_LRC`, `DEFAULT_IFS`, `DEFAULT_BWI`, `DEFAULT_CWI`, `NAD_INVALID`.
+- Fi, Di and timing (`atr.rs`): `Fi` (`from_bits`, `value`, `f_max_khz`), `Di`, `FiDi` (`from_byte`, `to_byte`, `etu`, `etus`, `bit_rate`, `cwt`, `bwt`, `bgt`, `DEFAULT`),
+  `FiDiError`, `ClockCycles` (`floor`, `ceil`, `nanos_ceil`), `TimingError`, `Atr::fi_di`.
+- PPS (`pps.rs`): `Pps` (`new`, `request`, `parse`, `encode`, `accepts`, `fi_di`, `pps0`, `pps1` to `pps3`), `Negotiated`, `PpsError`, `ExchangeError`, `PPSS`, `MAX_PPS_LEN`.
 - `Error`: `DataTooLong`, `LeOutOfRange`, `BufferTooSmall`, `CommandTooShort`, `BadCommandLength`,
   `ResponseTooShort`, `InvalidChunkLen`.
 
@@ -144,6 +147,35 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M48 | compact header length taken from the high nibble | `iso7816_4::category_00_has_objects_then_a_three_byte_status_indicator`, `category_80_status_indicator_is_one_two_or_three_bytes`, `card_capabilities_bits_are_chaining_at_bit_8_and_extended_lengths_at_bit_7`, `historical_bytes_of_an_atr_parse`, `malformed_historical_bytes_each_have_their_own_error` |
 | M49 | `60XX` made proprietary in `validity` | `iso7816_4::validity_follows_the_interindustry_and_proprietary_lists` |
 | M50 | `6CFF` left out of the `WrongLength` arm (fell to `CheckingError`) | `iso7816_4::every_6c_answer_is_a_wrong_length_with_its_sw2`; **no earlier test failed**, a gap in `classification_table` closed by that test |
+
+### Fi, Di, waiting times and PPS
+
+Ids `MF1` to `MF19` (not numbered from `M51`, to stay clear of the work that edits the other modules at the same time). Applied once each, the changed line
+printed, `cargo test --no-fail-fast -p apdu-core --lib --test fidi_pps` run, the file restored from a copy outside the repository.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| MF1 | `Fi` code 1001 gives 558 | `fidi_pps::table_7_gives_fi_and_f_max_for_every_code`, `fi_reads_the_high_nibble_and_di_the_low_one`, and six more |
+| MF2 | `Di` codes 1000 and 1001 swapped (12 and 20) | `fidi_pps::table_8_gives_di_for_every_code`, `every_valid_byte_round_trips_to_a_byte_with_the_same_values`, `fi_reads_the_high_nibble_and_di_the_low_one`, `bgt_is_22_etu` |
+| MF3 | `f (max.)` of code 1010 is 7 MHz, not 7,5 | `fidi_pps::table_7_gives_fi_and_f_max_for_every_code` (the only test that reads `f (max.)`) |
+| MF4 | `Fi` decoded from the whole byte, not its high nibble | `fidi_pps::fi_reads_the_high_nibble_and_di_the_low_one`, `reserved_codes_are_refused_and_fi_is_reported_first`, and ten more |
+| MF5 | `CWT` as `11 + 2 x CWI` | `fidi_pps::cwt_is_11_plus_two_to_the_cwi_etu` |
+| MF6 | second term of `BWT` uses `Fi`, not `Fd` | `fidi_pps::bwt_uses_the_negotiated_f_for_the_etu_but_the_default_fd_for_the_second_term` |
+| MF7 | etu term of `BWT` uses `Fd`, not `F` | the same test |
+| MF8 | `BGT` of 11 etu | `fidi_pps::bgt_is_22_etu` |
+| MF9 | BWI limit 15, not 9 | `fidi_pps::bwt_is_11_etu_plus_two_to_the_bwi_times_960_times_fd_over_f` |
+| MF10 | `PCK` computed without `PPSS` in `encode` | `fidi_pps::a_request_with_pps1_encodes_ppss_pps0_pps1_pck`, `parse_inverts_encode`, `the_presence_bits_are_5_6_7_for_pps1_pps2_pps3`, `pps::tests::a_frame_without_options_is_three_bytes` |
+| MF11 | the check in `parse` leaves `PPSS` out of the exclusive-or | `fidi_pps::parse_inverts_encode`, `parse_refuses_each_broken_frame_with_its_own_error`, `pps1_decodes_as_ta1_and_absent_means_fd_dd` |
+| MF12 | bit 8 of `PPS0` not refused | `fidi_pps::parse_refuses_each_broken_frame_with_its_own_error` |
+| MF13 | a byte the request did not carry accepted in the response | `fidi_pps::a_response_that_changes_or_adds_something_is_refused` |
+| MF14 | an echoed byte that differs accepted | the same test |
+| MF15 | a different type in the response accepted | the same test |
+| MF16 | `PPS2` presence bit moved to bit 7 | `fidi_pps::the_presence_bits_are_5_6_7_for_pps1_pps2_pps3`, `parse_inverts_encode` |
+| MF17 | `nanos_ceil` rounds down | `fidi_pps::bwt_in_time_at_a_clock` |
+| MF18 | `ClockCycles::ceil` rounds down | `fidi_pps::the_etu_is_f_over_d_and_the_bit_rate_its_inverse` |
+| MF19 | `bit_rate` is `f F / D` | the same test |
+
+One mutation was dropped: an edit that left the line unchanged (it matched nothing), so it is not counted.
 
 ## Corrections from ISO/IEC 7816
 
