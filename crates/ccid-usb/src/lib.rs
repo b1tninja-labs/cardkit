@@ -19,6 +19,9 @@
 //!   `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` lists.
 //!   [`Error`] says why a command failed.
 //!
+//! * [`parameters_from_atr`] and [`Reader::set_parameters_from_atr`] derive the T=0 / T=1 `SetParameters`
+//!   structure from a parsed ATR and send it unless the reader negotiates by itself.
+//!
 //! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
 //! T=0 and T=1 engine (ISO/IEC 7816-3:2006 clauses 10 and 11) and is refused with
 //! [`SetupError::UnsupportedExchangeLevel`]. ICCD readers are refused with
@@ -28,6 +31,7 @@
 #[cfg(test)]
 extern crate std;
 
+mod atr_params;
 mod bulk;
 mod error;
 mod info;
@@ -35,8 +39,12 @@ mod queue;
 mod reader;
 mod slots;
 
+pub use atr_params::{AtrParametersError, FiDiChoice, parameters_from_atr, select_protocol};
 pub use bulk::{UsbBulk, UsbControl, UsbControlIn, UsbInterrupt};
 pub use error::{Error, SetupError};
 pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
-pub use reader::{Completed, DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader, SlotReport};
+pub use reader::{
+    AtrParametersOutcome, Completed, DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader,
+    SlotReport,
+};
 pub use slots::{ChangedSlots, SlotEvent, SlotTracker};
