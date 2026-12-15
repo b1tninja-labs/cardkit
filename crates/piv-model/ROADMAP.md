@@ -45,9 +45,13 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | Data model number `0x10`, version `0x01` | P1 §3.1.1; App. A | `wire::data_model_numbers` |
 | [ok] | GENERATE response: tag `86` L 65 or 97; tags `7F49`, `81`, `82`, `AC` | P2 §3.3.2 Tables 11 to 13 | `wire::generate_ec_response_point_tag_and_length` |
 | [ok] | ECDH on `9D`: P1 `11`, P2 `9D`, point in tag `85`, 32-byte shared secret | P2 App. A.5.2.1.1 | `wire::ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85` |
-| [open] | Retry counter and number-of-unblocks columns of Table 4 | P1 Table 4 (cells ambiguous in both extractions) | none |
-| [open] | Container minimum capacities and "Max. Bytes" columns | P1 Table 8, Tables 9 to 44 (footnote digits glued to numbers) | none |
-| [open] | Which commands are available on the contactless interface | P2 Table 2 | none |
+| [ok] | Retry counter ("10 or lower" for `00`, `80`, `96`, `97`; "Issuer Specific" for `81`, `98`) and number of unblocks ("Platform Specific" for `00`, "Issuer Specific" for the rest). Read from the raw extraction, where the rows of `96`, `97`, `98` are contiguous; the `-layout` extraction shifts them. Table 4 prints "Issuer Specific" for `98` while P2 §3.2.1 footnote 7 says the pairing code has no retry counter: the crate returns Table 4 and does not reconcile the two | P1 Table 4; P2 §3.2.1 fn 7 | `references::auth_reference_retry_and_unblock_cells` |
+| [ok] | Container minimum capacities of all 36 containers, keyed by container ID | P1 Table 8 | `containers::every_capacity_of_table_8_matches` |
+| [ok] | Elements of every container (tag, type, "Max. Bytes", "0 or N", optional or conditional, recommended-length footnote). The glued digits are separable in the PDF: a footnote marker is a 6.5 pt run, a figure a 10 pt run, read with a text-run extractor (`pypdf` visitor). Table 8 cells carry no marker. `185619` is 1856, `281618` is 2816, `400020` is 4000, `1270421` is 12704, `710030` is 7100, and Table 20 "124" is 1 | P1 Tables 9 to 44 | `containers::element_tables_9_to_15_match`, `containers::element_tables_19_to_44_match` |
+| [unread] | Tables 39 and 40 print "1856Error! Bookmark not defined." where the footnote marker belongs: the figure 1856 is clean, whether it is a recommended length is not stated, so `MaxBytesNote::Unread` | P1 Tables 39, 40 | `containers::element_tables_19_to_44_match` |
+| [ok] | Capacity equals the sum of element maxima for the CCC, CHUID, four certificates and retired certificates, and does not for Fingerprints (4006 against 4000) and Key History (128 against 120): a cross-check that no digit is mis-split, constructed, not a rule of the standard | P1 Tables 8 to 20, 43 | `containers::capacity_equals_the_element_sum_where_the_tables_agree` |
+| [ok] | EDC is the last element, type LRC, length 0, at most one per container (constructed from the tables) | P1 Tables 9 to 44; note after Table 10 | `containers::error_detection_code_is_last_and_empty` |
+| [ok] | Contactless column: SELECT, GET DATA yes; VERIFY "SM or VCI" (Note 1); CHANGE REFERENCE DATA VCI; RESET RETRY COUNTER, PUT DATA, GENERATE ASYMMETRIC KEY PAIR no (answered `6A 81`); GENERAL AUTHENTICATE yes after a VCI for PIN or OCC keys (Note 2). Contact is yes for all. Key establishment is not a row of Table 2 (`None`) | P2 §3, Table 2, Notes 1, 2 | `status::contactless_availability_of_table_2` |
 | [open] | Secure messaging protocol, cipher suites, CVC format | P2 §4 | none (out of scope) |
 | [open] | Part 3 client API names and return codes | SP 800-73-5 Part 3 (not read) | none |
 | [ok] | Build and test on the 1.85 toolchain | `docs/msrv.md` | `cargo +1.85.0 test -p piv-model` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
@@ -98,6 +102,16 @@ below made at least one test fail.
 - `EXPONENTIATION` `85` changed to `81`; `CERT_INFO` `71` changed to `72`: `ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85`,
   `certificate_object_tags_in_order`.
 - `DATA_MODEL_NUMBER` changed: `data_model_numbers`.
+- `CHUID` capacity 2881 changed to 2916: `every_capacity_of_table_8_matches`, `capacity_equals_the_element_sum_where_the_tables_agree`.
+- EDC max changed from 0 to 1: `error_detection_code_is_last_and_empty`, `element_tables_9_to_15_match`.
+- Fingerprints capacity 4006 changed to 4000: the same two tests.
+- `keysWithOffCardCerts` max 1 changed to 124 (the glued reading): `capacity_equals_the_element_sum_where_the_tables_agree`,
+  `element_tables_19_to_44_match`.
+- Retired certificates 19 and 20 given the recommended note instead of unread: `element_tables_19_to_44_match`.
+- MSCUID made mandatory in the retired certificate tables: `element_tables_19_to_44_match`.
+- `RetryLimit` of `97` changed to Issuer Specific; `Unblocks` Platform Specific moved off `00`:
+  `auth_reference_retry_and_unblock_cells`.
+- VERIFY contactless changed from SM or VCI to VCI: `contactless_availability_of_table_2`.
 - PUK contactless made VCI; `9B` contactless made Always; Fingerprints contact access made Always:
   `auth_reference_kinds_and_conditions`, `key_security_conditions`, `every_row_of_tables_2_and_3_matches`.
 

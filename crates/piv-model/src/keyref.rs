@@ -190,10 +190,33 @@ pub enum AuthKind {
     PairingCode,
 }
 
+/// The "Retry Counter Value" cell of Table 4.
+///
+/// SP 800-73-5 Part 1 §5.1, Table 4. FIPS 201 allows no more than 10 consecutive activation retries;
+/// "Issuers MAY further restrict the maximum retry limit to a lower value".
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RetryLimit {
+    /// "10 or lower".
+    TenOrLower,
+    /// "Issuer Specific".
+    IssuerSpecific,
+}
+
+/// The "Number of Unblocks" cell of Table 4.
+///
+/// SP 800-73-5 Part 1 §5.1, Table 4.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Unblocks {
+    /// "Platform Specific" (the Global PIN, whose unblocking is the platform's).
+    PlatformSpecific,
+    /// "Issuer Specific".
+    IssuerSpecific,
+}
+
 /// An authentication data reference: the P2 of VERIFY, CHANGE REFERENCE DATA and RESET RETRY COUNTER.
 ///
-/// SP 800-73-5 Part 1 §5.1, Table 4; Part 2 §3.2.1. The retry counter and number-of-unblocks columns of
-/// Table 4 are ambiguous in the extracted text and are not modelled.
+/// SP 800-73-5 Part 1 §5.1, Table 4; Part 2 §3.2.1. The retry counter and number-of-unblocks columns are
+/// [`AuthRef::retry_limit`] and [`AuthRef::unblocks`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AuthRef(u8);
 
@@ -267,6 +290,32 @@ impl AuthRef {
             0x00 | 0x80 => (Access::Always, Access::Vci),
             0x81 => (Access::Always, Access::Never),
             _ => (Access::Always, Access::SecureMessaging),
+        }
+    }
+
+    /// The "Retry Counter Value" of Table 4: "10 or lower" for the two PINs and the two OCC references,
+    /// "Issuer Specific" for the PUK and the pairing code.
+    ///
+    /// SP 800-73-5 Part 1 §5.1, Table 4. The standard prints "Issuer Specific" in the pairing code row,
+    /// while Part 2 §3.2.1 footnote 7 says "There is no retry counter associated with the pairing
+    /// code"; this method returns what Table 4 prints and does not reconcile the two.
+    #[must_use]
+    pub const fn retry_limit(self) -> RetryLimit {
+        match self.0 {
+            0x00 | 0x80 | 0x96 | 0x97 => RetryLimit::TenOrLower,
+            _ => RetryLimit::IssuerSpecific,
+        }
+    }
+
+    /// The "Number of Unblocks" of Table 4: "Platform Specific" for the Global PIN, "Issuer Specific" for
+    /// every other reference.
+    ///
+    /// SP 800-73-5 Part 1 §5.1, Table 4.
+    #[must_use]
+    pub const fn unblocks(self) -> Unblocks {
+        match self.0 {
+            0x00 => Unblocks::PlatformSpecific,
+            _ => Unblocks::IssuerSpecific,
         }
     }
 }
