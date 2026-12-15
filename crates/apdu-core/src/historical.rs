@@ -11,6 +11,7 @@
 //! formats, country and issuer data and the content of the other data objects are not decoded.
 
 use crate::StatusWord;
+use crate::fcp::LifeCycle;
 
 /// What the first historical byte says about the format of the rest.
 ///
@@ -73,6 +74,21 @@ pub struct CompactObject<'a> {
     pub value: &'a [u8],
 }
 
+/// A country indicator: a country code of three quartets and the national data that follows.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.1, Table 84 ("a country code (three quartets with values from '0' to
+/// '9', see ISO 3166-1) followed by subsequent data (at least one quartet) ... odd number of quartets"). What the
+/// country code means is ISO 3166-1, which is not read here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountryIndicator<'a> {
+    /// The three decimal digits of the country code as a number, 0 to 999.
+    pub code: u16,
+    /// The quartet after the code (bits 4 to 1 of the second byte), the first of the national data.
+    pub first_national_quartet: u8,
+    /// The remaining national data bytes.
+    pub rest: &'a [u8],
+}
+
 /// What a compact header names, by the assignments of §8.1.1.2 and §8.1.1.3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectKind {
@@ -94,6 +110,32 @@ pub enum ObjectKind {
     StatusIndicator,
     /// Any other header: not assigned in the text read.
     Other,
+}
+
+impl<'a> CompactObject<'a> {
+    /// Reads a `1Y` object as a country indicator: `None` for another header, for fewer than two value bytes, or
+    /// when a quartet of the country code is not a decimal digit. A `2Y` issuer identification number is
+    /// ISO/IEC 7812-1, which is not read here, and stays raw.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §8.1.1.2.1.
+    #[must_use]
+    pub fn country_indicator(&self) -> Option<CountryIndicator<'a>> {
+        if self.header & 0xF0 != 0x10 {
+            return None;
+        }
+        let [b0, b1, rest @ ..] = self.value else {
+            return None;
+        };
+        let digits = [b0 >> 4, b0 & 0x0F, b1 >> 4];
+        if digits.iter().any(|&d| d > 9) {
+            return None;
+        }
+        Some(CountryIndicator {
+            code: u16::from(digits[0]) * 100 + u16::from(digits[1]) * 10 + u16::from(digits[2]),
+            first_national_quartet: b1 & 0x0F,
+            rest,
+        })
+    }
 }
 
 impl CompactObject<'_> {
@@ -122,10 +164,21 @@ impl CompactObject<'_> {
 /// (a one-byte indicator has no SW1-SW2, a two-byte one has no LCS).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusIndicator {
-    /// Card life cycle status byte (interpreted by §5.3.3.2, Table 13, not read here).
+    /// Card life cycle status byte, raw ([`StatusIndicator::life_cycle`] reads it by §5.3.3.2, Table 13).
     pub lcs: Option<u8>,
     /// Processing status bytes.
     pub sw: Option<StatusWord>,
+}
+
+impl StatusIndicator {
+    /// The life cycle status byte read by Table 13; `00` is [`LifeCycle::NoInformation`] ("the status is not
+    /// reported").
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §8.1.1.3, §5.3.3.2.
+    #[must_use]
+    pub fn life_cycle(&self) -> Option<LifeCycle> {
+        self.lcs.map(LifeCycle::from_byte)
+    }
 }
 
 /// The third software function table (command chaining, length fields and logical channels).
@@ -353,7 +406,7 @@ pub enum WriteBehaviour {
 /// The second software function table, the data coding byte.
 ///
 /// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 87. The same byte may be the second byte of the
-/// file control parameter of tag `82` (Table 12), which is not parsed here.
+/// file control parameter of tag `82` (Table 12), which [`FileDescriptor`](crate::FileDescriptor) reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DataCodingByte(pub u8);
 
