@@ -4,9 +4,11 @@
 //! Source: ISO/IEC 7816-4:2005 §8.1.1.1 to §8.1.1.4, read through the `primarysource` ISO
 //! collection on 2026-12-15. The text of Table 83 and of the prose extracted cleanly. Tables 85 to
 //! 88 (card service data, the three software function tables) extracted with their bit rows in
-//! order but Table 88 has run-together cells in its channel rows, so only its two leading bits are
-//! decoded here ([`CardCapabilities`]); the rest are returned raw. Proprietary formats and the
-//! content of each data object are not decoded.
+//! order. Table 88 prints its two channel-assignment rows with one cell blank and the other set; the
+//! extracted text lost which cell, and the page's content stream (double space in the bit string)
+//! settles it: by the card is bit 5, by the interface device is bit 4. Tables 85 to 88 are decoded
+//! ([`CardServiceData`], [`SelectionMethods`], [`DataCodingByte`], [`CardCapabilities`]). Proprietary
+//! formats, country and issuer data and the content of the other data objects are not decoded.
 
 use crate::StatusWord;
 
@@ -126,15 +128,48 @@ pub struct StatusIndicator {
     pub sw: Option<StatusWord>,
 }
 
-/// The first two bits of the third software function table.
+/// The third software function table (command chaining, length fields and logical channels).
 ///
-/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 88 (bit 8: command chaining; bit 7: extended Lc
-/// and Le fields). The logical-channel bits are not decoded: their rows ran together in the
-/// extracted text.
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 88: bit 8 command chaining (§5.1.1.1); bit 7
+/// extended Lc and Le fields (§5.1); bits 5 and 4 logical channel number assignment (§7.1.2);
+/// bits 3 to 1 maximum number of logical channels (§5.1.1, §5.1.1.2); bit 6 RFU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardCapabilities {
     /// The third software function table byte, raw.
     pub third_table: u8,
+}
+
+/// Who assigns the logical channel number, from bits 5 and 4 of the third software function table.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 88. Bit 5 set is "by the card", bit 4 set is "by
+/// the interface device", both clear is "no logical channel". The table does not say what both
+/// set means; both flags are reported as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelAssignment {
+    /// Bit 5: the card assigns the channel number.
+    pub by_card: bool,
+    /// Bit 4: the interface device assigns the channel number.
+    pub by_interface_device: bool,
+}
+
+impl ChannelAssignment {
+    /// Both bits clear: "no logical channel".
+    #[must_use]
+    pub const fn no_logical_channel(self) -> bool {
+        !self.by_card && !self.by_interface_device
+    }
+}
+
+/// The maximum number of logical channels the card announces.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 88: with bits 3, 2, 1 named `y`, `z`, `t`, "not
+/// all set to 1 means 4y+2z+t+1, i.e., from one to seven" and "y = z = t = 1 means eight or more".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaxChannels {
+    /// One to seven channels.
+    UpTo(u8),
+    /// Eight or more.
+    EightOrMore,
 }
 
 impl CardCapabilities {
@@ -149,6 +184,225 @@ impl CardCapabilities {
     pub const fn extended_lc_and_le(self) -> bool {
         self.third_table & 0x40 != 0
     }
+
+    /// Bits 5 and 4: who assigns the logical channel number (§7.1.2).
+    #[must_use]
+    pub const fn channel_assignment(self) -> ChannelAssignment {
+        ChannelAssignment {
+            by_card: self.third_table & 0x10 != 0,
+            by_interface_device: self.third_table & 0x08 != 0,
+        }
+    }
+
+    /// Bits 3 to 1: the maximum number of logical channels. The table gives this with the
+    /// assignment bits and does not say it is void when no logical channel is announced, so it is
+    /// decoded whatever bits 5 and 4 hold.
+    #[must_use]
+    pub const fn max_channels(self) -> MaxChannels {
+        let ytz = self.third_table & 0x07;
+        if ytz == 0x07 {
+            MaxChannels::EightOrMore
+        } else {
+            MaxChannels::UpTo(ytz + 1)
+        }
+    }
+
+    /// Bit 6, reserved for future use ("RFU" in Table 88), set.
+    #[must_use]
+    pub const fn rfu_bit_set(self) -> bool {
+        self.third_table & 0x20 != 0
+    }
+}
+
+/// How EF.DIR and EF.ATR are read, from the card service data byte.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.3, Table 85 (bits 4 to 2: `100` READ BINARY, `000` READ
+/// RECORD (S), `010` GET DATA, "any other value" reserved for future use).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirAtrAccess {
+    /// `100`: by READ BINARY (transparent structure).
+    ReadBinary,
+    /// `000`: by READ RECORD (S) (record structure).
+    ReadRecord,
+    /// `010`: by GET DATA (TLV structure).
+    GetData,
+    /// Any other value of bits 4 to 2, carried raw (0 to 7).
+    Reserved(u8),
+}
+
+/// The card service data byte (compact header `31`).
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.3, Table 85.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardServiceData(pub u8);
+
+impl CardServiceData {
+    /// Bit 8: application selection by full DF name.
+    #[must_use]
+    pub const fn select_by_full_df_name(self) -> bool {
+        self.0 & 0x80 != 0
+    }
+
+    /// Bit 7: application selection by partial DF name.
+    #[must_use]
+    pub const fn select_by_partial_df_name(self) -> bool {
+        self.0 & 0x40 != 0
+    }
+
+    /// Bit 6: BER-TLV data objects available in EF.DIR.
+    #[must_use]
+    pub const fn ber_tlv_in_ef_dir(self) -> bool {
+        self.0 & 0x20 != 0
+    }
+
+    /// Bit 5: BER-TLV data objects available in EF.ATR.
+    #[must_use]
+    pub const fn ber_tlv_in_ef_atr(self) -> bool {
+        self.0 & 0x10 != 0
+    }
+
+    /// Bits 4 to 2: how EF.DIR and EF.ATR are accessed.
+    #[must_use]
+    pub const fn dir_atr_access(self) -> DirAtrAccess {
+        match (self.0 >> 1) & 0x07 {
+            0b100 => DirAtrAccess::ReadBinary,
+            0b000 => DirAtrAccess::ReadRecord,
+            0b010 => DirAtrAccess::GetData,
+            other => DirAtrAccess::Reserved(other),
+        }
+    }
+
+    /// Bit 1: `0` is "card with MF", `1` is "card without MF"; true when the card has no MF.
+    #[must_use]
+    pub const fn card_without_mf(self) -> bool {
+        self.0 & 0x01 != 0
+    }
+}
+
+/// The first software function table (selection methods).
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 86.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectionMethods(pub u8);
+
+impl SelectionMethods {
+    /// Bit 8: DF selection by full DF name.
+    #[must_use]
+    pub const fn by_full_df_name(self) -> bool {
+        self.0 & 0x80 != 0
+    }
+
+    /// Bit 7: DF selection by partial DF name.
+    #[must_use]
+    pub const fn by_partial_df_name(self) -> bool {
+        self.0 & 0x40 != 0
+    }
+
+    /// Bit 6: DF selection by path.
+    #[must_use]
+    pub const fn by_path(self) -> bool {
+        self.0 & 0x20 != 0
+    }
+
+    /// Bit 5: DF selection by file identifier.
+    #[must_use]
+    pub const fn by_file_identifier(self) -> bool {
+        self.0 & 0x10 != 0
+    }
+
+    /// Bit 4: implicit DF selection.
+    #[must_use]
+    pub const fn implicit_df_selection(self) -> bool {
+        self.0 & 0x08 != 0
+    }
+
+    /// Bit 3: short EF identifier supported.
+    #[must_use]
+    pub const fn short_ef_identifier(self) -> bool {
+        self.0 & 0x04 != 0
+    }
+
+    /// Bit 2: record number supported.
+    #[must_use]
+    pub const fn record_number(self) -> bool {
+        self.0 & 0x02 != 0
+    }
+
+    /// Bit 1: record identifier supported.
+    #[must_use]
+    pub const fn record_identifier(self) -> bool {
+        self.0 & 0x01 != 0
+    }
+}
+
+/// The behaviour of write functions, from bits 7 and 6 of the data coding byte.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 87.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteBehaviour {
+    /// `00`: one-time write.
+    OneTime,
+    /// `01`: proprietary.
+    Proprietary,
+    /// `10`: write OR.
+    Or,
+    /// `11`: write AND.
+    And,
+}
+
+/// The second software function table, the data coding byte.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 87. The same byte may be the second byte of the
+/// file control parameter of tag `82` (Table 12), which is not parsed here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataCodingByte(pub u8);
+
+impl DataCodingByte {
+    /// Bit 8: EFs of TLV structure supported.
+    #[must_use]
+    pub const fn tlv_efs_supported(self) -> bool {
+        self.0 & 0x80 != 0
+    }
+
+    /// Bits 7 and 6: behaviour of the write functions.
+    #[must_use]
+    pub const fn write_behaviour(self) -> WriteBehaviour {
+        match (self.0 >> 5) & 0b11 {
+            0b00 => WriteBehaviour::OneTime,
+            0b01 => WriteBehaviour::Proprietary,
+            0b10 => WriteBehaviour::Or,
+            _ => WriteBehaviour::And,
+        }
+    }
+
+    /// Bits 4 to 1: the data unit size in quartets, "power of 2, e.g., 0001 = 2 quartets = one
+    /// byte, default value": `2^value`, from 1 to 32 768 quartets.
+    #[must_use]
+    pub const fn data_unit_quartets(self) -> u16 {
+        1 << (self.0 & 0x0F)
+    }
+
+    /// Bit 5: the value `FF` for the first byte of BER-TLV tag fields is valid (long private
+    /// tags, constructed encoding) when set, invalid (padding, default) when clear.
+    #[must_use]
+    pub const fn ff_is_valid_tag_start(self) -> bool {
+        self.0 & 0x10 != 0
+    }
+}
+
+/// The software function tables present in a card capabilities object: one, two or three,
+/// by header `71`, `72` or `73`.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7 ("either the first table, or the first two tables, or
+/// the three tables").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapabilityTables {
+    /// The first table (Table 86), always present.
+    pub selection_methods: SelectionMethods,
+    /// The second table (Table 87), present for headers `72` and `73`.
+    pub data_coding: Option<DataCodingByte>,
+    /// The third table (Table 88), present for header `73`.
+    pub capabilities: Option<CardCapabilities>,
 }
 
 /// Parsed historical bytes, borrowing from the input.
@@ -289,6 +543,50 @@ impl<'a> Historical<'a> {
                 (ObjectKind::CardCapabilities, [_, _, third]) => Some(CardCapabilities {
                     third_table: *third,
                 }),
+                _ => None,
+            }
+        })
+    }
+
+    /// The software function tables of the first card capabilities object whose length matches
+    /// its header (header `71` with one byte, `72` with two, `73` with three).
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7.
+    #[must_use]
+    pub fn capability_tables(&self) -> Option<CapabilityTables> {
+        self.objects().filter_map(Result::ok).find_map(|object| {
+            if object.kind() != ObjectKind::CardCapabilities {
+                return None;
+            }
+            match *object.value {
+                [first] => Some(CapabilityTables {
+                    selection_methods: SelectionMethods(first),
+                    data_coding: None,
+                    capabilities: None,
+                }),
+                [first, second] => Some(CapabilityTables {
+                    selection_methods: SelectionMethods(first),
+                    data_coding: Some(DataCodingByte(second)),
+                    capabilities: None,
+                }),
+                [first, second, third] => Some(CapabilityTables {
+                    selection_methods: SelectionMethods(first),
+                    data_coding: Some(DataCodingByte(second)),
+                    capabilities: Some(CardCapabilities { third_table: third }),
+                }),
+                _ => None,
+            }
+        })
+    }
+
+    /// The card service data byte (header `31`, one byte), if present.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §8.1.1.2.3, Table 85.
+    #[must_use]
+    pub fn card_service_data(&self) -> Option<CardServiceData> {
+        self.objects().filter_map(Result::ok).find_map(|object| {
+            match (object.kind(), object.value) {
+                (ObjectKind::CardServiceData, [byte]) => Some(CardServiceData(*byte)),
                 _ => None,
             }
         })

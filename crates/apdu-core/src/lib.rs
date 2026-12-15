@@ -24,6 +24,8 @@
 //! * [`t1`] is the T=1 block framing of ISO/IEC 7816-3:2006 §11: [`t1::Block`], the classified
 //!   protocol control byte [`t1::Pcb`], the LRC, and the protocol parameters [`t1::Params`] read from
 //!   an [`Atr`]. It is bytes in and bytes out; the state machine is in `apdu-exchange`.
+//! * [`Instruction`] and [`ins_kind`] name the interindustry commands of ISO/IEC 7816-4:2005 Table 4, and
+//!   [`StatusWord::specific`] names the rows of Table 6 ([`Specific`]).
 //! * [`Historical`] reads the structure of the historical bytes of an [`Atr`] (ISO/IEC 7816-4:2005 §8.1.1).
 //! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
 //!   protocols, historical bytes and the check byte.
@@ -55,7 +57,9 @@ mod envelope;
 mod error;
 mod get_response;
 mod historical;
+mod ins;
 mod response;
+mod specific;
 mod status;
 pub mod t1;
 
@@ -78,8 +82,11 @@ pub use envelope::{
 pub use error::Error;
 pub use get_response::{GET_RESPONSE_INS, get_response, get_response_for, reissue_with_exact_le};
 pub use historical::{
-    CardCapabilities, Category, CompactObject, Historical, HistoricalError, ObjectKind,
-    StatusIndicator,
+    CapabilityTables, CardCapabilities, CardServiceData, Category, ChannelAssignment,
+    CompactObject, DataCodingByte, DirAtrAccess, Historical, HistoricalError, MaxChannels,
+    ObjectKind, SelectionMethods, StatusIndicator, WriteBehaviour,
 };
+pub use ins::{DefinedIn, InsKind, Instruction, ins_data_is_ber_tlv, ins_kind};
 pub use response::Response;
+pub use specific::Specific;
 pub use status::{StatusClass, StatusWord, Validity};
