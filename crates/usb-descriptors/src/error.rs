@@ -156,6 +156,41 @@ pub enum Issue {
         /// Endpoint descriptors found in the interface's run.
         found: usize,
     },
+    /// A `bcdUSB` nibble is above 9, so the field is not binary-coded decimal. The field is
+    /// 0xJJMN: two digits, then one, then one. USB 2.0 §9.6.1, §9.6.2 Table 9-9.
+    BcdUsbNotBcd {
+        /// The value found.
+        value: u16,
+    },
+    /// The `Device_Qualifier` `bcdUSB` is below 0200h; it "must be at least 2.0". USB 2.0
+    /// §9.6.2.
+    QualifierBcdUsbBelow2_0 {
+        /// The value found.
+        value: u16,
+    },
+    /// An Interface Association's `bFunctionClass` is zero, which "is not allowed in this
+    /// descriptor". USB 3.2 §9.6.4 Table 9-24.
+    AssociationFunctionClassZero {
+        /// `bFirstInterface` of the association, to tell several apart.
+        first_interface: u8,
+    },
+    /// An interface number in an association's range has no interface descriptor in the
+    /// configuration, so the associated interfaces are not a contiguous set. USB 3.2 §9.6.4.
+    AssociationInterfaceMissing {
+        /// `bFirstInterface` of the association.
+        first_interface: u8,
+        /// The number in the range that is absent. Wider than a byte because
+        /// `bFirstInterface + bInterfaceCount` can pass 255.
+        number: u16,
+    },
+    /// An interface in an association's range is described before the association; the
+    /// association "must be located before" the interfaces it associates. USB 3.2 §9.6.4.
+    AssociationFollowsInterface {
+        /// `bFirstInterface` of the association.
+        first_interface: u8,
+        /// The interface number found ahead of the association.
+        number: u8,
+    },
 }
 
 #[cfg(test)]
