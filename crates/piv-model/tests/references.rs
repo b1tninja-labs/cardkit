@@ -189,3 +189,19 @@ fn auth_reference_retry_and_unblock_cells() {
         assert_eq!(a.unblocks(), unblocks, "{v:#04X}");
     }
 }
+
+/// Part 2 §3.2.1 footnote 7 against Part 1 Table 4: both statements are kept. Table 4 prints "Issuer
+/// Specific" for the pairing code; the footnote says it has no retry counter; §3.2.1.3 answers a wrong
+/// pairing code with `63 00`.
+#[test]
+fn pairing_code_has_no_retry_counter_while_table_4_prints_issuer_specific() {
+    use piv_model::RetryLimit;
+    for v in [0x00, 0x80, 0x81, 0x96, 0x97] {
+        assert!(AuthRef::new(v).unwrap().has_retry_counter(), "{v:#04X}");
+    }
+    assert!(!AuthRef::PAIRING_CODE.has_retry_counter());
+    assert_eq!(
+        AuthRef::PAIRING_CODE.retry_limit(),
+        RetryLimit::IssuerSpecific
+    );
+}

@@ -7,7 +7,7 @@ headers of Part 2. `#![no_std]`, no allocation, no dependencies, no I/O.
 Specification: `docs/design/piv-model.md`. Every public item cites the standard by section in its doc comment, in
 the form `SP 800-73-5 Part 1 §4.2, Table 3`. Obligations and their tests: `ROADMAP.md`.
 
-Not here: a TLV codec, secure messaging (Part 2 §4), the client API's behaviour (Part 3: only its entry-point names, return codes and two templates are here, in
+Not here: a TLV codec, the secure messaging protocol (Part 2 §4; its constants are in `secure_messaging`), the client API's behaviour (Part 3: only its entry-point names, return codes and two templates are here, in
 `client`), biometric formats,
 FIPS 201 policy.
 
@@ -16,22 +16,29 @@ FIPS 201 policy.
 - Nothing of Part 1 Tables 4 and 8 to 44 is left out any more. The glued footnote digits of the text extraction
   (`185619`) are separate runs of text in the PDF (6.5 pt markers, 10 pt figures) and were read that way; see
   `ROADMAP.md`. One cell stays `MaxBytesNote::Unread`: the footnote marker of the certificate row of Tables 39 and
-  40 is the text "Error! Bookmark not defined.", so the standard's own text does not say there whether 1856 is a
-  recommended length.
+  40 is a bold Word field error ("Error! Bookmark not defined."; Table 38 has a plain `28`), so the standard does
+  not say there whether 1856 is a recommended length. That is settled as unreadable in the source.
 - Table 4 prints "Issuer Specific" as the retry counter of the pairing code (`98`), while Part 2 §3.2.1 footnote 7
-  says it has no retry counter. `AuthRef::retry_limit` returns what Table 4 prints.
+  says it has no retry counter. `AuthRef::retry_limit` returns what Table 4 prints and `AuthRef::has_retry_counter`
+  what the footnote says; the standard does not say which governs.
+- Cross-references in the standard that point at the wrong table: Part 2 §3.2.1.3 "Part 1, Table 4a" (none exists),
+  Part 2 §4.1.5 "Table 15" (Table 19 is meant), Part 3 §3.4.2 "Part 1, Table 7" for the mechanism (Table 6).
+- Not derived from any printed sentence, kept as constructed arithmetic: three-key Triple DES as 192 bits and a
+  48-byte P-384 coordinate (`ROADMAP.md`, `[unread]`).
+- The secure messaging protocol (steps, KDF `OtherInfo`, CMAC, AES, ECDH) is not here; `secure_messaging` holds the
+  constants of Part 2 §4 only.
 - Part 1 Table 19 prints "Max. Bytes 12" for the Discovery AID element while §3.3.2 shows `4F 0B` (11 bytes). The
   crate follows §3.3.2 (`DISCOVERY_AID_LEN`).
-- The check marks of Part 1 Table 1 (PIN Usage Policy) are not recoverable from the text. The twelve first-byte
-  values are; `PinUsagePolicy::first_byte_in_table_1` checks them and nothing says what each means beyond §3.3.2.
-- Part 3 prints return codes by name only; none has a number here. Its text extraction displaces the `PIV_OK` of
-  `pivConnect` and the return codes of `pivPutData`; both are taken as the lists of those entry points. Part 3's
-  cross-references to "Part 1, Table 7" for the mechanism of `pivGenerateKeyPair` and "Part 2, Table 3" for the
-  application properties are not followed.
+- The check marks of Part 1 Table 1 (PIN Usage Policy) are Wingdings glyphs that neither text extraction keeps. They
+  were read from the PDF by x position and every row agrees with the bit meanings of §3.3.2; `tests/wire.rs`
+  carries the transcription.
+- Part 3 prints return codes by name only; none has a number here. Its `-layout` text extraction displaces the
+  `PIV_OK` of `pivConnect` and the return codes of `pivPutData`; the raw extraction prints them in place and the lists
+  are read from it. Part 3's cross-references are not followed (see above for the one that is wrong).
 
 ## Mutation log
 
-The full list is in `ROADMAP.md`. This crate's mutations are not numbered; the Part 3 ones added with the `client`
+The full list is in `ROADMAP.md`, including the 2026-12 round (secure messaging constants, Table 1, `has_retry_counter`, the Part 3 lists, 3DES key size). This crate's mutations are not numbered; the Part 3 ones added with the `client`
 module (no earlier id exists to continue from) are the eleven at the end of that list: each was applied to
 `src/client.rs` alone, `cargo test -p piv-model --test client` was run, the failing tests were noted, and the file was
 restored (`diff` against a copy confirmed it).
