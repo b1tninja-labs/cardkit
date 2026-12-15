@@ -197,6 +197,16 @@ pub enum Error<E> {
     /// After a control ABORT and a Bulk-OUT Abort, no `RDR_to_PC_SlotStatus` with the Abort's
     /// `bSeq` arrived within the bound. CCID 1.1 §5.3.1.
     AbortNotAcknowledged,
+    /// The descriptor says the reader lists no clock frequencies (`bNumClockSupported` 00h) or no
+    /// data rates (`bNumDataRatesSupported` 00h), so the request is not sent: CCID 1.1 §5.3.2,
+    /// §5.3.3 ("does not have to support this request").
+    ListNotAdvertised,
+    /// The data stage of `GET_CLOCK_FREQUENCIES` or `GET_DATA_RATES` is not a whole number of
+    /// double-words. CCID 1.1 §5.3.2, §5.3.3 ("an array of double-words").
+    ListLength {
+        /// The bytes that arrived.
+        received: usize,
+    },
 }
 
 impl<E: fmt::Display> fmt::Display for Error<E> {
@@ -266,6 +276,12 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             }
             Self::EmptyChainBlock => f.write_str("a continuing response block carried no data"),
             Self::AbortNotAcknowledged => f.write_str("the Abort was not acknowledged"),
+            Self::ListNotAdvertised => {
+                f.write_str("the descriptor advertises no such list (count 00h)")
+            }
+            Self::ListLength { received } => {
+                write!(f, "list of {received} bytes is not whole double-words")
+            }
         }
     }
 }

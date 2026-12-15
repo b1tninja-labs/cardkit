@@ -9,7 +9,7 @@ use ccid_proto::{
 
 use crate::{
     ApduLevel, Error, ReaderInfo, SetupError, SlotEvent, SlotTracker, UsbBulk, UsbControl,
-    UsbInterrupt,
+    UsbControlIn, UsbInterrupt,
 };
 
 /// The default bound on time extensions per command. The bound is this crate's; CCID 1.1 §6.2.6
@@ -20,6 +20,16 @@ pub const DEFAULT_MAX_TIME_EXTENSIONS: u32 = 32;
 /// this crate's; CCID 1.1 §5.3.1 says the host discards responses of the aborted slot until the
 /// matching `RDR_to_PC_SlotStatus` arrives.
 const ABORT_DISCARD_LIMIT: u32 = 4;
+
+/// `bmRequestType` of `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES`: 10100001b, device to host,
+/// class request, interface recipient. CCID 1.1 §5.3.2, §5.3.3.
+const LIST_BM_REQUEST_TYPE: u8 = 0xA1;
+/// `bRequest` of `GET_CLOCK_FREQUENCIES`. CCID 1.1 §5.3, Table 5.3-1.
+const GET_CLOCK_FREQUENCIES: u8 = 0x02;
+/// `bRequest` of `GET_DATA_RATES`. CCID 1.1 §5.3, Table 5.3-1.
+const GET_DATA_RATES: u8 = 0x03;
+/// Bytes per list element: a double-word. CCID 1.1 §5.3.2, §5.3.3.
+const LIST_ELEMENT: usize = 4;
 
 /// `wLevelParameter` of `PC_to_RDR_XfrBlock` at extended APDU level: the APDU begins and ends in
 /// this command. CCID 1.1 §6.1.4.
@@ -758,6 +768,100 @@ impl<U: UsbInterrupt> Reader<'_, U> {
             return Ok(None);
         };
         Ok(Some(self.slots.apply(&message)))
+    }
+}
+
+impl<U: UsbControlIn> Reader<'_, U> {
+    /// Reads the clock frequencies the reader can be set to, in kHz, with the class request
+    /// `GET_CLOCK_FREQUENCIES` (CCID 1.1 §5.3.2). Returns how many entries were written to `out`.
+    ///
+    /// The request asks for `bNumClockSupported` double-words (`wLength` = that count times 4,
+    /// `wValue` 0000h, `wIndex` the interface). Nothing is sent when the descriptor says 00h
+    /// (the request need not be supported), when `out` has fewer entries than the descriptor
+    /// announces, or when the scratch buffer cannot hold the data stage. Elements are decoded
+    /// little endian (USB 2.0 §8.1; CCID 1.1 names no order for these arrays). A reader that
+    /// sends fewer elements than announced yields fewer entries; that tolerance is this crate's.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ListNotAdvertised`], [`Error::ResponseTooLarge`] (`out` too short),
+    /// [`Error::BufferTooSmall`] (scratch), [`Error::ListLength`] (not whole double-words),
+    /// [`Error::TransportLength`], or [`Error::Transport`] (including a stalled request).
+    pub fn clock_frequencies_khz(&mut self, out: &mut [u32]) -> Result<usize, Error<U::Error>> {
+        self.read_list(
+            GET_CLOCK_FREQUENCIES,
+            usize::from(self.info.num_clocks_supported),
+            out,
+        )
+    }
+
+    /// Reads the data rates the reader can be set to, in bits per second, with the class request
+    /// `GET_DATA_RATES` (CCID 1.1 §5.3.3). Same rules as
+    /// [`clock_frequencies_khz`](Self::clock_frequencies_khz), with `bNumDataRatesSupported`.
+    ///
+    /// # Errors
+    ///
+    /// As [`clock_frequencies_khz`](Self::clock_frequencies_khz).
+    pub fn data_rates_bps(&mut self, out: &mut [u32]) -> Result<usize, Error<U::Error>> {
+        self.read_list(
+            GET_DATA_RATES,
+            usize::from(self.info.num_data_rates_supported),
+            out,
+        )
+    }
+
+    fn read_list(
+        &mut self,
+        request: u8,
+        count: usize,
+        out: &mut [u32],
+    ) -> Result<usize, Error<U::Error>> {
+        if count == 0 {
+            return Err(Error::ListNotAdvertised);
+        }
+        let wanted = count * LIST_ELEMENT;
+        if out.len() < count {
+            return Err(Error::ResponseTooLarge {
+                needed: wanted,
+                capacity: out.len() * LIST_ELEMENT,
+            });
+        }
+        if self.scratch.len() < wanted {
+            return Err(Error::BufferTooSmall {
+                needed: wanted,
+                capacity: self.scratch.len(),
+            });
+        }
+        // wLength is at most 255 * 4, so it fits 16 bits.
+        let length = u16::try_from(wanted).unwrap_or(u16::MAX).to_le_bytes();
+        let interface = u16::from(self.info.interface_number).to_le_bytes();
+        let setup = [
+            LIST_BM_REQUEST_TYPE,
+            request,
+            0,
+            0,
+            interface[0],
+            interface[1],
+            length[0],
+            length[1],
+        ];
+        let buf = &mut self.scratch[..wanted];
+        let got = self.usb.control_in(setup, buf).map_err(Error::Transport)?;
+        if got > wanted {
+            return Err(Error::TransportLength {
+                reported: got,
+                capacity: wanted,
+            });
+        }
+        if got % LIST_ELEMENT != 0 {
+            return Err(Error::ListLength { received: got });
+        }
+        let mut n = 0;
+        for (slot, word) in out.iter_mut().zip(buf[..got].chunks_exact(LIST_ELEMENT)) {
+            *slot = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+            n += 1;
+        }
+        Ok(n)
     }
 }
 
