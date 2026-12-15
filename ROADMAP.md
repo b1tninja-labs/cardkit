@@ -9,12 +9,12 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 
 | Crate | Source | Roadmap | `[ok]` | `[unread]` | `[open]` | Tests |
 |---|---|---|---|---|---|---|
-| `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 51 | 10 | 6 | 75 |
-| `ccid-proto` | USB CCID 1.1 §6 | `crates/ccid-proto/ROADMAP.md` | 69 | 4 | 15 | 70 |
-| `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 38 | 2 | 5 | 68 |
+| `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 54 | 10 | 3 | 89 |
+| `ccid-proto` | USB CCID 1.1 §6 | `crates/ccid-proto/ROADMAP.md` | 70 | 4 | 14 | 70 |
+| `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 44 | 3 | 2 | 76 |
 | `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 35 | 4 | 11 | 91 |
-| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 29 | 5 | 7 | 54 |
-| `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 40 | 1 | 13 | 63 |
+| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 29 | 6 | 6 | 64 |
+| `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 51 | 1 | 12 | 93 |
 
 ## Across the crates
 
