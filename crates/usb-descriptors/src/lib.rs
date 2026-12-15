@@ -22,6 +22,7 @@ mod config;
 mod device;
 mod endpoint;
 mod error;
+mod iccd;
 mod iface;
 mod raw;
 mod string;
@@ -39,6 +40,7 @@ pub use config::{
 pub use device::{DeviceDescriptor, DeviceQualifier};
 pub use endpoint::{Direction, EndpointDescriptor, IntervalRule, Speed, TransferType};
 pub use error::{Error, Issue, Kind, TotalLengthProblem};
+pub use iccd::IccdViolation;
 pub use iface::{InterfaceAssociation, InterfaceDescriptor};
 pub use raw::{RawDescriptor, RawDescriptors};
 pub use string::StringDescriptor;

@@ -2,6 +2,12 @@
 
 use crate::{DescriptorType, Issue, Kind};
 
+/// True when every nibble of `bcd` is a decimal digit. USB 2.0 §9.6.1 gives `bcdUSB` as
+/// "0xJJMN", a binary-coded decimal number.
+fn is_bcd(bcd: u16) -> bool {
+    (0..4).all(|i| (bcd >> (4 * i)) & 0xF <= 9)
+}
+
 view! {
     /// Standard device descriptor, 18 bytes. USB 2.0 §9.6.1 Table 9-8.
     ///
@@ -38,12 +44,16 @@ impl DeviceDescriptor<'_> {
         num_configurations: u8 = u8_at @ 17;
     }
 
-    /// Soft checks from USB 2.0 §9.6.1: `bMaxPacketSize0` in {8, 16, 32, 64}, and a zero
-    /// sub-class when the class is zero.
+    /// Soft checks from USB 2.0 §9.6.1: `bMaxPacketSize0` in {8, 16, 32, 64}, a zero
+    /// sub-class when the class is zero, and `bcdUSB` made of decimal digits.
+    ///
+    /// No lower bound is put on `bcdUSB`: a full-speed device may legitimately report 1.1.
     pub fn issues(&self) -> impl Iterator<Item = Issue> + use<> {
         let mps = self.max_packet_size0();
         let sub = self.device_sub_class();
+        let bcd = self.bcd_usb();
         [
+            (!is_bcd(bcd)).then_some(Issue::BcdUsbNotBcd { value: bcd }),
             (!matches!(mps, 8 | 16 | 32 | 64)).then_some(Issue::MaxPacketSize0 { value: mps }),
             (self.device_class() == 0 && sub != 0)
                 .then_some(Issue::SubClassWithoutClass { sub_class: sub }),
@@ -76,11 +86,17 @@ impl DeviceQualifier<'_> {
         reserved: u8 = u8_at @ 9;
     }
 
-    /// Soft check: `bReserved` must be zero. USB 2.0 §9.6.2.
+    /// Soft checks: `bcdUSB` at least 0200h and made of decimal digits, and `bReserved` zero.
+    /// USB 2.0 §9.6.2.
     pub fn issues(&self) -> impl Iterator<Item = Issue> + use<> {
         let r = self.reserved();
-        (r != 0)
-            .then_some(Issue::QualifierReservedNonZero { value: r })
-            .into_iter()
+        let bcd = self.bcd_usb();
+        [
+            (bcd < 0x0200).then_some(Issue::QualifierBcdUsbBelow2_0 { value: bcd }),
+            (!is_bcd(bcd)).then_some(Issue::BcdUsbNotBcd { value: bcd }),
+            (r != 0).then_some(Issue::QualifierReservedNonZero { value: r }),
+        ]
+        .into_iter()
+        .flatten()
     }
 }

@@ -239,6 +239,54 @@ impl<'a> Configuration<'a> {
         }
     }
 
+    /// Soft checks on every Interface Association in the configuration, in descriptor order:
+    /// `bFunctionClass` non-zero, every interface number in `bFirstInterface ..
+    /// bFirstInterface + bInterfaceCount` present in the configuration (the set is
+    /// contiguous), and the association ahead of the interfaces it covers. USB 3.2 §9.6.4.
+    ///
+    /// A descriptor that does not frame or type is skipped here; [`descriptors`] reports it.
+    ///
+    /// [`descriptors`]: Self::descriptors
+    pub fn association_issues(&self) -> impl Iterator<Item = Issue> + use<'a> {
+        let cfg = *self;
+        self.raw_descriptors()
+            .filter_map(Result::ok)
+            .filter(|d| d.descriptor_type == DescriptorType::INTERFACE_ASSOCIATION)
+            .filter_map(|d| InterfaceAssociation::parse(d).ok().map(|a| (d.offset, a)))
+            .flat_map(move |(at, a)| {
+                let first = a.first_interface();
+                let end = u16::from(first) + u16::from(a.interface_count());
+                let range =
+                    (u16::from(first)..end).filter_map(move |n| cfg.placement(at, first, n));
+                a.issues().chain(range)
+            })
+    }
+
+    /// Where the first interface descriptor numbered `n` sits relative to the association at
+    /// offset `at`: `None` when it follows, an issue when it is absent or comes first.
+    fn placement(&self, at: usize, first: u8, n: u16) -> Option<Issue> {
+        let found = u8::try_from(n).ok().and_then(|n8| {
+            self.raw_descriptors()
+                .filter_map(Result::ok)
+                .find(|d| {
+                    d.descriptor_type == DescriptorType::INTERFACE
+                        && InterfaceDescriptor::parse(*d).is_ok_and(|i| i.number() == n8)
+                })
+                .map(|d| (n8, d.offset))
+        });
+        match found {
+            None => Some(Issue::AssociationInterfaceMissing {
+                first_interface: first,
+                number: n,
+            }),
+            Some((number, offset)) if offset < at => Some(Issue::AssociationFollowsInterface {
+                first_interface: first,
+                number,
+            }),
+            Some(_) => None,
+        }
+    }
+
     /// The interfaces, one item per (interface, alternate setting), each with its run of
     /// following descriptors and any Interface Association that covers it.
     #[must_use]

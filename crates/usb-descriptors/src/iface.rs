@@ -1,6 +1,6 @@
 //! Interface and Interface Association descriptors.
 
-use crate::{DescriptorType, Kind};
+use crate::{DescriptorType, Issue, Kind};
 
 view! {
     /// Interface descriptor, 9 bytes. USB 2.0 §9.6.5 Table 9-12.
@@ -54,6 +54,18 @@ impl InterfaceAssociation<'_> {
         function_protocol: u8 = u8_at @ 6;
         /// `iFunction`, offset 7: string index. USB 3.2 §9.6.4.
         function_index: u8 = u8_at @ 7;
+    }
+
+    /// Soft check: `bFunctionClass` must not be zero. USB 3.2 §9.6.4 Table 9-24. The checks
+    /// that need the rest of the configuration are [`Configuration::association_issues`].
+    ///
+    /// [`Configuration::association_issues`]: crate::Configuration::association_issues
+    pub fn issues(&self) -> impl Iterator<Item = Issue> + use<> {
+        (self.function_class() == 0)
+            .then_some(Issue::AssociationFunctionClassZero {
+                first_interface: self.first_interface(),
+            })
+            .into_iter()
     }
 
     /// True when `interface_number` lies in `bFirstInterface .. bFirstInterface +
