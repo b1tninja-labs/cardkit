@@ -389,6 +389,31 @@ fn one_value_off_the_fingerprint_is_ccid() {
 }
 
 #[test]
+fn each_value_of_the_fingerprint_alone_separates_iccd_bulk_from_ccid() {
+    // constructed: the ICCD bulk blob with one of the four fixed values (ICCD 1.0 Table 5.1-1:
+    // bMaxSlotIndex 00h at offset 4, bVoltageSupport 01h at 5, low word of dwFeatures 0840h
+    // at 40, bMaxCCIDBusySlots 01h at 53) changed. The class descriptor starts at byte 18.
+    let verdict = |off: usize, v: u8| {
+        let mut b = blob_iccd_bulk();
+        b[18 + off] = v;
+        classify_blob(&b).unwrap()
+    };
+    let c = classify_blob(&blob_iccd_bulk()).unwrap();
+    assert_eq!(
+        (c.kind, c.confidence),
+        (SmartCardKind::IccdBulk, Confidence::Heuristic)
+    );
+    for (off, wrong) in [(4, 1), (5, 3), (40, 0x41), (41, 0x09), (53, 2)] {
+        let c = verdict(off, wrong);
+        assert_eq!(
+            (c.kind, c.confidence),
+            (SmartCardKind::Ccid, Confidence::Certain),
+            "offset {off}"
+        );
+    }
+}
+
+#[test]
 fn control_protocols_and_other_combinations() {
     let iface = |ne: u8, class: u8, sub: u8, proto: u8| vec![9, 4, 0, 0, ne, class, sub, proto, 0];
     let kind = |i: Vec<u8>| classify_blob(&assemble(&[&i])).map(|c| c.kind);
@@ -403,6 +428,9 @@ fn control_protocols_and_other_combinations() {
     );
     assert_eq!(kind(iface(2, 0x0B, 0, 5)), Some(SmartCardKind::Unknown));
     assert_eq!(kind(iface(1, 0x0B, 0, 0)), Some(SmartCardKind::Unknown));
+    // A7: protocol 00h is bulk transfers, which needs a bulk-IN and a bulk-OUT endpoint
+    // (ICCD 1.0 Table 5.2-1; CCID 1.1 Table 4.3-1 allows 2 or 3), so none or one is Unknown.
+    assert_eq!(kind(iface(0, 0x0B, 0, 0)), Some(SmartCardKind::Unknown));
     assert_eq!(kind(iface(2, 0x03, 0, 0)), None);
     assert_eq!(kind(iface(2, 0x0B, 1, 0)), None);
 }
@@ -414,6 +442,43 @@ fn bulk_protocol_without_a_class_descriptor_is_a_heuristic_ccid() {
     assert_eq!(
         (c.kind, c.confidence),
         (SmartCardKind::Ccid, Confidence::Heuristic)
+    );
+}
+
+#[test]
+fn bulk_packet_sizes_outside_the_standards_lists_are_not_a_ccid_violation() {
+    // A8: USB 2.0 §5.8.3 lists 8, 16, 32, 64 (full speed) and 512 (high speed) and CCID 1.1
+    // §5.2.1 repeats them; `validate` does not enforce either list. Constructed: bulk
+    // endpoints of 100 and 512 bytes.
+    let base = ccid_short_apdu();
+    for size in [100u8, 0] {
+        let mut out = ep_bulk_out();
+        out[4] = size;
+        let mut inn = ep_bulk_in();
+        inn[4] = size;
+        let raw = [out, inn, ep_int()];
+        let endpoints = eps(&raw);
+        let ctx = CcidContext {
+            endpoints: Some(&endpoints),
+            ..CcidContext::default()
+        };
+        // dwMaxCCIDMessageLength is 271 in the vector, above both sizes.
+        assert_eq!(violations(&base, &ctx), [], "size {size}");
+    }
+    let mut out = ep_bulk_out();
+    out[4..6].copy_from_slice(&512u16.to_le_bytes());
+    let raw = [out, ep_bulk_in(), ep_int()];
+    let endpoints = eps(&raw);
+    let ctx = CcidContext {
+        endpoints: Some(&endpoints),
+        ..CcidContext::default()
+    };
+    assert_eq!(
+        violations(&base, &ctx),
+        [CcidViolation::MaxMessageLengthBelowPacketSize {
+            value: 271,
+            packet_size: 512
+        }]
     );
 }
 

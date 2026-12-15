@@ -32,9 +32,10 @@ impl InterfaceDescriptor<'_> {
 view! {
     /// Interface Association descriptor, 8 bytes. USB 3.2 §9.6.4 Table 9-24.
     ///
-    /// The layout is not in USB 2.0; it comes from an ECN to that specification that this
-    /// crate has not read, via the USB 3.2 table. The 8-byte length is derived from the
-    /// offsets in that table, not quoted.
+    /// The layout is not in USB 2.0, whose text (April 2000) has no such descriptor; it is
+    /// Table 9-24 of USB 3.2, read from the PDF text in raw mode, and the type code is
+    /// Table 9-6 of the same document. The 8-byte length is the sum of that table's offsets
+    /// (0 to 7, one byte each), not a quoted figure.
     InterfaceAssociation, kind: Kind::InterfaceAssociation,
     ty: DescriptorType::INTERFACE_ASSOCIATION, min: 8
 }

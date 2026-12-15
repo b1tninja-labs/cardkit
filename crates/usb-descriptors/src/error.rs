@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::DescriptorType;
+use crate::{BuildError, DescriptorType};
 
 /// Which descriptor an [`Error::BadLength`] was found in. USB 2.0 §9.5 (`bLength` rules).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -88,6 +88,8 @@ pub enum Error {
         /// What is wrong with it.
         reason: TotalLengthProblem,
     },
+    /// A descriptor could not be written. See [`BuildError`].
+    Build(BuildError),
 }
 
 impl fmt::Display for Error {
@@ -123,6 +125,7 @@ impl fmt::Display for Error {
                 w_total_length,
                 reason,
             } => write!(f, "bad wTotalLength {w_total_length}: {reason:?}"),
+            Self::Build(e) => write!(f, "cannot build descriptor: {e:?}"),
         }
     }
 }

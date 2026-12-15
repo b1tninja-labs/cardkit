@@ -11,7 +11,8 @@ its anchor and test.
 |---|---|
 | Raw | `RawDescriptors` walks a blob by `bLength`; `RawDescriptor` is one framed descriptor |
 | Typed views | `DeviceDescriptor`, `DeviceQualifier`, `ConfigurationHeader`, `InterfaceAssociation`, `InterfaceDescriptor`, `EndpointDescriptor`, `StringDescriptor`, `CcidDescriptor` |
-| Configuration | `Configuration::parse`, then `raw_descriptors()`, `descriptors()` or `interfaces()` (`InterfaceView`) |
+| Configuration | `Configuration::parse`, then `raw_descriptors()`, `global_descriptors()`, `descriptors()` or `interfaces()` (`InterfaceView`) |
+| Builders | `Encode` (`DeviceFields`, `QualifierFields`, `ConfigurationFields`, `InterfaceFields`, `EndpointFields`, `AssociationFields`, `CcidFields`), `ConfigurationBuilder` |
 | CCID | `Features`, `VoltageSupport`, `Protocols`, `SynchProtocols`, `Mechanical`, `PinSupport`, `LcdLayout`, `CcidDescriptor::validate`, `CcidViolation` |
 | Classification | `classify` returns `Classification { kind, confidence, reasons }` |
 
@@ -49,9 +50,10 @@ fn first_reader(blob: &[u8]) -> Option<u32> {
 
 ## Deviations from the design document
 
-1. No builders: `Encode`, `ConfigurationBuilder`, `BuildError`, `Error::Build` and the `alloc`
-   and `std` features were not built (the task asked for no allocation). `Error` implements
-   `core::error::Error`, so no `std` feature is needed.
+1. The builders write into a caller's slice and there is no `alloc` or `std` feature:
+   `Encode`, `ConfigurationBuilder` and `BuildError` (as `Error::Build`) exist, but
+   `ConfigurationBuilder::build` returning a `Vec` and a string descriptor encoder were not
+   built. `Error` implements `core::error::Error`, so no `std` feature is needed.
 2. `Kind::Header` was added for framing errors, where the descriptor kind is not known.
 3. `Classification` carries `confidence: Confidence` (`Certain` or `Heuristic`), as section 3.6
    says, not the `certain: bool` of the section 4 sketch.
@@ -77,12 +79,45 @@ fn first_reader(blob: &[u8]) -> Option<u32> {
 
 ## Mutations recorded
 
-Each was applied once to `src/iccd.rs`, the named test failed, and the change was reverted.
+Each was applied once, the named test failed, and the change was reverted. Numbers 1 to 5 are
+the ICCD checks recorded first; 6 onwards were made on 2026-12-15 against the final tests
+(the first failing tests are named, and the count is of all that failed).
 
-| Check | Mutation | Failing test |
-|---|---|---|
-| ICCD endpoint count, protocol 00h | accept 4 | `iccd_endpoint_count_depends_on_the_protocol` |
-| ICCD endpoint count, protocol 01h | `== 0` to `<= 1` | same |
-| ICCD endpoint count, protocol 02h | `<= 1` to `<= 2` | same |
-| ICCD Interrupt-IN interval | zero test became `== 1` | `iccd_interrupt_in_interval_must_be_nonzero` |
-| ICCD Interrupt-IN interval | direction test removed | same |
+| # | File | Mutation | Failing test |
+|---|---|---|---|
+| 1 | `src/iccd.rs` | ICCD endpoint count, protocol 00h: accept 4 | `iccd_endpoint_count_depends_on_the_protocol` |
+| 2 | `src/iccd.rs` | ICCD endpoint count, protocol 01h: `== 0` to `<= 1` | same |
+| 3 | `src/iccd.rs` | ICCD endpoint count, protocol 02h: `<= 1` to `<= 2` | same |
+| 4 | `src/iccd.rs` | ICCD Interrupt-IN interval: zero test became `== 1` | `iccd_interrupt_in_interval_must_be_nonzero` |
+| 5 | `src/iccd.rs` | ICCD Interrupt-IN interval: direction test removed | same |
+| 6 | `src/iface.rs` | IAD bFunctionProtocol offset 6->5 | `encoded_interface_association_and_endpoint_fields_read_back_each_at_its_own_offset`, `sentinel_values_expose_a_field_read_from_a_neighbouring_offset` |
+| 7 | `src/device.rs` | Device MIN 18->17 | `each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table` |
+| 8 | `src/device.rs` | Qualifier MIN 10->9 | `each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table` |
+| 9 | `src/config.rs` | Config MIN 9->8 | `each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table` |
+| 10 | `src/iface.rs` | Interface MIN 9->8 | `each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table` |
+| 11 | `src/endpoint.rs` | Endpoint MIN 7->6 | `each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table`, `n_ep_short_is_a_typed_error_and_the_walk_continues_by_b_length` |
+| 12 | `src/iface.rs` | IAD MIN 8->7 | `each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table` |
+| 13 | `src/ccid.rs` | CCID MIN 54->53 | `ccid::tests::a_short_descriptor_is_refused_before_any_field_is_read`, `each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table` and 1 more |
+| 14 | `src/classify.rs` | A7 threshold <2 -> <1 | `control_protocols_and_other_combinations` |
+| 15 | `src/classify.rs` | fingerprint: bMaxSlotIndex test dropped | `each_value_of_the_fingerprint_alone_separates_iccd_bulk_from_ccid` |
+| 16 | `src/classify.rs` | fingerprint: voltage test dropped | `each_value_of_the_fingerprint_alone_separates_iccd_bulk_from_ccid`, `one_value_off_the_fingerprint_is_ccid` |
+| 17 | `src/classify.rs` | fingerprint: low word 0840 -> mask 0x00FF | `each_value_of_the_fingerprint_alone_separates_iccd_bulk_from_ccid`, `iccd_fingerprint_on_a_bulk_interface_is_a_heuristic_iccd_verdict` |
+| 18 | `src/classify.rs` | fingerprint: busy slots test dropped | `each_value_of_the_fingerprint_alone_separates_iccd_bulk_from_ccid`, `one_value_off_the_fingerprint_is_ccid` |
+| 19 | `src/ccid.rs` | CCID validate enforces bulk size list | `bulk_packet_sizes_outside_the_standards_lists_are_not_a_ccid_violation` |
+| 20 | `src/classify.rs` | A7 threshold <2 -> ==1 (zero endpoints no longer Unknown) | `control_protocols_and_other_combinations` |
+| 21 | `src/config.rs` | global walk does not stop at an interface | `global_descriptors_are_those_between_the_header_and_the_first_interface`, `global_descriptors_end_at_an_association_as_well` |
+| 22 | `src/config.rs` | global walk does not stop at an association | `global_descriptors_end_at_an_association_as_well` |
+| 23 | `src/config.rs` | global walk starts at the header, not after it | `a_configuration_with_no_interface_has_everything_after_the_header_as_global`, `global_descriptors_are_those_between_the_header_and_the_first_interface` and 2 more |
+| 24 | `src/build.rs` | encoder: wTotalLength patched at offset 4 | `a_built_configuration_with_an_association_parses_and_groups`, `a_total_that_does_not_fit_wtotallength_is_refused` and 2 more |
+| 25 | `src/build.rs` | encoder: total limit > becomes >= | `a_total_that_does_not_fit_wtotallength_is_refused` |
+| 26 | `src/build.rs` | encoder: raw length check < 2 becomes < 1 | `a_raw_descriptor_must_carry_its_own_length` |
+| 27 | `src/build.rs` | encoder: raw length byte not compared | `a_raw_descriptor_must_carry_its_own_length` |
+| 28 | `src/build.rs` | encoder: wLcdLayout written big-endian | `each_encoder_writes_the_constructed_vector_of_its_table`, `encoded_class_descriptor_reads_back_each_field_at_its_own_offset` |
+| 29 | `src/build.rs` | encoder: dwMaxCCIDMessageLength at 45 | `each_encoder_writes_the_constructed_vector_of_its_table`, `encoded_class_descriptor_reads_back_each_field_at_its_own_offset` and 1 more |
+| 30 | `src/build.rs` | encoder: other-speed type ignored | `each_encoder_writes_the_constructed_vector_of_its_table` |
+| 31 | `src/build.rs` | encoder: endpoint wMaxPacketSize big-endian | `each_encoder_writes_the_constructed_vector_of_its_table`, `encoded_interface_association_and_endpoint_fields_read_back_each_at_its_own_offset` and 1 more |
+| 32 | `src/build.rs` | every encoder writes 9 as `bLength` | `a_built_configuration_with_an_association_parses_and_groups`, `each_encoder_writes_the_constructed_vector_of_its_table` and 4 more |
+| 33 | `src/build.rs` | encoder: association function class and subclass swapped | `a_built_configuration_with_an_association_parses_and_groups`, `each_encoder_writes_the_constructed_vector_of_its_table` and 1 more |
+| 34 | `src/build.rs` | builder: needed bytes not offset by what is written | `the_builder_refuses_what_does_not_fit_and_appends_nothing` |
+| 35 | `src/build.rs` | the output check grants one byte less than the length asked for | `a_built_configuration_with_an_association_parses_and_groups`, `a_raw_descriptor_must_carry_its_own_length` and 8 more |
+| 36 | `src/config.rs` | global walk: error arm swallowed | `global_descriptors_report_a_framing_error_once_and_stop` |
