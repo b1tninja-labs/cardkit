@@ -65,7 +65,7 @@ Not in scope (and not tested): the zero length packet after a Bulk-IN transfer t
 ## Mutation record ("a test that cannot fail is not a test")
 
 Each row is a deliberate one-line break of the implementation, run with `cargo test -p ccid-proto`, followed by
-a revert. All 91 broke at least one test; the full lists of failing tests were checked by script. Selected rows:
+a revert. All 98 broke at least one test; the full lists of failing tests were checked by script. Selected rows:
 
 | Id | Break | Failed |
 |---|---|---|
@@ -88,6 +88,13 @@ a revert. All 91 broke at least one test; the full lists of failing tests were c
 | M17 | PIN modify old/new insertion offsets swapped | `secure_pin_modification_v11b`, 1 more |
 | K | each of the 21 `bMessageType` constants changed to 7Eh | the vector of that message, every time |
 | B1-B38 | field offsets and orders per message, limits, strictness, direction, `answers`, bit helpers, the device-rule check (B34 adds INS enforcement to `Secure`) | at least one named test each |
+| B39 | `kind()` maps F1h to `BusyWithAutoSequence` (A2) | `error_byte_classification_is_exhaustive`, `error_byte_round_trip`, `error_ranges` |
+| B40 | a `Parameters` response with `dwLength` 0 is refused unless `bmICCStatus` is 0 (A3) | `parameters_command_not_supported_any_icc_status` |
+| B41 | `MechanicalFunction::from_u8` accepts 06h (A4) | `mechanical` |
+| B42 | `Secure` parse drops `bBWI` (A5) | `bwi_is_carried_by_xfr_block_and_secure` |
+| B43 | `XfrBlock` parse drops `bBWI` (A5) | `bwi_is_carried_by_xfr_block_and_secure`, `xfr_block_level_parameter_little_endian` |
+| B44 | `pin_digit_limits` minimum and maximum swapped (A7 interpretation) | `pin_digit_limits_interpretation` |
+| B45 | `extern crate std;` made unconditional in `lib.rs` | `cargo build --target thumbv7em-none-eabi` fails with E0463 (a build, not a test) |
 | C1-C15 | constants, `outcome`, bit accessors, `EntryValidation::contains`, 2-wire acceptance, protocol/length agreement | at least one named test each |
 
 M6 is not caught by `set_parameters_t0`: `bProtocolNum` is 00h for T=0 and the bytes at offsets 7 and 8 are both

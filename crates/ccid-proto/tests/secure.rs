@@ -5,7 +5,9 @@
 
 mod common;
 
-use ccid_proto::{Command, CommandBody, Error, PinFormatType, PinOperation, pin_operation};
+use ccid_proto::{
+    Command, CommandBody, Error, PinFormatType, PinOperation, pin_digit_limits, pin_operation,
+};
 use common::{check_command, lim};
 
 fn secure(slot: u8, seq: u8, level: u16, data: &[u8]) -> Command<'_> {
@@ -323,4 +325,18 @@ fn secure_does_not_police_ins() {
         pin_operation(0, d).unwrap(),
         Some(PinOperation::Verify(_))
     ));
+}
+
+// A7, interpretation (CCID 1.1 §6.1.11.2/§6.1.11.7 print "XXYYh", XX minimum, YY maximum; §1.3
+// says little endian): wire bytes 07 04 are minimum 4, maximum 7. The V11b vector uses them
+// (constructed values); V11a carries the §8.1.1 example 0808h, which cannot tell the order.
+#[test]
+fn pin_digit_limits_interpretation() {
+    let limits = pin_digit_limits([0x07, 0x04]);
+    assert_eq!((limits.min, limits.max), (4, 7));
+    let data = v11b_data();
+    let PinOperation::Modify(m) = pin_operation(0, &data).unwrap().unwrap() else {
+        panic!("not a modification")
+    };
+    assert_eq!(pin_digit_limits(m.pin_max_extra_digit), limits);
 }

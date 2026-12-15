@@ -353,6 +353,42 @@ fn t0_apdu() {
     assert!(!T0ApduChanges(2).get_response() && T0ApduChanges(2).envelope());
 }
 
+// A5, constructed: CCID 1.1 §6.1.4 says bBWI is "only used" at character or TPDU level for
+// T=1, and §6.1.11 says it is "only used for character level exchanges". The two statements
+// disagree, and the codec cannot know the exchange level, so both messages carry the byte
+// at offset 7 untouched, whatever its value.
+#[test]
+fn bwi_is_carried_by_xfr_block_and_secure() {
+    for bwi in [0x00u8, 0x01, 0x7F, 0xFF] {
+        let bytes = [0x6F, 0, 0, 0, 0, 0x00, 0x01, bwi, 0, 0];
+        check_command(
+            &bytes,
+            &cmd(
+                0,
+                1,
+                CommandBody::XfrBlock {
+                    bwi,
+                    level_parameter: 0,
+                    data: &[],
+                },
+            ),
+        );
+        let bytes = [0x69, 0, 0, 0, 0, 0x00, 0x01, bwi, 0, 0];
+        check_command(
+            &bytes,
+            &cmd(
+                0,
+                1,
+                CommandBody::Secure {
+                    bwi,
+                    level_parameter: 0,
+                    data: &[],
+                },
+            ),
+        );
+    }
+}
+
 // V12, constructed: bFunction 04h (lock) at offset 7; all five values of §6.1.12 (A4).
 #[test]
 fn mechanical() {
