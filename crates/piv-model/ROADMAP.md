@@ -52,8 +52,13 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | Capacity equals the sum of element maxima for the CCC, CHUID, four certificates and retired certificates, and does not for Fingerprints (4006 against 4000) and Key History (128 against 120): a cross-check that no digit is mis-split, constructed, not a rule of the standard | P1 Tables 8 to 20, 43 | `containers::capacity_equals_the_element_sum_where_the_tables_agree` |
 | [ok] | EDC is the last element, type LRC, length 0, at most one per container (constructed from the tables) | P1 Tables 9 to 44; note after Table 10 | `containers::error_detection_code_is_last_and_empty` |
 | [ok] | Contactless column: SELECT, GET DATA yes; VERIFY "SM or VCI" (Note 1); CHANGE REFERENCE DATA VCI; RESET RETRY COUNTER, PUT DATA, GENERATE ASYMMETRIC KEY PAIR no (answered `6A 81`); GENERAL AUTHENTICATE yes after a VCI for PIN or OCC keys (Note 2). Contact is yes for all. Key establishment is not a row of Table 2 (`None`) | P2 §3, Table 2, Notes 1, 2 | `status::contactless_availability_of_table_2` |
-| [open] | Secure messaging protocol, cipher suites, CVC format | P2 §4 | none (out of scope) |
-| [open] | Part 3 client API names and return codes | SP 800-73-5 Part 3 (not read) | none |
+| [open] | Secure messaging protocol, cipher suites, CVC format | P2 §4 | none (out of scope: a protocol, not a table of constants) |
+| [ok] | Part 3 entry points (11, in Table 1 order, with their group) and the return codes of each, by name; the standard gives no numeric codes | P3 §3, Table 1; §3.1.1 to §3.4.2 | `client::table_1_entry_points_and_groups`, `client::return_code_lists_of_every_entry_point`, `client::every_code_is_listed_somewhere_and_ok_is_first` |
+| [ok] | `PIV_INSUFFICIENT_BUFFER` is on exactly the four entry points with an output buffer that say so (select, get data, crypt, generate key pair) | P3 §3.2.1, §3.2.3.1, §3.3.1, §3.4.2 | `client::insufficient_buffer_belongs_to_the_four_entry_points_with_an_output_buffer` |
+| [ok] | Stated SHALLs: `pivCrypt` with key reference `04` returns `PIV_INVALID_KEYREF_OR_ALGORITHM`; a zero-length object from `pivGetData` is `PIV_DATA_OBJECT_NOT_FOUND`; login without SM is `PIV_SECURITY_CONDITIONS_NOT_SATISFIED`; only `pivPutData` and `pivGenerateKeyPair` are contact-only (`PIV_FUNCTION_NOT_SUPPORTED`); only `pivEstablishSecureMessaging` is optional without SM; buffer 2048; version strings | P3 §3.1.1, §3.1.2, §3.2.3, §3.2.3.1, §3.3.1, §3.4 | `client::stated_rules_of_the_client_api` |
+| [ok] | Connection description tags (`7F21`; `81` to `86`, `90` to `93`) and the three worked examples of §3.1.2, whose length bytes equal the element sums | P3 §3.1.2, Table 2 | `client::table_2_connection_description_tags`, `client::worked_connection_descriptions_of_section_3_1_2` |
+| [ok] | Authenticator template `67` holds `81` (reference data) and `83` (key reference), both mandatory | P3 §3.2.3, Table 3 | `client::table_3_authenticator_template_tags` |
+| [unread] | Part 3 prints the `pivConnect` `PIV_OK` beside the `cardHandle` parameter and the `pivPutData` return codes before its parameters; both are counted as the lists of their entry points. The cross-references "Part 1, Table 7" (mechanism, §3.4.2) and "Part 2, Table 3" (application properties) are not followed here | P3 §3.1.2, §3.4.1, §3.4.2 | `client::return_code_lists_of_every_entry_point` |
 | [ok] | Build and test on the 1.85 toolchain | `docs/msrv.md` | `cargo +1.85.0 test -p piv-model` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
 
 ## Mutation proofs
@@ -114,6 +119,16 @@ below made at least one test fail.
 - VERIFY contactless changed from SM or VCI to VCI: `contactless_availability_of_table_2`.
 - PUK contactless made VCI; `9B` contactless made Always; Fingerprints contact access made Always:
   `auth_reference_kinds_and_conditions`, `key_security_conditions`, `every_row_of_tables_2_and_3_matches`.
+- Part 3 (`tests/client.rs`): `pivCrypt` given the return codes of `pivGetData`: `every_code_is_listed_somewhere_and_ok_is_first`,
+  `return_code_lists_of_every_entry_point`.
+- `PIV_SM_FAILED` added to `pivPutData`: `return_code_lists_of_every_entry_point`.
+- Connection element `Local` `90` changed to `80`; the `8x` test changed to `9x`: `table_2_connection_description_tags`,
+  `worked_connection_descriptions_of_section_3_1_2`.
+- `pivGenerateKeyPair` moved into the cryptographic group: `table_1_entry_points_and_groups`.
+- Entry point name `pivLogIntoCardApplication` misspelt: `table_1_entry_points_and_groups`.
+- `contact_only` without `pivGenerateKeyPair`; the `pivCrypt` key `04` rule moved to `9D`; empty-object code `Ok`;
+  minimum buffer 1024; authenticator template tag `61`: `stated_rules_of_the_client_api` (the last:
+  `table_3_authenticator_template_tags`).
 
 Not mutation-proven, and so not marked `[ok]` above: `KeyRef::kind`, the `names_are_distinct_and_non_empty` test and
 the `[unread]` rows' derived values.

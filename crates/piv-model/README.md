@@ -7,7 +7,8 @@ headers of Part 2. `#![no_std]`, no allocation, no dependencies, no I/O.
 Specification: `docs/design/piv-model.md`. Every public item cites the standard by section in its doc comment, in
 the form `SP 800-73-5 Part 1 §4.2, Table 3`. Obligations and their tests: `ROADMAP.md`.
 
-Not here: a TLV codec, secure messaging (Part 2 §4), the client API (Part 3, not read), biometric formats,
+Not here: a TLV codec, secure messaging (Part 2 §4), the client API's behaviour (Part 3: only its entry-point names, return codes and two templates are here, in
+`client`), biometric formats,
 FIPS 201 policy.
 
 ## Left out on purpose
@@ -23,6 +24,17 @@ FIPS 201 policy.
   crate follows §3.3.2 (`DISCOVERY_AID_LEN`).
 - The check marks of Part 1 Table 1 (PIN Usage Policy) are not recoverable from the text. The twelve first-byte
   values are; `PinUsagePolicy::first_byte_in_table_1` checks them and nothing says what each means beyond §3.3.2.
+- Part 3 prints return codes by name only; none has a number here. Its text extraction displaces the `PIV_OK` of
+  `pivConnect` and the return codes of `pivPutData`; both are taken as the lists of those entry points. Part 3's
+  cross-references to "Part 1, Table 7" for the mechanism of `pivGenerateKeyPair` and "Part 2, Table 3" for the
+  application properties are not followed.
+
+## Mutation log
+
+The full list is in `ROADMAP.md`. This crate's mutations are not numbered; the Part 3 ones added with the `client`
+module (no earlier id exists to continue from) are the eleven at the end of that list: each was applied to
+`src/client.rs` alone, `cargo test -p piv-model --test client` was run, the failing tests were noted, and the file was
+restored (`diff` against a copy confirmed it).
 
 ## The note on key `9E`
 
