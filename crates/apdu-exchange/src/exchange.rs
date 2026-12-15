@@ -1,8 +1,8 @@
 //! The exchange procedure: chain, send, resend after `6Cxx`, follow `61xx`.
 
 use apdu_core::{
-    Command, Form, Fragmenter, HEADER_LEN, MAX_CHUNK_LEN, Response, StatusClass, StatusWord,
-    get_response_for,
+    Command, EXTENDED_MAX_LC, Form, HEADER_LEN, MAX_CHUNK_LEN, Response, StatusClass, StatusWord,
+    clear_chaining, get_response_for, set_chaining,
 };
 
 use crate::{Capabilities, Chaining, Error, GetResponseCla, Policy, Transmit, WrongLe};
@@ -197,21 +197,9 @@ impl<T: Transmit> Link<'_, '_, T> {
         policy: &Policy,
         sink: &mut Sink<'_>,
     ) -> Result<StatusWord, Error<T::Error>> {
-        // Room for header, Lc and, on the last command, a one-byte Le.
-        let overhead = HEADER_LEN + 2;
-        let chunk = self
-            .caps
-            .max_command
-            .saturating_sub(overhead)
-            .min(MAX_CHUNK_LEN);
-        if chunk == 0 {
-            return Err(Error::CommandTooLarge {
-                needed: overhead + 1,
-                max: self.caps.max_command,
-            });
-        }
-        let mut parts = Fragmenter::with_chunk_len(*command, chunk)?;
-        // The fragmenter yields at least one command, so this else branch is unreachable; it is
+        let chunk = chain_chunk_len(&self.caps, policy)?;
+        let mut parts = Chunks::new(*command, chunk);
+        // The iterator yields at least one command, so this else branch is unreachable; it is
         // an error rather than a panic so the library never panics.
         let Some(mut part) = parts.next() else {
             return Err(Error::Apdu(apdu_core::Error::CommandTooShort));
@@ -233,6 +221,95 @@ impl<T: Transmit> Link<'_, '_, T> {
     }
 }
 
+/// Header, three-byte Lc and a two-byte Le: what an extended chunk needs besides its data.
+const EXTENDED_OVERHEAD: usize = HEADER_LEN + 3 + 2;
+/// Header, one-byte Lc and a one-byte Le: what a short chunk needs besides its data.
+const SHORT_OVERHEAD: usize = HEADER_LEN + 2;
+
+/// The data bytes per command of a chain on a transport with `caps` under `policy`.
+///
+/// The policy's limit is clamped to 255 unless the transport is extended (then 65535), and then
+/// to what `max_command` leaves after the header, Lc and Le. A chunk above 255 goes extended, so
+/// it is sized with the extended overhead; if the transport leaves no room for more than 255
+/// extended, the chunk is short and sized with the short overhead.
+///
+/// Source: ISO/IEC 7816-4:2005 §5.1 and ISO/IEC 7816-3:2006 §12.1.3 for the two Lc encodings;
+/// CCID 1.1 §5.1 for `max_command`; the policy field is [`Policy::chain_chunk_len`].
+fn chain_chunk_len<E>(caps: &Capabilities, policy: &Policy) -> Result<usize, Error<E>> {
+    if policy.chain_chunk_len == 0 {
+        return Err(Error::Apdu(apdu_core::Error::InvalidChunkLen { len: 0 }));
+    }
+    let ceiling = if caps.extended {
+        EXTENDED_MAX_LC
+    } else {
+        MAX_CHUNK_LEN
+    };
+    let want = policy.chain_chunk_len.min(ceiling);
+    let extended_room = caps.max_command.saturating_sub(EXTENDED_OVERHEAD);
+    let chunk = if want > MAX_CHUNK_LEN && extended_room > MAX_CHUNK_LEN {
+        want.min(extended_room)
+    } else {
+        want.min(MAX_CHUNK_LEN)
+            .min(caps.max_command.saturating_sub(SHORT_OVERHEAD))
+    };
+    if chunk == 0 {
+        return Err(Error::CommandTooLarge {
+            needed: SHORT_OVERHEAD + 1,
+            max: caps.max_command,
+        });
+    }
+    Ok(chunk)
+}
+
+/// The commands of a chain with chunks of any length up to [`EXTENDED_MAX_LC`]: every command
+/// but the last has `chunk` data bytes, the chaining bit set and no Le; the last has the rest,
+/// the chaining bit cleared and the original Le. `apdu-core`'s [`Fragmenter`] does the same for
+/// chunks of 255 or fewer and refuses longer ones, so this serves the longer ones and the short
+/// ones alike.
+///
+/// Source: as [`Fragmenter`] (SP 800-73-5 Part 2 Table 24 and Appendix A.4.1; ISO/IEC
+/// 7816-4:2005 §5.1.1.1).
+struct Chunks<'a> {
+    template: Command<'a>,
+    chunk: usize,
+    offset: usize,
+    finished: bool,
+}
+
+impl<'a> Chunks<'a> {
+    fn new(template: Command<'a>, chunk: usize) -> Self {
+        Self {
+            template,
+            chunk,
+            offset: 0,
+            finished: false,
+        }
+    }
+}
+
+impl<'a> Iterator for Chunks<'a> {
+    type Item = Command<'a>;
+
+    fn next(&mut self) -> Option<Command<'a>> {
+        if self.finished {
+            return None;
+        }
+        let data = self.template.data;
+        let mut next = self.template;
+        if data.len() - self.offset <= self.chunk {
+            next.data = &data[self.offset..];
+            next.cla = clear_chaining(self.template.cla);
+            self.finished = true;
+        } else {
+            next.data = &data[self.offset..self.offset + self.chunk];
+            next.cla = set_chaining(self.template.cla);
+            next.le = None;
+            self.offset += self.chunk;
+        }
+        Some(next)
+    }
+}
+
 /// SW2 of `61xx` or `6Cxx` as an Le: `00` is 256.
 ///
 /// Source: SP 800-73-5 Part 2 Table 24 comment and §4.2.6 (`61 00` means 256 or more bytes);
@@ -247,7 +324,8 @@ fn le_from_sw2(sw2: u8) -> u32 {
 /// 1. The form is chosen from the data length, Le and the transport's [`Capabilities`]: short if
 ///    it fits, else extended if the transport takes it, else a CHAIN (when the policy allows):
 ///    the CLA chaining bit set on every command but the last, data in chunks of at most 255
-///    bytes (fewer if `max_command` is small), Le only on the last. If a command of the chain
+///    bytes (fewer if `max_command` is small; more, in the extended form, only if the transport
+///    is extended and [`Policy::chain_chunk_len`] allows it), Le only on the last. If a command of the chain
 ///    other than the last does not answer `9000`, the chain stops there, the rest is not sent and
 ///    that status is returned.
 /// 2. `6Cxx` on the final command: the same command is resent once with Le = SW2 (`00` meaning
