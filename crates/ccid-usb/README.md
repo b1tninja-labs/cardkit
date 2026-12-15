@@ -31,14 +31,17 @@ Path dependencies on cardkit crates only, and nothing else:
   (`address`, `max_packet_size`), `ApduLevel` (`Short`, `Extended`).
 - Reader: `Reader` (`new`, `from_configuration`, `info`, `slot`, `set_slot`, `next_seq`, `max_time_extensions`,
   `set_max_time_extensions`, `usb`, `into_usb`, `capabilities`, `power_on`, `power_off`, `slot_status`; `Transmit`;
-  with `UsbControl` `abort`; with `UsbInterrupt` `read_interrupt`), `SlotReport` (`icc_status`, `clock_status`),
-  `DEFAULT_MAX_TIME_EXTENSIONS`.
+  with `UsbControl` `abort`; with `UsbInterrupt` `read_interrupt`, `poll_slots`; `slot_states`, `get_parameters`,
+  `reset_parameters`, `set_parameters`, `escape`, `icc_clock`, `t0_apdu`, `set_data_rate_and_clock_frequency`),
+  `SlotReport` (`icc_status`, `clock_status`), `DataRateAndClock` (`clock_khz`, `data_rate_bps`),
+  `SlotTracker` (`new`, `slot_count`, `present`, `overcurrent`, `clear_overcurrent`, `apply`), `SlotEvent`
+  (`SlotChange`, `HardwareError`), `ChangedSlots` (`changed`, `present`, `iter`), `DEFAULT_MAX_TIME_EXTENSIONS`.
 - Errors: `SetupError` (`Descriptor`, `NoCcidInterface`, `IccdInterface`, `NoClassDescriptor`, `EndpointCount`,
   `MissingBulkOut`, `MissingBulkIn`, `InvalidDescriptor`, `UnsupportedExchangeLevel`, `MaxMessageLengthTooSmall`,
   `SlotOutOfRange`), `Error<E>` (`Transport`, `TransportLength`, `ZeroLengthTransfer`, `Interrupted`, `Frame`,
   `Encode`, `BufferTooSmall`, `SlotMismatch`, `SeqMismatch`, `UnexpectedMessage`, `CommandFailed`,
   `ReservedCommandStatus`, `TimeExtensionLimit`, `CommandTooLarge`, `ResponseTooLarge`, `UnexpectedChain`,
-  `EmptyChainBlock`, `AbortNotAcknowledged`).
+  `EmptyChainBlock`, `AbortNotAcknowledged`, `ParametersRefused`).
 
 ```rust,ignore
 let info = ReaderInfo::from_configuration(&config_descriptor_bytes)?;   // before opening the device
@@ -103,8 +106,16 @@ through `Error::Transport` unchanged.
 6. **Sections.** The brief placed the bulk sequence in "§3", the class requests in "§4" and the exchange levels in
    "§7"; in the corpus text they are §3.1.3, §5.3.1 and §3.2.2 / §5.1 / §7.3, and those are what the doc comments
    cite.
-7. **Interrupt handling is one read and a parse.** `read_interrupt` returns `ccid_proto::Interrupt`; nothing tracks
-   slot state (open in the roadmap).
+7. **Slot state is tracked from the Interrupt-IN pipe.** `read_interrupt` returns the parsed `ccid_proto::Interrupt`;
+   `poll_slots` reads one message and folds it into `Reader::slot_states()`. All slots start empty (CCID 1.1 §6.3.1),
+   a `NotifySlotChange` sets each slot to its reported state and lists the slots whose changed bit is set, and a
+   `HardwareError` with the overcurrent bit marks its slot until the card changes or `power_on` succeeds (the mark is
+   this crate's reading of §6.3.2; the spec gives the host no rule). Nothing polls by itself: the caller decides when
+   to call `poll_slots`, and `SlotTracker` needs no pipe.
+8. **A refused `SetParameters` is `Error::ParametersRefused`**, not `CommandFailed`, when the reader attaches its
+   unchanged settings (CCID 1.1 §6.2.3). A `CommandFailed` from `set_parameters` now means the reader sent no structure.
+9. **The `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` requests are not implemented.** They need a control-IN data stage and
+   `UsbControl` has only `control_out_no_data`; adding a pipe is a change to the backend contract that was not asked for.
 
 ## Corrections from ISO/IEC 7816
 
@@ -163,6 +174,7 @@ test fail. The ids appear in `ROADMAP.md`.
 | M37 | slot bound `>` became `>=` | `the_slot_must_not_exceed_the_highest_slot_index`, 1 more |
 | M46 | ABORT: a cut-short message is an error again | `an_interrupted_partial_response_during_an_abort_is_discarded` |
 | M47 | ABORT: a failed `SlotStatus` treated as success | `an_abort_answered_with_a_failure_carries_the_raw_error` |
+| M56-M68 | slot tracking (unchanged slots not updated, changed list, overcurrent mark kept / cleared / marked for any code, `power_on` clearing, slot count off by one), `SetParameters` refusal (any command / structure dropped), `T0APDU` bytes swapped, data rate and clock swapped / request returned | `every_slot_starts_empty_and_a_notification_sets_each_to_its_reported_state` (M56), `a_card_replaced_between_messages_is_a_change_although_the_state_is_the_same` (M57), `an_overcurrent_error_marks_the_slot_until_its_card_changes` (M58, M59), `a_hardware_error_without_the_overcurrent_bit_is_reported_but_marks_nothing` (M60), `powering_the_slot_on_again_clears_its_overcurrent_mark` (M61), `a_failed_power_on_keeps_the_overcurrent_mark` (M62), `only_set_parameters_surfaces_the_settings_of_a_failure` (M63), `a_refused_parameter_carries_the_offset_of_the_offending_one` (M64), `t0_apdu_sends_the_change_bits_and_class_bytes_and_reports_the_slot_status` (M65), `set_data_rate_sends_both_values_and_returns_what_the_reader_uses` (M66, M67), 7 tests (M68) |
 | M48, M55 | `GetParameters`/`ResetParameters` protocol structure dropped; `ResetParameters` sends `GetParameters` | `get_parameters_returns_the_t1_structure`, 3 more; `reset_parameters_sends_6dh_and_returns_the_defaults`, 1 more |
 | M49 | `SetParameters` sends `GetParameters` | `set_parameters_sends_the_structure_and_returns_what_the_reader_reports`, 1 more |
 | M50, M53 | Escape size check removed / `>` became `>=` | `an_escape_larger_than_the_message_length_minus_ten_is_refused_unsent` |

@@ -9,12 +9,12 @@ use apdu_core::Command as Apdu;
 use apdu_exchange::{Buffers, Policy, Transmit, exchange};
 use ccid_proto::{
     ClockCommand, ClockStatus, ClockStop, ErrorKind, IccStatus, Interrupt, PowerSelect,
-    ProtocolParameters, SlotError, SlotStatus, T0Parameters, T1Parameters,
+    ProtocolParameters, SlotError, SlotStatus, T0ApduChanges, T0Parameters, T1Parameters,
 };
-use ccid_usb::{Error, Reader};
+use ccid_usb::{DataRateAndClock, Error, Reader, SlotEvent, SlotReport};
 use common::{
-    MockError, Script, Step, blob, blob_features_max, cat, class_with, data_block, h, slot_status,
-    xfr,
+    MockError, OFF_MAX_SLOT_INDEX, Script, Step, blob, blob_features_max, blob_with_class, cat,
+    class_with, data_block, h, slot_status, xfr,
 };
 
 /// constructed: the PIV AID `A0 00 00 03 08 00 00 10 00` (9 bytes).
@@ -1083,7 +1083,7 @@ fn set_parameters_sends_the_structure_and_returns_what_the_reader_reports() {
 #[test]
 fn a_refused_parameter_carries_the_offset_of_the_offending_one() {
     // constructed from CCID 1.1 §6.2.3: bmCommandStatus 1 and bError 0Fh, the message offset of
-    // bIFSC (15), with the unchanged settings attached (dwLength 7)
+    // bIFSC (15), with the unchanged settings attached (dwLength 7, bIFSC 20h, not the FFh asked)
     let mut scratch = [0u8; 300];
     let mut r = short_reader(
         vec![
@@ -1101,10 +1101,11 @@ fn a_refused_parameter_carries_the_offset_of_the_offending_one() {
     });
     assert_eq!(
         r.set_parameters(refused),
-        Err(Error::CommandFailed {
+        Err(Error::ParametersRefused {
             status: SlotStatus(0x40),
             error: SlotError(0x0F),
             kind: ErrorKind::BadParameterIndex(0x0F),
+            current: t1_structure(),
         })
     );
     r.usb().finish();
@@ -1404,4 +1405,346 @@ fn an_interrupt_message_is_parsed_and_a_timeout_is_none() {
         other => panic!("unexpected {other:?}"),
     }
     assert_eq!(r.read_interrupt(&mut buf), Ok(None));
+}
+
+// ---- SetParameters refused, T0APDU, SetDataRateAndClockFrequency ---------------------------
+
+#[test]
+fn a_set_parameters_without_a_structure_in_the_failure_stays_command_failed() {
+    // constructed from CCID 1.1 §6.2.3: "Command Not Supported" is bStatus 01xx0000 (40h here),
+    // bError 00h, dwLength 0 and no structure
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("61 07 00 00 00 00 00 01 00 00 11 10 00 45 00 20 00")),
+            Step::In(h("82 00 00 00 00 00 00 40 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(
+        r.set_parameters(t1_structure()),
+        Err(Error::CommandFailed {
+            status: SlotStatus(0x40),
+            error: SlotError(0x00),
+            kind: ErrorKind::CommandNotSupported,
+        })
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn only_set_parameters_surfaces_the_settings_of_a_failure() {
+    // constructed: a failed GetParameters that nevertheless carries a structure is still the
+    // plain failure; CCID 1.1 §6.2.3 gives the unchanged settings to a refused SetParameters only
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6C 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("82 07 00 00 00 00 00 40 0F 01 11 10 00 45 00 20 00")),
+        ],
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.get_parameters(),
+        Err(Error::CommandFailed {
+            error: SlotError(0x0F),
+            ..
+        })
+    ));
+    r.usb().finish();
+}
+
+#[test]
+fn t0_apdu_sends_the_change_bits_and_class_bytes_and_reports_the_slot_status() {
+    // constructed from CCID 1.1 §6.1.10: 6Ah, dwLength 0, bmChanges 03h (both fields significant)
+    // at offset 7, bClassGetResponse FFh (echo the APDU's class) at 8, bClassEnvelope 80h at 9;
+    // the answer is a SlotStatus (§6.2.2) with the clock stopped (bClockStatus 01h)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6A 00 00 00 00 00 00 03 FF 80")),
+            Step::In(h("81 00 00 00 00 00 00 00 00 01")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(
+        r.t0_apdu(T0ApduChanges(0x03), 0xFF, 0x80),
+        Ok(SlotReport {
+            icc_status: IccStatus::PresentActive,
+            clock_status: ClockStatus::StoppedLow,
+        })
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn t0_apdu_on_a_reader_without_it_is_command_not_supported() {
+    // constructed from CCID 1.1 §6.1.10 (error table: bmICCStatus 0, bmCommandStatus 1, bError 0)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6A 00 00 00 00 00 00 01 00 00")),
+            Step::In(h("81 00 00 00 00 00 00 40 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.t0_apdu(T0ApduChanges(0x01), 0x00, 0x00),
+        Err(Error::CommandFailed {
+            error: SlotError(0x00),
+            ..
+        })
+    ));
+    r.usb().finish();
+}
+
+#[test]
+fn set_data_rate_sends_both_values_and_returns_what_the_reader_uses() {
+    // constructed from CCID 1.1 §6.1.14 and §6.2.5: 73h, dwLength 8, three RFU bytes, then
+    // dwClockFrequency 3000 kHz (0BB8h) at offset 10 and dwDataRate 9600 bps (2580h) at 14, both
+    // little endian; the answer 84h reports 4000 kHz (0FA0h) and 10752 bps (2A00h)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("73 08 00 00 00 00 00 00 00 00 B8 0B 00 00 80 25 00 00")),
+            Step::In(h("84 08 00 00 00 00 00 00 00 00 A0 0F 00 00 00 2A 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(
+        r.set_data_rate_and_clock_frequency(3000, 9600),
+        Ok(DataRateAndClock {
+            clock_khz: 4000,
+            data_rate_bps: 10752,
+        })
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn set_data_rate_on_a_reader_without_it_is_command_not_supported() {
+    // constructed from CCID 1.1 §6.1.14 (error table: bmICCStatus 0, bmCommandStatus 1, bError 0)
+    // and §6.2.5 (dwLength is 8 in every answer of this type, here with zero rates)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("73 08 00 00 00 00 00 00 00 00 B8 0B 00 00 80 25 00 00")),
+            Step::In(h("84 08 00 00 00 00 00 40 00 00 00 00 00 00 00 00 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.set_data_rate_and_clock_frequency(3000, 9600),
+        Err(Error::CommandFailed {
+            error: SlotError(0x00),
+            ..
+        })
+    ));
+    r.usb().finish();
+}
+
+// ---- slot tracking over the Interrupt-IN pipe ----------------------------------------------
+
+/// constructed: a reader with `bMaxSlotIndex` `max` (the blob's class descriptor, one byte
+/// changed).
+fn slots_reader(max: u8, steps: Vec<Step>, scratch: &mut [u8]) -> Reader<'_, Script> {
+    let cfg = blob_with_class(&class_with(OFF_MAX_SLOT_INDEX, &[max]));
+    Reader::from_configuration(Script::new(steps), &cfg, scratch).unwrap()
+}
+
+fn changes(e: Option<SlotEvent>) -> Vec<(u8, bool)> {
+    match e {
+        Some(SlotEvent::SlotChange(c)) => c.iter().collect(),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn every_slot_starts_empty_and_a_notification_sets_each_to_its_reported_state() {
+    // constructed from CCID 1.1 §6.3.1: a 4 slot reader, one byte; 07h is slot 0 present and
+    // changed (bits 1..0 = 11b), slot 1 present and unchanged (bits 3..2 = 01b); then 0Ah is slot 0
+    // absent and changed (10b) and slot 1 absent and changed (10b)
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        3,
+        vec![
+            Step::Interrupt(Some(h("50 07"))),
+            Step::Interrupt(Some(h("50 0A"))),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(r.slot_states().slot_count(), 4);
+    assert!(!r.slot_states().present(0) && !r.slot_states().present(1));
+    assert_eq!(changes(r.poll_slots().unwrap()), vec![(0, true)]);
+    assert!(r.slot_states().present(0));
+    assert!(
+        r.slot_states().present(1),
+        "unchanged slots take the reported state too"
+    );
+    assert!(!r.slot_states().present(2) && !r.slot_states().present(3));
+    assert_eq!(
+        changes(r.poll_slots().unwrap()),
+        vec![(0, false), (1, false)]
+    );
+    assert!(!r.slot_states().present(0) && !r.slot_states().present(1));
+    r.usb().finish();
+}
+
+#[test]
+fn a_card_replaced_between_messages_is_a_change_although_the_state_is_the_same() {
+    // constructed from CCID 1.1 §6.3.1 ("more than one change can occur between deliveries"): slot
+    // 0 is present, then a message says present and changed (03h)
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        0,
+        vec![
+            Step::Interrupt(Some(h("50 03"))),
+            Step::Interrupt(Some(h("50 03"))),
+            Step::Interrupt(Some(h("50 01"))),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(changes(r.poll_slots().unwrap()), vec![(0, true)]);
+    assert_eq!(changes(r.poll_slots().unwrap()), vec![(0, true)]);
+    assert_eq!(
+        changes(r.poll_slots().unwrap()),
+        Vec::new(),
+        "present, unchanged"
+    );
+    assert!(r.slot_states().present(0));
+    r.usb().finish();
+}
+
+#[test]
+fn slots_beyond_the_first_byte_are_tracked_and_slots_the_reader_lacks_are_ignored() {
+    // constructed from CCID 1.1 §6.3.1: a 5 slot reader reports two bytes, slot 4 in byte 1
+    // bits 1..0; 03h there is slot 4 present and changed. A 1 slot reader given the same bytes
+    // has no slot 4 and ignores it
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(4, vec![Step::Interrupt(Some(h("50 00 03")))], &mut scratch);
+    assert_eq!(changes(r.poll_slots().unwrap()), vec![(4, true)]);
+    assert!(r.slot_states().present(4) && !r.slot_states().present(0));
+    r.usb().finish();
+
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(0, vec![Step::Interrupt(Some(h("50 00 03")))], &mut scratch);
+    assert_eq!(changes(r.poll_slots().unwrap()), Vec::new());
+    assert!(!r.slot_states().present(4));
+    r.usb().finish();
+}
+
+#[test]
+fn a_timeout_changes_nothing_and_a_message_that_does_not_parse_changes_nothing() {
+    // constructed: slot 0 present, then no event, then a NotifySlotChange cut off before its
+    // state byte (CCID 1.1 §6.3.1 has one at least)
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        0,
+        vec![
+            Step::Interrupt(Some(h("50 03"))),
+            Step::Interrupt(None),
+            Step::Interrupt(Some(h("50"))),
+        ],
+        &mut scratch,
+    );
+    r.poll_slots().unwrap();
+    assert_eq!(r.poll_slots(), Ok(None));
+    assert!(matches!(r.poll_slots(), Err(Error::Frame(_))));
+    assert!(r.slot_states().present(0));
+    r.usb().finish();
+}
+
+#[test]
+fn an_overcurrent_error_marks_the_slot_until_its_card_changes() {
+    // constructed from CCID 1.1 §6.3.2: 51h, bSlot 01h, bSeq 07h, bHardwareErrorCode 01h
+    // (overcurrent). Then slot 0's state without a change (01h) keeps the mark, and a change
+    // (02h, removed) clears it
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        1,
+        vec![
+            Step::Interrupt(Some(h("51 01 07 01"))),
+            Step::Interrupt(Some(h("50 04"))),
+            Step::Interrupt(Some(h("50 08"))),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(
+        r.poll_slots(),
+        Ok(Some(SlotEvent::HardwareError {
+            slot: 1,
+            seq: 7,
+            code: ccid_proto::HardwareErrorCode(0x01),
+        }))
+    );
+    assert!(r.slot_states().overcurrent(1) && !r.slot_states().overcurrent(0));
+    r.poll_slots().unwrap(); // slot 1 present, unchanged
+    assert!(r.slot_states().overcurrent(1));
+    r.poll_slots().unwrap(); // slot 1 absent, changed
+    assert!(!r.slot_states().overcurrent(1));
+    r.usb().finish();
+}
+
+#[test]
+fn a_hardware_error_without_the_overcurrent_bit_is_reported_but_marks_nothing() {
+    // constructed from CCID 1.1 §6.3.2: bHardwareErrorCode is a bitwise OR, 01h is overcurrent
+    // and the other bits are "to be defined"; 02h is such a bit
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        0,
+        vec![Step::Interrupt(Some(h("51 00 00 02")))],
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.poll_slots(),
+        Ok(Some(SlotEvent::HardwareError {
+            slot: 0,
+            seq: 0,
+            ..
+        }))
+    ));
+    assert!(!r.slot_states().overcurrent(0));
+    r.usb().finish();
+}
+
+#[test]
+fn powering_the_slot_on_again_clears_its_overcurrent_mark() {
+    // constructed: overcurrent on slot 0, then IccPowerOn (62h) and an ATR; the mark is this
+    // crate's reading of CCID 1.1 §6.3.2 (the reader deactivated the slot)
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        0,
+        vec![
+            Step::Interrupt(Some(h("51 00 00 01"))),
+            Step::Out(h("62 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("80 02 00 00 00 00 00 00 00 00 3B 00")),
+        ],
+        &mut scratch,
+    );
+    r.poll_slots().unwrap();
+    assert!(r.slot_states().overcurrent(0));
+    let mut atr = [0u8; 33];
+    r.power_on(PowerSelect::Automatic, &mut atr).unwrap();
+    assert!(!r.slot_states().overcurrent(0));
+    r.usb().finish();
+}
+
+#[test]
+fn a_failed_power_on_keeps_the_overcurrent_mark() {
+    // constructed: the same, but the reader refuses the power on (bmCommandStatus 1, ICC_MUTE)
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        0,
+        vec![
+            Step::Interrupt(Some(h("51 00 00 01"))),
+            Step::Out(h("62 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("80 00 00 00 00 00 00 41 FE 00")),
+        ],
+        &mut scratch,
+    );
+    r.poll_slots().unwrap();
+    let mut atr = [0u8; 33];
+    assert!(r.power_on(PowerSelect::Automatic, &mut atr).is_err());
+    assert!(r.slot_states().overcurrent(0));
+    r.usb().finish();
 }

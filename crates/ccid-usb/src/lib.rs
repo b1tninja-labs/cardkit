@@ -14,7 +14,7 @@
 //!   exchange level, `dwMaxCCIDMessageLength`. [`SetupError`] says why a descriptor is refused.
 //! * [`Reader`] owns the slot and the `bSeq` counter, sends `IccPowerOn`, `IccPowerOff`,
 //!   `GetSlotStatus`, `XfrBlock`, `GetParameters`, `ResetParameters`, `SetParameters`, `Escape`
-//!   and `IccClock`, checks every response and implements `Transmit`.
+//!   `IccClock`, `T0APDU` and `SetDataRateAndClockFrequency`, checks every response and implements `Transmit`.
 //!   [`Error`] says why a command failed.
 //!
 //! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
@@ -30,8 +30,10 @@ mod bulk;
 mod error;
 mod info;
 mod reader;
+mod slots;
 
 pub use bulk::{UsbBulk, UsbControl, UsbInterrupt};
 pub use error::{Error, SetupError};
 pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
-pub use reader::{DEFAULT_MAX_TIME_EXTENSIONS, Reader, SlotReport};
+pub use reader::{DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader, SlotReport};
+pub use slots::{ChangedSlots, SlotEvent, SlotTracker};
