@@ -74,3 +74,15 @@ fn first_reader(blob: &[u8]) -> Option<u32> {
 12. `#![forbid(unsafe_code)]` is not repeated in `lib.rs`: the workspace lint table forbids it
     and `docs/layout.md` keeps lints out of source files.
 13. No `let` chains are used, because they need Rust 1.88 and the MSRV is 1.85.
+
+## Mutations recorded
+
+Each was applied once to `src/iccd.rs`, the named test failed, and the change was reverted.
+
+| Check | Mutation | Failing test |
+|---|---|---|
+| ICCD endpoint count, protocol 00h | accept 4 | `iccd_endpoint_count_depends_on_the_protocol` |
+| ICCD endpoint count, protocol 01h | `== 0` to `<= 1` | same |
+| ICCD endpoint count, protocol 02h | `<= 1` to `<= 2` | same |
+| ICCD Interrupt-IN interval | zero test became `== 1` | `iccd_interrupt_in_interval_must_be_nonzero` |
+| ICCD Interrupt-IN interval | direction test removed | same |

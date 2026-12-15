@@ -5,7 +5,7 @@
 //! Call them on what it says is ICCD. Every finding is soft: the descriptor parsed.
 
 use crate::util::{u16_at, u32_at};
-use crate::{CcidDescriptor, DeviceDescriptor, InterfaceView, TransferType, class};
+use crate::{CcidDescriptor, DeviceDescriptor, Direction, InterfaceView, TransferType, class};
 
 /// A value ICCD 1.0 fixes that a descriptor does not carry.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -28,6 +28,19 @@ pub enum IccdViolation {
     /// A bulk endpoint's `bInterval` is not zero ("does not apply to Bulk endpoints"). ICCD 1.0
     /// §5.2.1, §5.2.2.
     BulkIntervalNonZero(u8),
+    /// `bNumEndpoints` is not one of the counts the interface's `bInterfaceProtocol` allows:
+    /// protocol 00h (bulk, optional interrupt-IN) takes 2 or 3, 01h (version A, no interrupt-IN)
+    /// takes 0, 02h (version B, optional interrupt-IN) takes 0 or 1. ICCD 1.0 §4.3
+    /// Table 4.3-1.
+    EndpointCount {
+        /// `bInterfaceProtocol`.
+        protocol: u8,
+        /// `bNumEndpoints`.
+        found: u8,
+    },
+    /// An Interrupt-IN endpoint's `bInterval` is zero; ICCD 1.0 §5.2.3 Table 5.2-4 requires 1
+    /// to 255 milliseconds. (Any other value of the byte is in range.)
+    InterruptIntervalZero,
     /// A class descriptor field that ICCD 1.0 fixes holds another value. ICCD 1.0 §5.1
     /// Table 5.1-1.
     FixedValue {
@@ -87,7 +100,8 @@ impl DeviceDescriptor<'_> {
 
 impl<'a> InterfaceView<'a> {
     /// The ICCD rules for this interface: alternate setting zero, bulk endpoints with a legal
-    /// `wMaxPacketSize` and a zero `bInterval`, and the class descriptor's fixed values (see
+    /// `wMaxPacketSize` and a zero `bInterval`, `bNumEndpoints` by protocol, a non-zero
+    /// Interrupt-IN `bInterval`, and the class descriptor's fixed values (see
     /// [`CcidDescriptor::iccd_violations`]). ICCD 1.0 §4.3, §5.1, §5.2.
     ///
     /// Nothing is reported for an interface that is not class 0Bh.
@@ -95,6 +109,27 @@ impl<'a> InterfaceView<'a> {
         let smart_card = self.interface.class() == class::SMART_CARD;
         let alt = self.interface.alternate_setting();
         let protocol = self.interface.protocol();
+        let declared = self.interface.num_endpoints();
+        let count_ok = match protocol {
+            0 => matches!(declared, 2 | 3),
+            1 => declared == 0,
+            2 => declared <= 1,
+            _ => true,
+        };
+        let count = (smart_card && !count_ok).then_some(IccdViolation::EndpointCount {
+            protocol,
+            found: declared,
+        });
+        let interrupt = self
+            .endpoints()
+            .filter_map(Result::ok)
+            .filter(move |e| {
+                smart_card
+                    && e.transfer_type() == TransferType::Interrupt
+                    && e.direction() == Direction::In
+                    && e.interval() == 0
+            })
+            .map(|_| IccdViolation::InterruptIntervalZero);
         let alternate =
             (smart_card && alt != 0).then_some(IccdViolation::AlternateSettingNonZero(alt));
         let endpoints = self
@@ -118,7 +153,12 @@ impl<'a> InterfaceView<'a> {
             .map(|d| d.iccd_violations(protocol))
             .into_iter()
             .flatten();
-        alternate.into_iter().chain(endpoints).chain(descriptor)
+        alternate
+            .into_iter()
+            .chain(count)
+            .chain(endpoints)
+            .chain(interrupt)
+            .chain(descriptor)
     }
 }
 
