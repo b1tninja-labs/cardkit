@@ -93,11 +93,13 @@ Read for this design, through the `primarysource` MCP server (`nist_*`, `iso_*`)
   §3.2.2, §3.2.3 and §3.3.1 through the `nist_search` snippets and the existing `piv-model` tables.
 * SP 800-73-5 Part 1: §2.2 (the AID). Status words: `piv-model`'s encoding of Table 7, not re-read here.
 * ISO/IEC 7816-3:2006 §12.2.1 (Table 14: `6700`, `6CXY`, `6D00`).
-* ISO/IEC 7816-4:2005 is **not served** by `primarysource` (`iso_docs` lists 7816-3 only); `apdu-core`'s existing rows
-  read it from a local text copy. This crate did not open that copy. Anything that needs 7816-4 is `[open]`:
-  `6E 00`, and the exact semantics of `6C xx` for case 3 commands.
-* Not read: ITU-T X.690 (the `itu` index needed rebuilding), so the `81 L` long-form BER length is a convention
-  recorded as `[open]`; SP 800-73-5 Part 2 Appendix A (no SELECT or GET DATA trace of this applet exists there);
+* ISO/IEC 7816-4:2005 is **not served** by `primarysource` (`iso_docs` lists 7816-3 only). A follow-up read
+  (2026-12-15, by a subagent) used a local PDF with `pdftotext -raw`: `6E00` "Class not supported", `6D00`, `6C xx` "Wrong Le field"
+  and `6700` are in §5.1.3 Table 5; no word for "no application selected" exists there. The raw text scrambles the
+  columns and the file's identity with `apdu-core`'s copy is unproven, so those rows are `[unread]`, not `[ok]`.
+* ITU-T X.690 was read from the 2008-11 PDF with `pypdf` (the `itu` index was stale): `81 L` is the long form for
+  128 to 255 (§8.1.3.5). The 2021 edition was not read. A certificate object over 255 bytes needs `82 HH LL`; not built.
+* Not read: SP 800-73-5 Part 2 Appendix A (no SELECT or GET DATA trace of this applet exists there);
   SP 800-76 (the CHUID signature and the BIT group); SP 800-78-5 for algorithms (V3).
 * The response tables of Part 2 §3.1.2 and §3.2.4 extracted with their SW1 and SW2 cells shifted between rows;
   the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns. No page image was viewed.
