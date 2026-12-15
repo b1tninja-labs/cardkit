@@ -228,10 +228,9 @@ impl ClientFunction {
 
     /// The return codes the standard lists for the entry point, in the order printed.
     ///
-    /// SP 800-73-5 Part 3 §3.1.1 to §3.4.2, the "Return Codes" of each entry point. In the text
-    /// extraction `PIV_OK` of `pivConnect` sits beside the `cardHandle` parameter rather than in its
-    /// list; it is counted here as the first code. `pivPutData`'s list is also displaced in the
-    /// extraction but is one block of seven names.
+    /// SP 800-73-5 Part 3 §3.1.1 to §3.4.2, the "Return Codes" of each entry point. The `-layout` text
+    /// extraction displaces `PIV_OK` of `pivConnect` and the list of `pivPutData`; the raw extraction
+    /// (`pdftotext -raw`) prints both in place, and the lists here are read from it.
     #[must_use]
     pub const fn return_codes(self) -> &'static [ReturnCode] {
         match self {

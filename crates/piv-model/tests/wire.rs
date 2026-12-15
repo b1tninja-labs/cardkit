@@ -374,3 +374,45 @@ fn ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85() {
     // the shared secret Z is one coordinate long
     assert_eq!(AlgorithmId::EccP256.ec_coordinate_len(), Some(32));
 }
+
+/// Part 1 Table 1, transcribed cell by cell. The check marks are Wingdings glyphs (U+F0FC) that the text
+/// extraction drops; they were read from the PDF with a text-run extractor (`pypdf` visitor) by their x
+/// position: 174 PIV Card Application PIN, 260 Global PIN, 312 OCC, 357 VCI, 413 Pairing Code Required.
+/// The transcription (not the code) is the oracle here, and the bit meanings of §3.3.2 give the same
+/// answer for every row.
+#[test]
+fn table_1_every_row_and_every_check_mark() {
+    // (value, PIV Card Application PIN, Global PIN, OCC, VCI, Pairing Code Required)
+    let rows: [(u8, [bool; 5]); 12] = [
+        (0x40, [true, false, false, false, false]),
+        (0x48, [true, false, false, true, true]),
+        (0x4C, [true, false, false, true, false]),
+        (0x50, [true, false, true, false, false]),
+        (0x58, [true, false, true, true, true]),
+        (0x5C, [true, false, true, true, false]),
+        (0x60, [true, true, false, false, false]),
+        (0x68, [true, true, false, true, true]),
+        (0x6C, [true, true, false, true, false]),
+        (0x70, [true, true, true, false, false]),
+        (0x78, [true, true, true, true, true]),
+        (0x7C, [true, true, true, true, false]),
+    ];
+    for (v, [pin, global, occ, vci, pairing]) in rows {
+        let p = PinUsagePolicy::from_bytes([v, 0x00]).unwrap();
+        assert!(p.first_byte_in_table_1(), "{v:#04X}");
+        assert_eq!(p.app_pin_satisfies_acr(), pin, "{v:#04X} PIN");
+        assert_eq!(p.global_pin(), global, "{v:#04X} Global PIN");
+        assert_eq!(p.occ(), occ, "{v:#04X} OCC");
+        assert_eq!(p.vci_implemented(), vci, "{v:#04X} VCI");
+        assert_eq!(p.pairing_code_required(), pairing, "{v:#04X} pairing");
+    }
+    // No other first byte is a row of the table.
+    for v in 0..=255u8 {
+        let listed = rows.iter().any(|(r, _)| *r == v);
+        if let Ok(p) = PinUsagePolicy::from_bytes([v, 0x00]) {
+            assert_eq!(p.first_byte_in_table_1(), listed, "{v:#04X}");
+        } else {
+            assert!(!listed, "{v:#04X}");
+        }
+    }
+}

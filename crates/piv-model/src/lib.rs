@@ -1,7 +1,7 @@
 //! The PIV data model: constants, enums and lookup functions for NIST SP 800-73-5 Parts 1 and 2 and
 //! SP 800-78-5.
 //!
-//! No I/O, no allocation, no TLV codec, no secure messaging, and from Part 3 only the names of the client API (`client`). Sources are cited
+//! No I/O, no allocation, no TLV codec, and of secure messaging (`secure_messaging`) only the constants, not the protocol; from Part 3 only the names of the client API (`client`). Sources are cited
 //! in the form `SP 800-73-5 Part 1 §4.2, Table 3`; "Part 1" and "Part 2" are the July 2024 final texts and
 //! "SP 800-78-5" is the July 2024 final text of that document.
 //!
@@ -42,6 +42,7 @@ mod pin;
 mod status;
 
 pub mod header;
+pub mod secure_messaging;
 pub mod tag;
 
 pub use access::{Access, ReadAccess};

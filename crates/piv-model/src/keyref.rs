@@ -298,13 +298,26 @@ impl AuthRef {
     ///
     /// SP 800-73-5 Part 1 §5.1, Table 4. The standard prints "Issuer Specific" in the pairing code row,
     /// while Part 2 §3.2.1 footnote 7 says "There is no retry counter associated with the pairing
-    /// code"; this method returns what Table 4 prints and does not reconcile the two.
+    /// code". This method returns what Table 4 prints; [`AuthRef::has_retry_counter`] returns what the
+    /// footnote says. Both statements are in the standard and are kept side by side.
     #[must_use]
     pub const fn retry_limit(self) -> RetryLimit {
         match self.0 {
             0x00 | 0x80 | 0x96 | 0x97 => RetryLimit::TenOrLower,
             _ => RetryLimit::IssuerSpecific,
         }
+    }
+
+    /// Whether the reference has a retry counter: `false` for the pairing code (`98`), `true` for the
+    /// others.
+    ///
+    /// SP 800-73-5 Part 2 §3.2.1, footnote 7: "There is no retry counter associated with the pairing
+    /// code, so the authentication method cannot be blocked for that key reference"; §3.2.1.3: a wrong
+    /// pairing code gets `63 00`, not `63 CX`. Part 1 Table 4 prints "Issuer Specific" in that row (see
+    /// [`AuthRef::retry_limit`]).
+    #[must_use]
+    pub const fn has_retry_counter(self) -> bool {
+        self.0 != 0x98
     }
 
     /// The "Number of Unblocks" of Table 4: "Platform Specific" for the Global PIN, "Issuer Specific" for
