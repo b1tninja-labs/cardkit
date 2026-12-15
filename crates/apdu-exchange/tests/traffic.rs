@@ -4,8 +4,8 @@
 
 mod common;
 
-use apdu_core::Command;
-use apdu_exchange::{Capabilities, Chaining, Error, GetResponseCla, Policy, WrongLe};
+use apdu_core::{Command, Form};
+use apdu_exchange::{Capabilities, Chaining, Error, GetResponseCla, Oversize, Policy, WrongLe};
 use common::{Mock, MockError, Reply, cat, h, ok, payload, run};
 
 const SHORT: Capabilities = Capabilities::SHORT_APDU;
@@ -969,4 +969,333 @@ fn the_default_capabilities_leave_resolution_to_the_host() {
     assert_eq!(Capabilities::default().max_response, 258);
     assert_eq!(Policy::default(), Policy::DEFAULT);
     assert_eq!(Policy::DEFAULT.max_get_response, 256);
+}
+
+// ---- ENVELOPE (ISO/IEC 7816-4:2005 §7.6.2, ISO/IEC 7816-3:2006 §12.2.7 and §12.2.8) --------
+
+const ENVELOPE: Policy = Policy::DEFAULT.with_oversize(Oversize::Envelope);
+
+/// `command` in the extended form, as `apdu-core` encodes it.
+fn extended_bytes(command: &Command<'_>) -> Vec<u8> {
+    let mut buf = vec![0u8; 70_000];
+    let n = command.encode_into(Form::Extended, &mut buf).unwrap();
+    buf.truncate(n);
+    buf
+}
+
+/// The script of an ENVELOPE exchange: `apdu` cut in 255-byte segments, `00 C2 00 00 Lc segment`,
+/// each answered `9000` but the last, which gets `last_le` appended and `last_reply`.
+fn envelope_steps(apdu: &[u8], last_le: Option<u8>, last_reply: &str) -> Vec<(Vec<u8>, Reply)> {
+    let count = apdu.chunks(255).count();
+    apdu.chunks(255)
+        .enumerate()
+        .map(|(i, seg)| {
+            let last = i + 1 == count;
+            let mut bytes = cat(&[&h("00 C2 00 00"), &[u8::try_from(seg.len()).unwrap()], seg]);
+            if let (true, Some(le)) = (last, last_le) {
+                bytes.push(le);
+            }
+            (bytes, ok(h(if last { last_reply } else { "90 00" })))
+        })
+        .collect()
+}
+
+fn put(data: &[u8]) -> Command<'_> {
+    Command::new(0x00, 0xDB, 0x3F, 0xFF).with_data(data)
+}
+
+#[test]
+fn a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes() {
+    // constructed: the extended APDU is `00 DB 3F FF 00 01 2C <300 bytes>` (307 bytes), cut at 255.
+    let data = payload(300);
+    let apdu = cat(&[&h("00 DB 3F FF 00 01 2C"), &data]);
+    let steps = vec![
+        (cat(&[&h("00 C2 00 00 FF"), &apdu[..255]]), ok(h("90 00"))),
+        (cat(&[&h("00 C2 00 00 34"), &apdu[255..]]), ok(h("90 00"))),
+    ];
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(
+        run(&mut m, &put(&data), &ENVELOPE, 16).unwrap(),
+        (vec![], 0x9000)
+    );
+}
+
+#[test]
+fn the_envelope_segments_are_the_extended_encoding_of_the_command() {
+    // constructed: for several sizes, with and without Le, the segments sent are exactly the
+    // bytes `apdu-core` encodes in the extended form, cut at 255.
+    for (len, le) in [
+        (256, None),
+        (300, Some(10u32)),
+        (508, None),
+        (509, Some(256)),
+        (765, Some(1)),
+        (1000, None),
+        (65_535, Some(256)),
+    ] {
+        let data = payload(len);
+        let mut cmd = put(&data);
+        cmd.le = le;
+        // The ENVELOPE's own Le is short; the encapsulated Le is the extended one.
+        let wire_le = le.map(|v| u8::try_from(v & 0xFF).unwrap());
+        let steps = envelope_steps(&extended_bytes(&cmd), wire_le, "90 00");
+        let mut m = Mock::new(SHORT, steps);
+        assert_eq!(
+            run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
+            (vec![], 0x9000),
+            "data {len}, le {le:?}"
+        );
+    }
+}
+
+#[test]
+fn the_last_envelope_carries_the_le_and_its_response_is_the_response() {
+    // constructed: Le 10 (`00 0A` in the encapsulated APDU, `0A` on the last ENVELOPE only).
+    let data = payload(300);
+    let cmd = put(&data).with_le(10);
+    let apdu = cat(&[&h("00 DB 3F FF 00 01 2C"), &data, &h("00 0A")]);
+    assert_eq!(apdu.len(), 309);
+    let steps = vec![
+        (cat(&[&h("00 C2 00 00 FF"), &apdu[..255]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 C2 00 00 36"), &apdu[255..], &h("0A")]),
+            ok(h("01 02 03 04 05 06 07 08 09 0A 90 00")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(
+        run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
+        (h("01 02 03 04 05 06 07 08 09 0A"), 0x9000)
+    );
+}
+
+#[test]
+fn a_first_6d00_means_no_envelope_support_and_is_returned_unchanged() {
+    // constructed: the script has one command; a second would panic in the mock.
+    let data = payload(300);
+    let apdu = extended_bytes(&put(&data));
+    let steps = vec![(cat(&[&h("00 C2 00 00 FF"), &apdu[..255]]), ok(h("6D 00")))];
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(
+        run(&mut m, &put(&data), &ENVELOPE, 16).unwrap(),
+        (vec![], 0x6D00)
+    );
+}
+
+#[test]
+fn an_envelope_that_does_not_answer_9000_ends_the_exchange() {
+    // constructed: 765 data bytes make four segments; the second fails, so two are sent.
+    let data = payload(765);
+    let apdu = extended_bytes(&put(&data));
+    let steps = vec![
+        (cat(&[&h("00 C2 00 00 FF"), &apdu[..255]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 C2 00 00 FF"), &apdu[255..510]]),
+            ok(h("69 85")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(
+        run(&mut m, &put(&data), &ENVELOPE, 16).unwrap(),
+        (vec![], 0x6985)
+    );
+}
+
+#[test]
+fn the_default_policy_chains_and_the_envelope_policy_does_not() {
+    // constructed: the same 300-byte command, the same transport, only the policy differs.
+    let data = payload(300);
+    assert_eq!(Policy::DEFAULT.oversize, Oversize::Chain);
+    let chain = vec![
+        (cat(&[&h("10 DB 3F FF FF"), &data[..255]]), ok(h("90 00"))),
+        (cat(&[&h("00 DB 3F FF 2D"), &data[255..]]), ok(h("90 00"))),
+    ];
+    let mut m = Mock::new(SHORT, chain);
+    assert_eq!(run(&mut m, &put(&data), &D, 16).unwrap(), (vec![], 0x9000));
+}
+
+#[test]
+fn chaining_never_forbids_the_envelope_split_too_and_sends_nothing() {
+    // constructed: an empty script, so any command panics.
+    let data = payload(300);
+    let mut m = Mock::new(SHORT, vec![]);
+    let policy = ENVELOPE.with_chaining(Chaining::Never);
+    assert_eq!(
+        run(&mut m, &put(&data), &policy, 16),
+        Err(Error::ChainingNotAllowed { data_len: 300 })
+    );
+}
+
+#[test]
+fn a_command_that_fits_one_apdu_is_not_wrapped_in_an_envelope() {
+    // constructed: 255 bytes go short, and 300 bytes go extended on an extended transport.
+    let data = payload(255);
+    let mut m = Mock::new(
+        SHORT,
+        vec![(cat(&[&h("00 DB 3F FF FF"), &data]), ok(h("90 00")))],
+    );
+    assert_eq!(
+        run(&mut m, &put(&data), &ENVELOPE, 16).unwrap(),
+        (vec![], 0x9000)
+    );
+
+    let data = payload(300);
+    let mut m = Mock::new(
+        Capabilities::EXTENDED_APDU,
+        vec![(cat(&[&h("00 DB 3F FF 00 01 2C"), &data]), ok(h("90 00")))],
+    );
+    assert_eq!(
+        run(&mut m, &put(&data), &ENVELOPE, 16).unwrap(),
+        (vec![], 0x9000)
+    );
+}
+
+#[test]
+fn an_envelope_exchange_follows_61xx_with_get_response_of_the_same_cla() {
+    // constructed: GET RESPONSE after the last ENVELOPE repeats the ENVELOPE's CLA.
+    let data = payload(300);
+    let apdu = extended_bytes(&put(&data));
+    let mut steps = envelope_steps(&apdu, None, "61 03");
+    steps.push((h("00 C0 00 00 03"), ok(h("AA BB CC 90 00"))));
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(
+        run(&mut m, &put(&data), &ENVELOPE, 16).unwrap(),
+        (h("AA BB CC"), 0x9000)
+    );
+}
+
+#[test]
+fn a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le() {
+    // constructed: the re-issued command is the last ENVELOPE, with Le = SW2.
+    let data = payload(300);
+    let cmd = put(&data).with_le(256);
+    let apdu = extended_bytes(&cmd);
+    let mut steps = envelope_steps(&apdu, Some(0x00), "6C 04");
+    let again = cat(&[&h("00 C2 00 00 36"), &apdu[255..], &h("04")]);
+    steps.push((again, ok(h("01 02 03 04 90 00"))));
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(
+        run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
+        (h("01 02 03 04"), 0x9000)
+    );
+}
+
+#[test]
+fn the_envelope_uses_the_command_cla_and_keeps_it_in_the_encapsulated_apdu() {
+    // constructed: CLA `0C` appears on every ENVELOPE and inside the APDU.
+    let data = payload(300);
+    let cmd = Command::new(0x0C, 0xDB, 0x3F, 0xFF).with_data(&data);
+    let apdu = extended_bytes(&cmd);
+    assert_eq!(apdu[0], 0x0C);
+    let steps = vec![
+        (cat(&[&h("0C C2 00 00 FF"), &apdu[..255]]), ok(h("90 00"))),
+        (cat(&[&h("0C C2 00 00 34"), &apdu[255..]]), ok(h("90 00"))),
+    ];
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(run(&mut m, &cmd, &ENVELOPE, 16).unwrap(), (vec![], 0x9000));
+}
+
+#[test]
+fn an_envelope_refusal_happens_before_anything_is_sent() {
+    // constructed: empty scripts. Le 1000 cannot be carried by a short ENVELOPE; 65536 data
+    // bytes do not fit even the extended encoding; max_command 6 leaves no room for a segment.
+    let data = payload(300);
+    let mut m = Mock::new(SHORT, vec![]);
+    assert_eq!(
+        run(&mut m, &put(&data).with_le(1000), &ENVELOPE, 16),
+        Err(Error::Apdu(apdu_core::Error::LeOutOfRange {
+            le: 1000,
+            max: 256
+        }))
+    );
+    let big = payload(65_536);
+    let mut m = Mock::new(SHORT, vec![]);
+    assert!(matches!(
+        run(&mut m, &put(&big), &ENVELOPE, 16),
+        Err(Error::Apdu(apdu_core::Error::DataTooLong {
+            len: 65_536,
+            ..
+        }))
+    ));
+    let mut m = Mock::new(SHORT.with_max_command(6), vec![]);
+    assert!(matches!(
+        run(&mut m, &put(&data), &ENVELOPE, 16),
+        Err(Error::CommandTooLarge { max: 6, .. })
+    ));
+}
+
+#[test]
+fn a_small_command_limit_shortens_the_envelope_segments() {
+    // constructed: max_command 100 leaves 94 bytes per ENVELOPE (header, Lc and Le take 6).
+    let data = payload(150);
+    let apdu = extended_bytes(&put(&data));
+    assert_eq!(apdu.len(), 157);
+    let steps = vec![
+        (cat(&[&h("00 C2 00 00 5E"), &apdu[..94]]), ok(h("90 00"))),
+        (cat(&[&h("00 C2 00 00 3F"), &apdu[94..]]), ok(h("90 00"))),
+    ];
+    let mut m = Mock::new(SHORT.with_max_command(100), steps);
+    assert_eq!(
+        run(&mut m, &put(&data), &ENVELOPE, 16).unwrap(),
+        (vec![], 0x9000)
+    );
+}
+
+// ---- the form of a 6Cxx resend (ISO/IEC 7816-4:2005 §5.1.3: "as short Le field") --------
+
+#[test]
+fn a_6cxx_resend_is_short_when_the_command_fits_the_short_form() {
+    // constructed: Le 1000 forces the extended form; SW2 is a short Le, so the resend is short.
+    let data = payload(10);
+    let cmd = Command::new(0x00, 0xCA, 0x01, 0x02)
+        .with_data(&data)
+        .with_le(1000);
+    let steps = vec![
+        (
+            cat(&[&h("00 CA 01 02 00 00 0A"), &data, &h("03 E8")]),
+            ok(h("6C 20")),
+        ),
+        (
+            cat(&[&h("00 CA 01 02 0A"), &data, &h("20")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let mut m = Mock::new(Capabilities::EXTENDED_APDU, steps);
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (h("AA"), 0x9000));
+}
+
+#[test]
+fn a_6cxx_resend_of_an_extended_lc_command_stays_extended() {
+    // constructed: 300 data bytes cannot take a short Lc, and short and extended fields are not
+    // mixed, so the Le of the resend is two bytes. The standard gives no form for this case.
+    let data = payload(300);
+    let cmd = put(&data).with_le(1000);
+    let steps = vec![
+        (
+            cat(&[&h("00 DB 3F FF 00 01 2C"), &data, &h("03 E8")]),
+            ok(h("6C 20")),
+        ),
+        (
+            cat(&[&h("00 DB 3F FF 00 01 2C"), &data, &h("00 20")]),
+            ok(h("AA 90 00")),
+        ),
+    ];
+    let mut m = Mock::new(Capabilities::EXTENDED_APDU, steps);
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (h("AA"), 0x9000));
+}
+
+// ---- 6883 and 6884 on a command of a chain (ISO/IEC 7816-4:2005 §5.1.1.1) ----------------
+
+#[test]
+fn the_chain_errors_named_by_the_standard_are_returned_and_stop_the_chain() {
+    // constructed: `6883` (last command expected) and `6884` (chaining not supported) are
+    // statuses, not errors; the script has one command, so a second would panic in the mock.
+    for sw in ["68 83", "68 84"] {
+        let data = payload(300);
+        let steps = vec![(cat(&[&h("10 87 07 9A FF"), &data[..255]]), ok(h(sw)))];
+        let mut m = Mock::new(SHORT, steps);
+        let (bytes, status) = run(&mut m, &ga(&data), &D, 16).unwrap();
+        assert_eq!(bytes, Vec::<u8>::new());
+        assert_eq!(status, u16::from_be_bytes(h(sw).try_into().unwrap()));
+    }
 }

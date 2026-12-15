@@ -16,6 +16,28 @@ pub enum Chaining {
     WhenNeeded,
 }
 
+/// How a command whose data does not fit one APDU on the transport is split, when
+/// [`Chaining`] allows splitting at all.
+///
+/// Source: ISO/IEC 7816-4:2005 §5.1.1.1 (command chaining: "transmitting a data string too long for
+/// a single command") and §7.6.2 (the ENVELOPE command "transmits [part of] either a command APDU
+/// or a BER-TLV data object that otherwise could not be transmitted by the available transmission
+/// protocol"); ISO/IEC 7816-3:2006 §12.2.7 and §12.2.8 (cases 3E.2 and 4E.2: an extended command
+/// APDU with Nc above 255 is split into segments of less than 256 bytes in the data field of
+/// consecutive ENVELOPE commands). The two are different mechanisms; which one a card takes is the
+/// card's, so the caller chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Oversize {
+    /// Command chaining: the same command, its data cut in chunks, CLA bit 5 set on all but the
+    /// last. This is the PIV mechanism (SP 800-73-5 Part 2 Table 2, Table 24).
+    Chain,
+    /// ENVELOPE (INS `C2`): the whole command APDU is encoded in the extended form and carried,
+    /// 255 bytes at a time, in the data fields of consecutive ENVELOPE commands; the response
+    /// APDU is the response to the last one. See [`Policy::oversize`] for the details this crate
+    /// had to decide because the standard does not.
+    Envelope,
+}
+
 /// What to do when a command is answered `6Cxx`.
 ///
 /// Source: ISO/IEC 7816-4:2005 §5.1.3 (`6Cxx` aborts the process; the same command "may" be re-issued with SW2 as a
@@ -89,12 +111,31 @@ pub struct Policy {
     /// This is a limit on the chunk of a chain, not a switch to chaining: a command that fits one
     /// APDU on the transport is still sent as one, short if it fits, else extended.
     ///
-    /// Source: ISO/IEC 7816-4:2005 §5.1 (extended Lc, `[unread]` for the card's own limit on it,
-    /// which a card states in its historical bytes or EF.ATR and this crate does not read) and
-    /// §5.1.1.1 (chaining, `[unread]`: whether every command of a chain may use the extended
-    /// form is not established here); ISO/IEC 7816-3:2006 §12.1.3 (cases 3E and 4E).
+    /// Source: ISO/IEC 7816-4:2005 §5.1 (extended Lc and Le, for a card that states the capability
+    /// in the third software function table, Table 88, in its historical bytes or EF.ATR; this
+    /// crate does not read it) and §5.1.1.1 (chaining; read 2026-12-15: it says nothing of the
+    /// length of a chunk and does not forbid the extended form in a chain); ISO/IEC 7816-3:2006
+    /// §12.1.3 (cases 3E and 4E). The chunk limit is this crate's policy, not the standard's.
     /// SP 800-73-5 Part 2 never mentions extended length, so the PIV default stays at 255.
     pub chain_chunk_len: usize,
+    /// Which mechanism splits a command that does not fit one APDU. See [`Oversize`]; default
+    /// [`Oversize::Chain`].
+    ///
+    /// With [`Oversize::Envelope`] the command is sent as ENVELOPE commands (`CLA C2 00 00 Lc
+    /// segment`), the segments being consecutive pieces of the command's extended-form encoding,
+    /// each at most 255 bytes (ISO/IEC 7816-3:2006 §12.2.7: "less than 256 bytes"). Every segment
+    /// but the last must answer `9000` (the card "shall be ready to receive further ENVELOPE
+    /// commands"); a first `6D00` means ENVELOPE is not supported and is returned unchanged
+    /// (§12.2.7), and so is any other status. The last ENVELOPE carries the command's Le, and its
+    /// response is the response to the whole command, followed by `61xx` and `6Cxx` as for any
+    /// command. [`Chaining::Never`] forbids this splitting too. The standard does not say, so this
+    /// crate decides: CLA is the command's CLA unchanged, P1 and P2 are `00`, no empty ENVELOPE
+    /// ends the string, and the Le of the command is also the Le of the last ENVELOPE. A command
+    /// that fits one APDU is never wrapped.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §7.6.2 (ENVELOPE, INS `C2`; Table 82 is read only by position,
+    /// its columns are scrambled by the extraction); ISO/IEC 7816-3:2006 §12.2.7, §12.2.8.
+    pub oversize: Oversize,
 }
 
 impl Policy {
@@ -106,6 +147,7 @@ impl Policy {
         max_get_response: DEFAULT_MAX_GET_RESPONSE,
         get_response_cla: GetResponseCla::FollowCommand,
         chain_chunk_len: DEFAULT_CHAIN_CHUNK_LEN,
+        oversize: Oversize::Chain,
     };
 
     /// The same policy with another chaining rule.
@@ -140,6 +182,13 @@ impl Policy {
     #[must_use]
     pub const fn with_chain_chunk_len(mut self, chain_chunk_len: usize) -> Self {
         self.chain_chunk_len = chain_chunk_len;
+        self
+    }
+
+    /// The same policy with another splitting mechanism. See [`Policy::oversize`].
+    #[must_use]
+    pub const fn with_oversize(mut self, oversize: Oversize) -> Self {
+        self.oversize = oversize;
         self
     }
 }

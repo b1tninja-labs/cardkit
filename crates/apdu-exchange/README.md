@@ -23,8 +23,8 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 - Transport: `Transmit` (`type Error`, `capabilities`, `transmit`), `Capabilities` (`max_command`, `max_response`,
   `extended`, `reader_resolves`; `SHORT_APDU`, `EXTENDED_APDU`, `with_*`; `Default` is `SHORT_APDU`).
 - Procedure: `exchange`, `Buffers` (`command`, `response`).
-- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`; `DEFAULT`, `with_*`), `Chaining`
-  (`Never`, `WhenNeeded`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
+- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`, `oversize`; `DEFAULT`, `with_*`), `Chaining`
+  (`Never`, `WhenNeeded`), `Oversize` (`Chain`, `Envelope`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
   `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
 - T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
   `StartResynch`, `Received`, `Corrupt`, `Timeout`), `Step` (`Send`, `Done`, `WarmReset`), `T1Error`, `MAX_CONSECUTIVE_FAILURES`,
@@ -59,7 +59,8 @@ assert_eq!(reply.data, [1, 2]);
    problem and the command is CHAINED (`Policy::chaining` permitting): CLA chaining bit set on every command but
    the last, data in chunks of at most `Policy::chain_chunk_len` bytes (255 by default; more only on an extended
    transport; fewer when `max_command` leaves no room for Lc and Le), Le only on the last. A command that no form can carry because of its Le (above 256 on a short-only
-   transport) is `Error::Apdu(LeOutOfRange)`, never clamped and never chained.
+   transport) is `Error::Apdu(LeOutOfRange)`, never clamped and never chained. With `Policy::oversize` set to
+   `Oversize::Envelope` the command is not chained but carried in ENVELOPE commands (see Deviations).
 2. **Chain failure.** If a command of the chain other than the last does not answer `9000`, nothing more is sent
    and that status is returned (with that response's data, normally none). `61xx` on a non-final command is
    returned too, not followed.
@@ -90,11 +91,29 @@ assert_eq!(reply.data, [1, 2]);
 - **Chunks are short unless the caller asks.** By default a chain uses short commands of at most 255 data bytes even
   on an extended-capable transport. `Policy::with_chain_chunk_len(n)` with `n` above 255 makes the chunks extended,
   up to `n`, `max_command` less 9 and 65535, on a transport that declares `extended` only (a short-only transport
-  is clamped to 255). Whether a card accepts extended commands inside a chain is ISO/IEC 7816-4 (`[unread]`) and is
-  not checked: use it only for a card known to take them.
+  is clamped to 255). ISO/IEC 7816-4:2005 §5.1.1.1 says nothing of the length of a chunk and does not forbid the
+  extended form in a chain, and §5.1 lets a card take extended fields only if it states the capability (Table 88);
+  the chunk length is this crate's policy and the capability is not read: use it only for a card known to take them.
+- **ENVELOPE is opt-in.** `Policy::with_oversize(Oversize::Envelope)` splits a command that does not fit one APDU
+  by ENVELOPE (INS `C2`) instead of by chaining: the command is encoded in the extended form and cut into segments
+  of at most 255 bytes, each the data field of `CLA C2 00 00 Lc`. ISO/IEC 7816-3:2006 §12.2.7 and §12.2.8 describe
+  this as the interface device's mapping of an extended APDU onto T=0 and ISO/IEC 7816-4:2005 §7.6.2 defines the
+  command; neither says a host may do it one level up, so it is a choice of the caller. Every segment but the last
+  must answer `9000`, a first `6D00` (not supported) and any other status stops the exchange and is returned, and the
+  last ENVELOPE carries the command's Le, with `61xx` and `6Cxx` handled as for any command. `Chaining::Never`
+  forbids it too. What the standard leaves to this crate: CLA is the command's own on every ENVELOPE, P1-P2 are
+  `00`, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
+  APDU (a card that wants the data fetched by GET RESPONSE after a `9000`, 7816-3 §12.2.8 case 4E.1 b, is not served).
+  Not built: INS `C3` (a BER-TLV object), ENVELOPE for secure messaging (7816-4 Annex B.5).
+- **GET RESPONSE is not bounded by Ne.** The crate sends Le = SW2 (7816-4 §5.1.3, SP 800-73-5 Part 2 §4.2.6).
+  ISO/IEC 7816-3:2006 §12.2.5 case 4S.3 and §12.2.6 d) send `min(Nx, Ne less what was received)` and stop at Ne,
+  which would cut a PIV object read with Le `00` at 256 bytes. The profile and the TPDU mapping differ; the crate
+  follows the profile.
+- **Chaining edits bit 5 of any CLA.** 7816-4 §5.1.1.1 defines it for the interindustry class only; on a proprietary
+  class byte (`80` to `FE`) or a reserved one (`20` to `3F`) the bit is not a chaining flag. Not refused.
 - **Data of an intermediate `9000` is discarded.** SP 800-73-5 Part 2 A.4.1 Response 1 shows none.
 - **`6Cxx` is corrected only on the command, not on GET RESPONSE.** A `6Cxx` answering a GET RESPONSE is returned
-  as the status. A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
+  as the status (7816-4 §5.1.3 would allow a resend; declining is policy). A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
 - **Maximum sizes.** `Capabilities::max_command` and `max_response` bound the encoded command and the response; the
   transport's response buffer is passed to it capped at `max_response`.
 
@@ -121,13 +140,16 @@ assert_eq!(reply.data, [1, 2]);
 SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 from a
 local copy of the ISO text (7816-4 has later editions; which is current is not recorded). The PC/SC specification
 was not available: the one rule that needs it is anchored `PC/SC (not in corpus)` and is `[unread]` in the roadmap.
-Rows read against ISO that could not be promoted say why.
+Rows read against ISO that could not be promoted say why. The rows on chaining, `6Cxx`, GET RESPONSE and ENVELOPE
+were re-read on 2026-12-15 through the `primarysource` ISO collection (7816-4:2005 §5.1, §5.1.1, §5.1.1.1, §5.1.3,
+§7.6.1, §7.6.2, §8.1.1.2.7; 7816-3:2006 §12.2.1 to §12.2.8). Table 82 (ENVELOPE) is extracted with its labels shifted
+against its values, so what rests on it is `[unread]`. Where the standard is silent the roadmap says CRATE POLICY.
 
 ## Mutations
 
 `ROADMAP.md` cites mutation ids. Each was applied once to `src/`, the edit confirmed by printing the changed line,
 `cargo test -p apdu-exchange --no-fail-fast` run, a test seen to fail, and the file restored from a copy kept
-outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M30` is the break of the corrected GET RESPONSE class rule.
+outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M62` to `M72` belong to the ENVELOPE option and the form of the `6Cxx` resend; each was applied to `src/exchange.rs` by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`. `M30` is the break of the corrected GET RESPONSE class rule.
 
 | Id | The break |
 |---|---|
@@ -192,6 +214,17 @@ outside the repository and checked with `diff`. `M21` was not used. `M38` to `M6
 | M59 | the failure count is not cleared by a good I-block | `t1_engine::a_good_block_clears_the_failure_count` |
 | M60 | a repeated R-block is sent with the ack code | `t1_engine::failing_at_the_start_of_the_protocol_goes_straight_to_a_warm_reset`, `three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol` |
 | M61 | an empty I-block inside a chain is refused | `t1_engine::an_empty_i_block_may_sit_inside_a_chain` |
+| M62 | ENVELOPE segments are 254 bytes, not 255 | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `the_last_envelope_carries_the_le_and_its_response_is_the_response`, `a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, and four more |
+| M63 | the ENVELOPE instruction is `C3` | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and eight more |
+| M64 | the encapsulated APDU leaves its Le out | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
+| M65 | the Le is put on every ENVELOPE, not only the last | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
+| M66 | a middle ENVELOPE that does not answer `9000` does not stop the exchange | `traffic::a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, `an_envelope_that_does_not_answer_9000_ends_the_exchange` |
+| M67 | `Oversize::Envelope` chains | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and nine more |
+| M68 | `Chaining::Never` is ignored by the ENVELOPE split | `traffic::chaining_never_forbids_the_envelope_split_too_and_sends_nothing` |
+| M69 | the check that the last ENVELOPE can carry the Le is dropped (the refusal comes after segments were sent) | `traffic::an_envelope_refusal_happens_before_anything_is_sent` |
+| M70 | the `6Cxx` resend of a command that was sent extended stays extended even when it fits the short form | `traffic::a_6cxx_resend_is_short_when_the_command_fits_the_short_form` |
+| M71 | the two bytes of the extended Lc in the encapsulated APDU are swapped | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and eight more |
+| M72 | a command too large for one APDU is sent by ENVELOPE whatever the policy says (the default must chain) | 25 chain tests, among them `traffic::the_default_policy_chains_and_the_envelope_policy_does_not` and `sp800_73_vectors::table_24_chain_then_61_08_then_get_response_08` |
 
 ## Corrections from ISO/IEC 7816
 
@@ -210,3 +243,23 @@ exist and the current one is not recorded):
   then answer `6Cxx`. It does say the process is aborted and non-volatile memory unchanged; see Idempotence above.
 - **Not a correction, a tension.** SP 800-73-5 Part 2 sends `00 C0` after a `0C` command; ISO/IEC 7816-4:2005 §5.1.3
   says the same CLA. The PIV profile and the base standard disagree on that point; `Fixed(0x00)` follows the profile.
+
+### Pass of 2026-12-15 (ISO/IEC 7816-4:2005 and 7816-3:2006 through `primarysource`)
+
+Every `[unread]` or `[open]` row that named 7816-4 was re-read. Nothing in the code disagreed with the standard, and no
+code was changed to correct it; what changed is the evidence and one new feature:
+
+- The chain-stop rule, the single `6Cxx` retry and the decline of a resend after `6Cxx` answering GET RESPONSE are
+  not stated by either standard (7816-4 §5.1.1.1 specifies the card only for a chain that is completed; §5.1.3 says
+  the command "may" be re-issued). They stay `[unread]` and say CRATE POLICY. Resend safety is confirmed for
+  non-volatile memory only (§5.1.3) and stays documentation. The GET RESPONSE class rule (same CLA, §5.1.3) was
+  confirmed unchanged.
+- Found while reading: §5.1.3 says the re-issue after `6Cxx` uses SW2 "as short Le field". The code already resends in
+  the short form whenever the command fits it; that had no test and now has one (`M70`). The earlier text here, that an
+  extended command is "resent in the extended form", is true only for data above 255 bytes, where a short Le cannot
+  be combined with an extended Lc; that case is policy (the standard gives no form for it).
+- ENVELOPE is built (`Oversize::Envelope`, above). 7816-4:2005 does define it (§7.6.2, INS `C2`), and 7816-3:2006
+  §12.2.7 and §12.2.8 say how an extended command is split into it; chunking of the command data field by INS `C2`/`C3`
+  with a CLA chaining bit is not what the standard says, so the segments are of the whole encoded APDU.
+- Two tensions are recorded in the roadmap and left alone: GET RESPONSE is not bounded by Ne as 7816-3 §12.2.5 and
+  §12.2.6 d) bound it, and chaining edits bit 5 of any CLA.
