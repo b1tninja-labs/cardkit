@@ -6,11 +6,13 @@
 //! * `SP 800-73-5 Part 1 §x` and `SP 800-73-5 Part 2 §x` are NIST SP 800-73-5 (July 2024), read through
 //!   the `primarysource` `nist_*` tools.
 //! * `ISO/IEC 7816-3:2006 §x` is read through the `primarysource` `iso_*` tools. ISO/IEC 7816-4 is not
-//!   served there; a rule whose only source is 7816-4 is marked unverified in `ROADMAP.md`.
+//!   served there; a rule whose only source is 7816-4 was read from a local PDF and is `[unread]` in
+//!   `ROADMAP.md`.
 //!
 //! This is rung V1 of the virtual smart card ladder: SELECT of the PIV application and GET DATA of the
-//! CHUID and of objects that exist but are empty. Every other command is refused with the status word the
-//! standard's command tables give. See `docs/design/piv-applet.md`.
+//! CHUID and of objects that exist but are empty. Every other command is refused with a status word: from
+//! the SP 800-73-5 Part 2 tables where they list one, else from Part 1 Table 7 or ISO/IEC 7816; the
+//! ROADMAP marks each word the standard does not give. See `docs/design/piv-applet.md`.
 //!
 //! ```
 //! use piv_applet::PivApplet;

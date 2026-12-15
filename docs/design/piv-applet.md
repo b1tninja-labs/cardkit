@@ -51,7 +51,7 @@ Checked on 2026-12-15 by reading `crates/apdu-core/src`:
 | CLA the command does not allow | refused | `6E 00`: **unverified**, no served source |
 | APDU matching no case | refused | `67 00` (ISO/IEC 7816-3:2006 §12.2.1) |
 | Le smaller than the data | `6C xx` with the exact length | ISO/IEC 7816-3:2006 §12.2.1; Part 2 never uses `6C xx` |
-| any command to an unselected card | `6A 82` | **unverified**: Part 2 gives no word |
+| GET DATA to an unselected card | `6A 82` (the other PIV commands answer `6A 81`, an unknown INS `6D 00`, whatever the selection) | **unverified**: Part 2 gives no word |
 
 Rules of the crate (not of the standard): the output buffer is the caller's (`MAX_RESPONSE_LEN` bytes always
 suffice, a smaller one is `BufferTooSmall`, never a panic); a refusal is a response, not a Rust error; the CHUID

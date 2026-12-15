@@ -250,7 +250,7 @@ fn secure_messaging_is_6882_and_an_unknown_instruction_6d00() {
         let cmd = Command::new(cla, 0xCB, 0x3F, 0xFF).with_data(&CHUID_TAG_LIST);
         assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6882), "CLA {cla:02X}");
     }
-    // 0x1234... is no PIV instruction; C0 (GET RESPONSE) has nothing pending in this rung.
+    // None of these is a PIV instruction; C0 (GET RESPONSE) has nothing pending in this rung.
     for ins in [0x00, 0x01, 0xC0, 0xFF] {
         let cmd = Command::new(0x00, ins, 0x00, 0x00);
         assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6D00), "INS {ins:02X}");
