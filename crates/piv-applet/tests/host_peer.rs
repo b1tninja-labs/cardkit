@@ -328,3 +328,41 @@ fn a_value_over_the_limit_is_refused_at_configuration() {
     assert_eq!(err.len, 251);
     assert_eq!(err.max, 250);
 }
+
+/// The BER length switches form at 128: 127 is one octet, 128 is `81 80`. Constructed.
+#[test]
+fn the_length_form_changes_between_127_and_128_bytes() {
+    for (len, head) in [(127usize, vec![0x53, 0x7F]), (128, vec![0x53, 0x81, 0x80])] {
+        let value = vec![0x11; len];
+        let mut c = Card {
+            applet: PivApplet::new().with_chuid(&value).unwrap(),
+            sent: Vec::new(),
+        };
+        send(&mut c, &select(&PIV_AID));
+        let (data, sw) = send(&mut c, &get_data(&CHUID_TAG_LIST));
+        assert_eq!(sw, StatusWord::SUCCESS);
+        assert_eq!(&data[..head.len()], &head[..], "value of {len} bytes");
+        assert_eq!(data.len(), head.len() + len);
+    }
+}
+
+/// A SELECT the card did not complete does not select: `6C xx` means "not processed", and a buffer that is
+/// too small is an error.
+#[test]
+fn a_select_that_did_not_complete_does_not_select() {
+    let mut a = PivApplet::new();
+    let mut cmd = vec![0x00, 0xA4, 0x04, 0x00, 0x0B];
+    cmd.extend_from_slice(&PIV_AID);
+    let mut short_le = cmd.clone();
+    short_le.push(0x01);
+    let mut out = [0u8; MAX_RESPONSE_LEN];
+    let n = a.process(&short_le, &mut out).unwrap();
+    assert_eq!(&out[..n], [0x6C, 24]);
+    assert!(!a.is_selected());
+    let mut small = [0u8; 10];
+    assert!(a.process(&cmd, &mut small).is_err());
+    assert!(!a.is_selected());
+    let n = a.process(&cmd, &mut out).unwrap();
+    assert_eq!(&out[n - 2..n], [0x90, 0x00]);
+    assert!(a.is_selected());
+}

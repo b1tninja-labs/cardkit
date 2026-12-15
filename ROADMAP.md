@@ -15,7 +15,7 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 | `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 32 | 2 | 7 | 78 |
 | `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 29 | 5 | 7 | 54 |
 | `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 40 | 1 | 13 | 63 |
-| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA), ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 read from a local PDF | `crates/piv-applet/ROADMAP.md` | 16 | 2 | 9 | 18 |
+| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA), ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 read from a local PDF | `crates/piv-applet/ROADMAP.md` | 18 | 2 | 10 | 20 |
 
 ## Across the crates
 

@@ -4,7 +4,7 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 373. Placed under a clause: 316. Not placed (listed under Unanchored): 57.
+Rows read: 376. Placed under a clause: 319. Not placed (listed under Unanchored): 57.
 
 ## Summary by module
 
@@ -14,11 +14,11 @@ Rows read: 373. Placed under a clause: 316. Not placed (listed under Unanchored)
 | apdu-exchange | 29 | 5 | 7 | 41 | 50 | 34 | 7 |
 | ccid-proto | 70 | 4 | 14 | 88 | 67 | 80 | 8 |
 | ccid-usb | 40 | 1 | 13 | 54 | 63 | 46 | 8 |
-| piv-applet | 16 | 2 | 9 | 27 | 20 | 23 | 4 |
+| piv-applet | 18 | 2 | 10 | 30 | 22 | 26 | 4 |
 | piv-model | 38 | 2 | 5 | 45 | 44 | 43 | 2 |
 | usb-descriptors | 50 | 10 | 7 | 67 | 65 | 51 | 16 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 279 | 27 | 67 | 373 | 383 | 316 | 57 |
+| **Total** | 281 | 27 | 68 | 376 | 385 | 319 | 57 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -32,7 +32,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | apdu-exchange | 29 / 29 | 5 / 5 | 7 / 7 | 54 / 50 **differs** |
 | ccid-proto | 69 / 70 **differs** | 4 / 4 | 15 / 14 **differs** | 70 / 67 **differs** |
 | ccid-usb | 40 / 40 | 1 / 1 | 13 / 13 | 63 / 63 |
-| piv-applet | 16 / 16 | 2 / 2 | 9 / 9 | 18 / 20 **differs** |
+| piv-applet | 18 / 18 | 2 / 2 | 10 / 10 | 20 / 22 **differs** |
 | piv-model | 38 / 38 | 2 / 2 | 5 / 5 | 68 / 44 **differs** |
 | usb-descriptors | 50 / 50 | 10 / 10 | 7 / 7 | 72 / 65 **differs** |
 
@@ -42,14 +42,14 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 |---|---:|---:|---:|---:|---:|
 | CCID 1.1 | 60 | 166 | 139 | 6 | 21 |
 | ICCD 1.0 | 4 | 6 | 3 | 2 | 1 |
-| ISO/IEC 7816-3:2006 | 16 | 28 | 17 | 5 | 6 |
+| ISO/IEC 7816-3:2006 | 16 | 29 | 18 | 5 | 6 |
 | ISO/IEC 7816-4:2005 | 15 | 29 | 17 | 7 | 5 |
 | SP 800-73-5 Part 1 | 20 | 29 | 25 | 2 | 2 |
-| SP 800-73-5 Part 2 | 38 | 75 | 60 | 2 | 13 |
+| SP 800-73-5 Part 2 | 38 | 77 | 61 | 2 | 14 |
 | SP 800-78-5 | 3 | 4 | 3 | 1 | 0 |
 | USB 2.0 | 12 | 30 | 26 | 1 | 3 |
 | USB 3.2 | 3 | 3 | 0 | 2 | 1 |
-| X.690 | 1 | 1 | 0 | 1 | 0 |
+| X.690 | 2 | 2 | 1 | 1 | 0 |
 
 A row that cites several clauses of one document counts once for that document and once per document it cites, so the Rows column does not add up to the total.
 
@@ -342,6 +342,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §12.2.1 | On a chain only the last command gets the `6Cxx` resend (it alone has an Le), and a resent command that then answers `61xx` is followed with GET RESPONSE | apdu-exchange | `[ok]` | traffic::the_last_chained_command_gets_the_wrong_le_resend_and_only_it [M4]; traffic::wrong_le_then_more_data_follows_get_response [M4] |
 | §12.2.1 | Resending after `6Cxx` is safe for non-volatile state: `6Cxx` aborts the process and SW1 `6X` other than `63` and `65` means non-volatile memory is unchanged. Read 2026-11-13: CONFIRMED for non-volatile memory (ISO/IEC 7816-4:2005 §5.1.3, text after Table 5; ISO/IEC 7816-3:2006 §12.2.1 Table 14: "process aborted"); SILENT on volatile state and on work done before aborting (the earlier README wording, that a card may execute and then answer `6Cxx`, is not supported by the clauses). Not promoted: no test, the rule is documentation | apdu-exchange | `[unread]` | none: documented in the README (idempotence) and turned off with `WrongLe::Report` |
 | §12.2.1 | A Le smaller than the response is answered `6C xx` with the exact length, and `exchange` resends once and gets the data | piv-applet | `[ok]` | host_peer::a_short_le_gets_6cxx_and_exchange_resends_with_the_exact_length [broke: `6C` branch disabled; failed] |
+| §12.2.1 | A SELECT that is answered `6C xx`, or that fails for want of buffer, does not select | piv-applet | `[ok]` | host_peer::a_select_that_did_not_complete_does_not_select [broke: `selected = true` before the answer; failed] |
 | §12.2.1 | An instruction byte that is none of the eight PIV commands, GET RESPONSE `C0` included, is `6D 00` | piv-applet | `[ok]` | host_peer::secure_messaging_is_6882_and_an_unknown_instruction_6d00 [broke: `6A 81` instead; failed] |
 | §12.2.1 | A command APDU that matches no ISO case is answered `67 00` | piv-applet | `[ok]` | host_peer::a_malformed_apdu_is_6700 [broke: `67 01`; failed] |
 | §12.2.3 | `6Cxx` is `WrongLength` with the raw SW2 as the exact Le (`00` is 256) | apdu-core | `[ok]` | response_status::classification_table [M16] |
@@ -357,6 +358,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | Table 13 | `Command::parse` applies the ISO length-decoding rule on the first byte after the header (0 bytes case 1; 1 byte Le; non-zero first byte short Lc; zero first byte with 3 or more bytes extended), and rejects a length that fits no case | apdu-core | `[ok]` | command_forms::parse_every_short_case; command_forms::parse_every_extended_case; command_forms::parse_ambiguity_resolved_by_first_body_byte; command_forms::parse_rejects_malformed_input [M13]; command_forms::encode_then_parse_agrees_on_every_form_and_case; command::tests::short_le_and_extended_le_decode_zero_as_the_maximum [M2, M9] |
 | Table 13 | An extended command that would fit the short form parses as extended: the first body byte `00` decides | apdu-core | `[ok]` | command_forms::encode_then_parse_agrees_on_every_form_and_case [M14]; command_forms::parse_every_extended_case [M14] |
 | Table 14 | A Le smaller than the response is answered `6C xx` with the exact length, and `exchange` resends once and gets the data | piv-applet | `[ok]` | host_peer::a_short_le_gets_6cxx_and_exchange_resends_with_the_exact_length [broke: `6C` branch disabled; failed] |
+| Table 14 | A SELECT that is answered `6C xx`, or that fails for want of buffer, does not select | piv-applet | `[ok]` | host_peer::a_select_that_did_not_complete_does_not_select [broke: `selected = true` before the answer; failed] |
 | Table 14 | An instruction byte that is none of the eight PIV commands, GET RESPONSE `C0` included, is `6D 00` | piv-applet | `[ok]` | host_peer::secure_messaging_is_6882_and_an_unknown_instruction_6d00 [broke: `6A 81` instead; failed] |
 | Table 14 | A command APDU that matches no ISO case is answered `67 00` | piv-applet | `[ok]` | host_peer::a_malformed_apdu_is_6700 [broke: `67 01`; failed] |
 
@@ -495,8 +497,10 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §3.1.2 | GET DATA of the CHUID, tag list `5C 03 5F C1 02`, returns `53 L value` and `90 00`; the CLA is `00` and P1 P2 are `3F FF` | piv-applet | `[ok]` | host_peer::get_data_chuid_is_tag_53_around_the_value [broke: `53` length off by one; failed with the empty-object test] |
 | §3.1.2 | GET DATA of an object the card does not hold (a real tag or not) is `6A 82` | piv-applet | `[ok]` | host_peer::an_object_the_card_does_not_hold_is_6a82 [broke: every listed tag served as empty; failed] |
 | §3.1.2 | GET DATA of a held object whose contact read rule is not "Always" is `69 82` | piv-applet | `[ok]` | host_peer::an_object_that_needs_the_pin_is_6982_even_when_held [broke: access check disabled; failed] |
+| §3.1.2 | GET DATA of an object the card does not hold answers `6A 82` even when its read rule is not "Always" (the not-held check runs before the access check). Whether an absent protected object should answer `69 82` is not stated by Part 2 §3.1.2 | piv-applet | `[open]` | none: found by review, not pinned by a test |
 | §3.1.2 | Only objects returned inside tag `53` are served; Discovery (`7E`) and the BIT Group Template (`7F61`) are not, because their empty form is not stated | piv-applet | `[open]` | none: stated in the doc comment of `with_empty_objects`; no test |
 | §3.1.2 | GET DATA with P1 P2 other than `3F FF` answers `6A 86`, and a malformed tag list `6A 80`. The GET DATA table lists neither; both come from Part 1 Table 7 | piv-applet | `[open]` | host_peer::a_malformed_get_data_has_the_part_1_table_7_words pins the choice, not its correctness |
+| §3.1.2 | The BER length is one octet up to 127 and `81 L` from 128 | piv-applet | `[ok]` | host_peer::the_length_form_changes_between_127_and_128_bytes [broke: `<` to `<=` at 0x80; failed] |
 | §3.1.2 | GET DATA Lc = 2 + tag length: 5, 3 for `7E`, 4 for `7F61` | piv-model | `[ok]` | `objects::tag_list_lc_is_5_for_three_byte_tags_3_for_7e_and_4_for_7f61`, `wire::get_data_headers` |
 | §3.1.2 | `7E` and `7F61` come back under their own tag, everything else in `53` | piv-model | `[ok]` | `objects::only_7e_and_7f61_are_their_own_response_tag` |
 | §3.1.2 | Per-command status sets differ (SELECT, GET DATA, VERIFY, CHANGE, RESET, GA, PUT, GENERATE, key establishment) | piv-model | `[ok]` | `status::per_command_sets_differ` |
@@ -661,6 +665,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 
 | Clause | What the code does | Module | Status | Test |
 |---|---|---|---|---|
+| §8.1.3 | The BER length is one octet up to 127 and `81 L` from 128 | piv-applet | `[ok]` | host_peer::the_length_form_changes_between_127_and_128_bytes [broke: `<` to `<=` at 0x80; failed] |
 | §8.1.3.5 | A value of 128 to 250 bytes is written with the BER length `81 L`. Read 2026-12-15: ITU-T X.690 (11/2008 edition, from `D:\reference\itu\corpus\X.690-2008-11.pdf`, text by `pypdf`, not raw mode) §8.1.3.3 and §8.1.3.5 (long form: bit 8 set, the low bits count the following octets; 201 is `81 C9`) and §10.1 (DER: minimum octets); SP 800-73-5 Part 1 §4.1.1 (PIV objects are BER-TLV). Not promoted: the `itu_*` index was stale so the 02/2021 edition was not read, and the text is not the raw extraction | piv-applet | `[unread]` | host_peer::a_long_value_uses_the_81_length_form [broke: `82` for `81`; failed] |
 
 ## Unanchored

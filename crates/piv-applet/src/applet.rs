@@ -122,7 +122,7 @@ impl<'a> PivApplet<'a> {
     /// # Errors
     ///
     /// [`Error::BufferTooSmall`] if `out` cannot hold the response; nothing is written and the state is
-    /// unchanged by the failed attempt only for GET DATA (SELECT has already taken effect).
+    /// unchanged.
     pub fn process(&mut self, command: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         let Ok((cmd, _form)) = Command::parse(command) else {
             return refuse(iso::WRONG_LENGTH, out);
@@ -159,9 +159,14 @@ impl<'a> PivApplet<'a> {
             // the table lists no word for it.
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         }
-        self.selected = true;
         let apt = application_property_template();
-        answer(&apt, cmd.le, out)
+        let len = answer(&apt, cmd.le, out)?;
+        // The selection takes effect only when the card completes the command: a `6C xx` answer
+        // means "not processed" and a buffer that is too small is an error.
+        if out[..len].ends_with(&StatusWord::SUCCESS.to_bytes()) {
+            self.selected = true;
+        }
+        Ok(len)
     }
 
     /// GET DATA, SP 800-73-5 Part 2 §3.1.2.
