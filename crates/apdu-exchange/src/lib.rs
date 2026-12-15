@@ -24,6 +24,9 @@
 //! * [`t0`] is a sans-IO T=0 engine for the interface-device side: the five-byte header, the procedure bytes
 //!   (NULL, `SW1`, ACK) and the data transfer of one command TPDU, and the mapping of a short command APDU onto the
 //!   header. It leaves `61xx` and `6Cxx` to [`exchange`], sits below [`Transmit`], and is not wired to a reader.
+//! * [`t0_driver`] carries one command APDU over the T=0 engine: cases 1, 2S, 3S, 4S and the extended cases by
+//!   ENVELOPE (ISO/IEC 7816-3:2006 §12.2), with GET RESPONSE and the `6Cxx` re-issue. It is sans-IO too, sits below
+//!   [`Transmit`], and is not wired to a reader.
 //! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
 //!   bound.
 //!
@@ -68,6 +71,7 @@ mod error;
 mod exchange;
 mod policy;
 pub mod t0;
+pub mod t0_driver;
 pub mod t1;
 mod transmit;
 

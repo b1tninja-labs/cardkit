@@ -30,6 +30,7 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
   `StartResynch`, `Received`, `Corrupt`, `Timeout`), `Step` (`Send`, `Done`, `WarmReset`), `T1Error`, `MAX_CONSECUTIVE_FAILURES`,
   `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side only, LRC only; it sits below `Transmit` and is not wired to it.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`, not wired to it.
+- T=0 APDU driver, in the module `t0_driver` (`apdu_exchange::t0_driver`): `T0Driver` (`new(command, options, scratch)`, `step`), `T0Options` (`policy`, `get_response_le`; `DEFAULT`, `with_*`), `GetResponseLe` (`Sw2`, `MinNeNx`), `DriverError`. Sans-IO, below `Transmit`, not wired to it; it reads `Policy::chaining`, `wrong_le`, `max_get_response` and `get_response_cla` and ignores `chain_chunk_len` and `oversize`.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
   `RepeatedWrongLe`, `TransportLength`.
 
@@ -150,7 +151,7 @@ against its values, so what rests on it is `[unread]`. Where the standard is sil
 
 `ROADMAP.md` cites mutation ids. Each was applied once to `src/`, the edit confirmed by printing the changed line,
 `cargo test -p apdu-exchange --no-fail-fast` run, a test seen to fail, and the file restored from a copy kept
-outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M62` to `M72` belong to the ENVELOPE option and the form of the `6Cxx` resend; each was applied to `src/exchange.rs` by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`. `M30` is the break of the corrected GET RESPONSE class rule. `M73` to `M90` belong to `src/t0.rs` and are caught by `tests/t0_engine.rs`; each was applied by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --test t0_engine --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`.
+outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M62` to `M72` belong to the ENVELOPE option and the form of the `6Cxx` resend; each was applied to `src/exchange.rs` by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`. `M30` is the break of the corrected GET RESPONSE class rule. `M91` to `M122` belong to `src/t0_driver.rs` and are caught by `tests/t0_driver.rs`, except `M118`, which edits `src/t0.rs` (the same break as `M73`) and is caught by the driver's tests too; `M104`, `M112` and `M114` were not used (`M104` and `M112` were found equivalent and the code that carried them was removed or kept as documentation; see the roadmap). Each was applied by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --test t0_driver --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`; `M111` is two edits applied together. `M73` to `M90` belong to `src/t0.rs` and are caught by `tests/t0_engine.rs`; each was applied by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --test t0_engine --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`.
 
 | Id | The break |
 |---|---|
@@ -244,6 +245,35 @@ outside the repository and checked with `diff`. `M21` was not used. `M38` to `M6
 | M88 | after SW1 the engine does not wait for SW2 | 13 tests, among them `sw2_has_no_restriction_and_60_as_sw2_is_not_a_null_byte` |
 | M89 | the response-buffer check is off by one | `buffers_are_checked_before_anything_is_sent` |
 | M90 | incoming data is cut to 5 bytes when `tx` is large enough for the whole | `buffers_are_checked_before_anything_is_sent` |
+| M91 | GET RESPONSE after `9000` of a case 4 command asks P3 = Ne with no clamp to 256 (Ne above 256 must give `00`) | `case_4e_1_cuts_le_and_asks_p3_zero_when_ne_is_above_256` |
+| M92 | the `6Cxx` re-issue is not cut at Ne | `case_2s_6c_with_na_above_ne_keeps_only_the_first_ne_bytes` and two more |
+| M93 | no GET RESPONSE after `9000` to a case 4 command | six tests, among them `case_4s_9000_is_followed_by_get_response_with_p3_ne` |
+| M94 | under `MinNeNx` P3 is Nx, not min(Nx, Nm) | `min_rule_sends_p3_min_nx_nm_and_stops_at_ne`, `case_2e_2_nm_caps_the_get_response_under_the_min_rule` |
+| M95 | under `MinNeNx` Nm = 0 does not stop the loop | `min_rule_with_nm_zero_returns_the_trailer_of_the_last_tpdu` |
+| M96 | a `6Cxx` answering the GET RESPONSE of a `61xx` is resent | `a_6c_after_get_response_for_61xx_is_not_resent` |
+| M97 | the `6Cxx` re-issue may repeat | `a_6c_is_resent_once_and_report_sends_nothing` |
+| M98 | a non-last ENVELOPE may answer any status | `case_3e_2_6d00_to_the_first_envelope_is_returned_unchanged`, `case_3e_2_a_failure_of_a_middle_segment_ends_the_command` |
+| M99 | the string cut into ENVELOPEs keeps the Le | `case_4e_2_envelopes_then_get_response_with_the_le_cut_off` |
+| M100 | `Chaining::Never` does not forbid ENVELOPE | `the_envelope_policy_scratch_and_limits_are_checked_before_anything_is_sent` |
+| M101 | ENVELOPE starts at 256 data bytes, not 255 | `exactly_255_bytes_is_not_an_envelope_and_256_is` and two more |
+| M102 | `GetResponseCla::Fixed` is ignored | `get_response_cla_follows_the_command_or_is_fixed` |
+| M103 | the GET RESPONSE limit is off by one | `the_get_response_limit_is_enforced_and_zero_forbids_it` |
+| M105 | `ResponseBufferTooSmall` leaves out the bytes already accepted | `a_response_buffer_too_small_for_the_next_tpdu_is_reported_with_the_total` |
+| M106 | the cut at Ne of a re-issued TPDU is kept for the next TPDU | `the_cut_at_ne_of_a_resend_does_not_outlive_that_tpdu` |
+| M107 | the first TPDU of case 2E.2 carries `P3 = Ne` unclamped (refused above 256) | four tests, among them `case_2e_2_asks_p3_zero_then_get_response_while_61xx` |
+| M108 | `6Cxx` is never re-issued (the check reads `6D`) | eight tests, among them `case_2s_6c_resends_the_same_command_with_p3_sw2` |
+| M109 | under `MinNeNx` Nm ignores the bytes already received | `min_rule_sends_p3_min_nx_nm_and_stops_at_ne` and two more |
+| M110 | the header TPDU of a case 4 command is built with its Le (an Le above 256 is then refused as extended) | `case_4e_1_61xx_continues_as_case_2e_2_d`, `case_4e_1_cuts_le_and_asks_p3_zero_when_ne_is_above_256` |
+| M111 | any `6X` status after a case 4 command's first TPDU starts a GET RESPONSE with P3 = SW2 (two edits: the guard and the use of `get_response_for`, which alone would absorb the first) | `case_4s_first_status_6x_other_than_61_62_63_is_returned_unchanged`, `case_4s_62_63_and_other_9x_are_returned_unchanged`, `case_4e_2_6x_to_the_last_envelope_is_returned` |
+| M113 | cases 1 and 3 are treated as having an Ne of 1 (GET RESPONSE follows `9000` and `61xx`) | `case_1_is_one_header_and_the_status` and four more |
+| M115 | only one byte of each TPDU's data is accepted | 22 tests, among them `case_2s_reads_ne_bytes_and_the_status` |
+| M116 | `GetResponseLe::Sw2` behaves as `MinNeNx` | `sw2_rule_follows_61xx_to_the_end_and_never_cuts_at_ne` and two more |
+| M117 | `GetResponseLe::MinNeNx` behaves as `Sw2` | `min_rule_sends_p3_min_nx_nm_and_stops_at_ne` and two more |
+| M118 | (`src/t0.rs`) Le 256 maps to `P3 = FF` | seven driver tests, among them `case_2e_1_ne_up_to_256_is_case_2s` |
+| M119 | the last byte of the encoded APDU is dropped before the ENVELOPE split | `case_3e_2_goes_in_envelopes_of_at_most_255_bytes` and two more |
+| M120 | the status of a case 1 or 3 command is replaced by `9000` | `case_3e_2_the_status_of_the_last_envelope_is_the_response`, `a_61xx_to_a_case_3_command_is_returned_not_followed` |
+| M121 | Le 0 is accepted | `the_envelope_policy_scratch_and_limits_are_checked_before_anything_is_sent` |
+| M122 | 65 536 data bytes are accepted as an extended Lc | `the_envelope_policy_scratch_and_limits_are_checked_before_anything_is_sent` |
 
 ## Corrections from ISO/IEC 7816
 
