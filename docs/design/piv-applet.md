@@ -48,7 +48,7 @@ Checked on 2026-12-15 by reading `crates/apdu-core/src`:
 | VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE ASYMMETRIC KEY PAIR | refused | `6A 81` (in the tables of §3.2.1 to §3.2.3, §3.3.1, §3.3.2; **not in** the §3.2.4 table, so open) |
 | CLA `0C` or `1C` | refused | `68 82` (Part 2 §4.2.7) |
 | any INS that is not one of the eight | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
-| CLA the command does not allow | refused | `6E 00`: **unverified**, no served source |
+| CLA the command does not allow | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading) |
 | APDU matching no case | refused | `67 00` (ISO/IEC 7816-3:2006 §12.2.1) |
 | Le smaller than the data | `6C xx` with the exact length | ISO/IEC 7816-3:2006 §12.2.1; Part 2 never uses `6C xx` |
 | GET DATA to an unselected card | `6A 82` (the other PIV commands answer `6A 81`, an unknown INS `6D 00`, whatever the selection) | **unverified**: Part 2 gives no word |
@@ -93,10 +93,7 @@ Read for this design, through the `primarysource` MCP server (`nist_*`, `iso_*`)
   §3.2.2, §3.2.3 and §3.3.1 through the `nist_search` snippets and the existing `piv-model` tables.
 * SP 800-73-5 Part 1: §2.2 (the AID). Status words: `piv-model`'s encoding of Table 7, not re-read here.
 * ISO/IEC 7816-3:2006 §12.2.1 (Table 14: `6700`, `6CXY`, `6D00`).
-* ISO/IEC 7816-4:2005 is **not served** by `primarysource` (`iso_docs` lists 7816-3 only). A follow-up read
-  (2026-12-15, by a subagent) used a local PDF with `pdftotext -raw`: `6E00` "Class not supported", `6D00`, `6C xx` "Wrong Le field"
-  and `6700` are in §5.1.3 Table 5; no word for "no application selected" exists there. The raw text scrambles the
-  columns and the file's identity with `apdu-core`'s copy is unproven, so those rows are `[unread]`, not `[ok]`.
+* ISO/IEC 7816-4:2005 §5.1.3 (Table 5 and its text) through `iso_read` of `iso:7816-4@2005` (2026-12-15): `6E00` "Class not supported", `6D00`, `6700` "Wrong length; no further indication", `6CXX` "Wrong Le field" (the process is aborted; SW2 is the exact length) and `6882` "Secure messaging not supported" are there; no word for "no application selected" exists. An earlier read of a local PDF agreed. The 2020 edition was not read.
 * ITU-T X.690 was read from the 2008-11 PDF with `pypdf` (the `itu` index was stale): `81 L` is the long form for
   128 to 255 (§8.1.3.5). The 2021 edition was not read. A certificate object over 255 bytes needs `82 HH LL`; not built.
 * Not read: SP 800-73-5 Part 2 Appendix A (no SELECT or GET DATA trace of this applet exists there);

@@ -27,9 +27,7 @@ mod iso {
     pub const WRONG_LENGTH: StatusWord = StatusWord(0x6700);
     /// `6D 00`: invalid or not supported instruction code. ISO/IEC 7816-3:2006 §12.2.1, Table 14.
     pub const INS_NOT_SUPPORTED: StatusWord = StatusWord(0x6D00);
-    /// `6E 00`: class not supported. Not in ISO/IEC 7816-3:2006 §12.2.1; listed in ISO/IEC 7816-4:2005
-    /// §5.1.3, Table 5, read from a local PDF whose identity with `apdu-core`'s copy is unproven (the
-    /// ROADMAP row is `[unread]`).
+    /// `6E 00`: class not supported. ISO/IEC 7816-4:2005 §5.1.3, Table 5; not in ISO/IEC 7816-3:2006 §12.2.1.
     pub const CLA_NOT_SUPPORTED: StatusWord = StatusWord(0x6E00);
 }
 
