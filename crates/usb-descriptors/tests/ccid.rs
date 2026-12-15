@@ -595,3 +595,76 @@ fn iccd_interface_rules_include_the_class_descriptor_and_skip_other_classes() {
     let v = c.interfaces().next().unwrap().unwrap();
     assert_eq!(v.iccd_violations().count(), 0);
 }
+
+/// constructed: the reference interface with `bNumEndpoints` and `bInterfaceProtocol` replaced,
+/// followed by `endpoints`.
+fn iccd_with_count(protocol: u8, declared: u8, endpoints: &[&[u8]]) -> Vec<IccdViolation> {
+    let iface = with(&with(&if_ccid(), 4, &[declared]), 7, &[protocol]);
+    let class = ccid_iccd_bulk();
+    let mut parts: Vec<&[u8]> = vec![&iface, &class];
+    parts.extend_from_slice(endpoints);
+    let b = assemble(&parts);
+    let c = Configuration::parse(&b).unwrap();
+    let v = c.interfaces().next().unwrap().unwrap();
+    v.iccd_violations()
+        .filter(|f| matches!(f, IccdViolation::EndpointCount { .. }))
+        .collect()
+}
+
+#[test]
+fn iccd_endpoint_count_depends_on_the_protocol() {
+    let bad = |protocol, found| [IccdViolation::EndpointCount { protocol, found }];
+    let (bulk_out, bulk_in, notify) = (ep_bulk_out(), ep_bulk_in(), ep_int());
+    for ok in [2u8, 3] {
+        assert_eq!(
+            iccd_with_count(0, ok, &[&bulk_out, &bulk_in, &notify]),
+            [],
+            "bulk {ok}"
+        );
+    }
+    for no in [0u8, 1, 4] {
+        assert_eq!(
+            iccd_with_count(0, no, &[&bulk_out, &bulk_in, &notify]),
+            bad(0, no),
+            "bulk {no}"
+        );
+    }
+    assert_eq!(iccd_with_count(1, 0, &[]), []);
+    for no in [1u8, 2, 3] {
+        assert_eq!(iccd_with_count(1, no, &[]), bad(1, no), "version A {no}");
+    }
+    for ok in [0u8, 1] {
+        assert_eq!(iccd_with_count(2, ok, &[]), [], "version B {ok}");
+    }
+    for no in [2u8, 3] {
+        assert_eq!(iccd_with_count(2, no, &[]), bad(2, no), "version B {no}");
+    }
+    // a reserved protocol is not judged
+    assert_eq!(iccd_with_count(3, 7, &[]), []);
+    // a class other than 0Bh is not judged
+    let iface = with(&with(&if_ccid(), 4, &[9]), 5, &[0xFF]);
+    let bytes = assemble(&[&iface]);
+    let cfg = Configuration::parse(&bytes).unwrap();
+    let view = cfg.interfaces().next().unwrap().unwrap();
+    assert_eq!(view.iccd_violations().count(), 0);
+}
+
+#[test]
+fn iccd_interrupt_in_interval_must_be_nonzero() {
+    let (iface, out, inn) = (if_ccid(), ep_bulk_out(), ep_bulk_in());
+    let run = |int: &[u8]| {
+        let bytes = assemble(&[&iface, &ccid_iccd_bulk(), &out, &inn, int]);
+        let cfg = Configuration::parse(&bytes).unwrap();
+        let view = cfg.interfaces().next().unwrap().unwrap();
+        view.iccd_violations().collect::<Vec<_>>()
+    };
+    for ok in [1u8, 100, 255] {
+        assert_eq!(run(&with(&ep_int(), 6, &[ok])), [], "{ok}");
+    }
+    assert_eq!(
+        run(&with(&ep_int(), 6, &[0])),
+        [IccdViolation::InterruptIntervalZero]
+    );
+    // an interrupt endpoint that is OUT is not the one ICCD §5.2.3 describes
+    assert_eq!(run(&with(&with(&ep_int(), 2, &[0x03]), 6, &[0])), []);
+}
