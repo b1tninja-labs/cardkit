@@ -22,6 +22,9 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - Chaining: `CHAINING_BIT`, `set_chaining`, `clear_chaining`, `is_chaining`, `Fragmenter` (`new`,
   `with_chunk_len`), `DEFAULT_CHUNK_LEN`, `MAX_CHUNK_LEN`.
 - GET RESPONSE: `GET_RESPONSE_INS`, `get_response`, `get_response_for`.
+- T=1 framing, in the module `t1` (`apdu_core::t1`, not re-exported flat): `Block` (`parse`, `encode_into`, `encoded_len`), `Pcb` (`from_byte`, `to_byte`),
+  `SKind`, `RCode`, `Edc`, `lrc`, `nad`, `sad`, `dad`, `BlockError`, `Params` (`DEFAULT`, `from_atr`, `from_bytes`, `cwt_etu`), `ParamsError`,
+  `MAX_INF_LEN`, `PROLOGUE_LEN`, `MAX_BLOCK_LEN_LRC`, `DEFAULT_IFS`, `DEFAULT_BWI`, `DEFAULT_CWI`, `NAD_INVALID`.
 - `Error`: `DataTooLong`, `LeOutOfRange`, `BufferTooSmall`, `CommandTooShort`, `BadCommandLength`,
   `ResponseTooShort`, `InvalidChunkLen`.
 
@@ -73,6 +76,8 @@ tests `sp800_73_vectors::table_22_second_command_printed_lc_does_not_match_its_d
 
 ## Mutations
 
+`M19` to `M37` belong to `src/t1.rs` and are caught by `tests/t1_blocks.rs`; the sequence continues the one below.
+
 Each was applied, the changed line printed, the tests run and the file restored from a copy outside the repository
 (restore verified with `diff`). Tests that failed are in the roadmap's Test cells.
 
@@ -96,6 +101,25 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M16 | `6Cxx` exact Le off by one | `response_status::classification_table` |
 | M17 | the extended-Lc-zero check removed | `command_forms::parse_rejects_extended_lc_zero_even_when_the_rest_looks_like_a_case_4e` |
 | M18 | a command shorter than 4 bytes reports `BadCommandLength` | `command_forms::parse_rejects_malformed_input` |
+| M19 | `lrc` starts from `FF` instead of `00` | `t1_blocks::lrc_is_the_exclusive_or_and_a_whole_block_xors_to_zero`, `i_block_with_a_select_header_encodes_to_the_hand_computed_bytes`, `s_and_r_blocks_encode_to_the_hand_computed_bytes` |
+| M20 | I-block N(S) written at bit 6 instead of bit 7 | `t1_blocks::i_block_pcb_is_ns_at_bit_7_and_m_at_bit_6`, `every_valid_pcb_byte_round_trips` |
+| M21 | R-block N(R) written at bit 4 instead of bit 5 | `t1_blocks::r_block_pcb_is_10_then_zero_then_nr_then_the_code`, `s_and_r_blocks_encode_to_the_hand_computed_bytes` |
+| M22 | S-block response bit written at bit 5 instead of bit 6 | `t1_blocks::s_block_pcb_is_11_then_the_response_bit_then_the_function` |
+| M23 | I-block PCB reserved bits checked on bits 4 to 1 only | `t1_blocks::reserved_and_deprecated_pcb_encodings_are_invalid`, `every_valid_pcb_byte_round_trips` |
+| M24 | block length check `declared != available` loosened to `declared > available` | `t1_blocks::parse_rejects_each_broken_block_with_its_own_error` |
+| M25 | the LRC is not checked on parse | `t1_blocks::parse_rejects_each_broken_block_with_its_own_error`, `a_corrupted_pcb_reads_as_an_lrc_error_not_an_unknown_encoding` |
+| M26 | LEN `FF` check moved to `FE` | `t1_blocks::parse_rejects_each_broken_block_with_its_own_error`, `the_largest_block_is_254_bytes_of_information_in_258` |
+| M27 | NAD `FF` accepted on parse | `t1_blocks::parse_rejects_each_broken_block_with_its_own_error` |
+| M28 | an R-block may carry information | `t1_blocks::parse_rejects_each_broken_block_with_its_own_error`, `encode_refuses_nad_ff_and_information_that_does_not_fit_the_type` |
+| M29 | BWI and CWI nibbles of `TB3` swapped | `t1_blocks::bwi_is_the_high_nibble_and_cwi_the_low_nibble_of_tb3`, `ta3_tb3_tc3_set_ifsc_bwi_cwi_and_the_crc_bit`, `reserved_parameter_values_are_refused` |
+| M30 | `DEFAULT_IFS` 31 | `t1_blocks::t1_offered_without_the_bytes_takes_the_defaults` |
+| M31 | `cwt_etu` is `11 + 2 x CWI` | `t1_blocks::cwt_is_11_plus_two_to_the_cwi` |
+| M32 | bit 1 of `TC3` read inverted | `t1_blocks::ta3_tb3_tc3_set_ifsc_bwi_cwi_and_the_crc_bit` |
+| M33 | IFSC `FF` accepted | `t1_blocks::reserved_parameter_values_are_refused` |
+| M34 | DAD written at bit 4 instead of bit 5 | `t1_blocks::nad_packs_sad_in_bits_1_to_3_and_dad_in_bits_5_to_7` |
+| M35 | S(ABORT) function code 3 instead of 2 | `t1_blocks::s_block_pcb_is_11_then_the_response_bit_then_the_function`, `every_valid_pcb_byte_round_trips` |
+| M36 | a reserved R-block nibble is classified `Other` | `t1_blocks::r_block_pcb_is_10_then_zero_then_nr_then_the_code`, `every_valid_pcb_byte_round_trips` |
+| M37 | `sad` masks four bits instead of three | `t1_blocks::nad_packs_sad_in_bits_1_to_3_and_dad_in_bits_5_to_7` |
 
 ## Corrections from ISO/IEC 7816
 

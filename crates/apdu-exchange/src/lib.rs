@@ -17,6 +17,9 @@
 //! * [`exchange`] sends a [`Command`](apdu_core::Command) and returns the complete response:
 //!   it chains data that does not fit one APDU, follows `61xx` with GET RESPONSE and resends once
 //!   after `6Cxx`, all under a [`Policy`] and into caller-supplied [`Buffers`].
+//! * [`t1`] is a sans-IO T=1 engine for the interface-device side (chaining, IFSC and IFSD, waiting time
+//!   extension, error recovery) over the block framing of `apdu_core::t1`. It sits below [`Transmit`], is
+//!   not called by [`exchange`], and is not wired to a reader.
 //! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
 //!   bound.
 //!
@@ -60,6 +63,7 @@ mod capabilities;
 mod error;
 mod exchange;
 mod policy;
+pub mod t1;
 mod transmit;
 
 pub use capabilities::Capabilities;

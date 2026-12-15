@@ -15,7 +15,7 @@ GENERAL AUTHENTICATE work over any `Transmit`.
 `apdu-core = { path = "../apdu-core" }`, and nothing else. Why: `exchange` is the procedure that drives
 `apdu-core`'s `Command` (encode in the short or extended form), `Response` (split data and status), `StatusWord` and
 `StatusClass` (recognise `61xx` and `6Cxx`), `Fragmenter` (the chain) and `get_response_for` (the GET RESPONSE
-command). It must not depend on pcsc, USB, CCID or PIV: a transport implements `Transmit` and lives in its own crate,
+command). The `t1` module uses `apdu_core::t1` (block framing, the LRC, the parameters read from an Answer-to-Reset) and nothing else. It must not depend on pcsc, USB, CCID or PIV: a transport implements `Transmit` and lives in its own crate,
 and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 
 ## Public API (names)
@@ -26,6 +26,9 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 - Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`; `DEFAULT`, `with_*`), `Chaining`
   (`Never`, `WhenNeeded`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
   `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
+- T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
+  `StartResynch`, `Received`, `Corrupt`, `Timeout`), `Step` (`Send`, `Done`, `WarmReset`), `T1Error`, `MAX_CONSECUTIVE_FAILURES`,
+  `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side only, LRC only; it sits below `Transmit` and is not wired to it.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
   `RepeatedWrongLe`, `TransportLength`.
 
@@ -124,7 +127,7 @@ Rows read against ISO that could not be promoted say why.
 
 `ROADMAP.md` cites mutation ids. Each was applied once to `src/`, the edit confirmed by printing the changed line,
 `cargo test -p apdu-exchange --no-fail-fast` run, a test seen to fail, and the file restored from a copy kept
-outside the repository and checked with `diff`. `M21` was not used. `M30` is the break of the corrected GET RESPONSE class rule.
+outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M30` is the break of the corrected GET RESPONSE class rule.
 
 | Id | The break |
 |---|---|
@@ -164,6 +167,31 @@ outside the repository and checked with `diff`. `M21` was not used. `M30` is the
 | M35 | a chunk limit of 0 is not refused |
 | M36 | no fallback to a short chunk when the extended room is 255 or less |
 | M37 | `DEFAULT_CHAIN_CHUNK_LEN` 1000 |
+| M38 | chunk length is 254 whatever IFSC is | `t1_engine::a_chain_uses_ifsc_from_the_atr`, `a_command_longer_than_ifsc_is_chained_with_r_blocks_between`, `the_card_s_ifs_request_changes_ifsc_and_the_next_chunk`, `a_wtx_during_a_chain_does_not_lose_the_chain` |
+| M39 | the M-bit is never set (a long command is cut off) | `t1_engine::a_command_longer_than_ifsc_is_chained_with_r_blocks_between`, `a_chain_uses_ifsc_from_the_atr`, `a_wtx_during_a_chain_does_not_lose_the_chain` |
+| M40 | our N(S) is not toggled on an R-block acknowledgment | `t1_engine::a_command_longer_than_ifsc_is_chained_with_r_blocks_between`, `a_chain_uses_ifsc_from_the_atr`, `the_card_s_ifs_request_changes_ifsc_and_the_next_chunk` |
+| M41 | our N(S) is not toggled when the card's I-block acknowledges our last block | `t1_engine::send_sequence_numbers_alternate_over_exchanges_and_count_each_side_on_its_own`, `three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol` |
+| M42 | the card's expected N(S) is not toggled on receipt | `t1_engine::a_chained_response_is_acknowledged_with_r_and_concatenated`, `send_sequence_numbers_alternate_over_exchanges_and_count_each_side_on_its_own`, `a_repeated_r_block_is_sent_again_when_it_is_not_answered` |
+| M43 | R-block N(R) inverted | `t1_engine::a_chained_response_is_acknowledged_with_r_and_concatenated`, `a_bad_lrc_after_an_i_block_is_answered_with_r_n_r_and_the_edc_code`, `a_timeout_after_an_i_block_is_answered_with_r_and_the_other_error_code` |
+| M44 | the S(WTX response) wait multiplier is always 1 | `t1_engine::a_wtx_request_is_answered_with_the_same_inf_and_a_longer_wait` |
+| M45 | the card's S(IFS request) is answered but IFSC is not changed | `t1_engine::the_card_s_ifs_request_changes_ifsc_and_the_next_chunk`, `resynchronisation_restores_the_initial_ifsc_and_ifsd` |
+| M46 | IFS `00` and `FF` from the card are taken | `t1_engine::a_reserved_ifs_value_from_the_card_is_not_taken` |
+| M47 | `MAX_CONSECUTIVE_FAILURES` 4 | `t1_engine::three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol`, `three_failed_resynch_requests_end_in_a_warm_reset`, `failing_at_the_start_of_the_protocol_goes_straight_to_a_warm_reset` |
+| M48 | a start-of-protocol failure resynchronises instead of resetting | `t1_engine::failing_at_the_start_of_the_protocol_goes_straight_to_a_warm_reset` |
+| M49 | `MAX_RESYNCH_ATTEMPTS` 4 | `t1_engine::three_failed_resynch_requests_end_in_a_warm_reset` |
+| M50 | S(RESYNCH response) does not reset our N(S) | `t1_engine::three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol` |
+| M51 | S(RESYNCH response) does not restore IFSC | `t1_engine::resynchronisation_restores_the_initial_ifsc_and_ifsd` |
+| M52 | an R(N(R) = N(S)) is taken as an acknowledgment | `t1_engine::r_n_r_equal_to_our_ns_makes_us_send_the_i_block_again` |
+| M53 | the node-address check is removed | `t1_engine::a_block_from_another_logical_connection_is_not_taken` |
+| M54a | the IFSD bound is removed on the card's first I-block | `t1_engine::ifsd_bounds_the_card_s_information_fields` |
+| M54b | the IFSD bound is removed on the later blocks of a chain (not caught by the first version of the tests; `ifsd_also_bounds_the_later_blocks_of_a_chained_response` was added and failed under it) | `t1_engine::ifsd_also_bounds_the_later_blocks_of_a_chained_response` |
+| M55 | an EDC error is answered with the `0010` code | `t1_engine::a_bad_lrc_after_an_i_block_is_answered_with_r_n_r_and_the_edc_code`, `a_character_parity_error_is_answered_with_the_edc_code` |
+| M56 | an S(IFS response) with another INF is accepted | `t1_engine::an_s_ifs_response_with_a_different_inf_does_not_set_ifsd_and_the_request_is_repeated` |
+| M57 | S(ABORT response) is sent but the abort is not recorded | `t1_engine::an_abort_request_from_the_card_is_answered_and_ends_the_transaction` |
+| M58 | IFSD is not set when the card answers our S(IFS request) | `t1_engine::the_interface_device_s_ifs_request_sets_ifsd_when_answered`, `ifsd_bounds_the_card_s_information_fields`, `resynchronisation_restores_the_initial_ifsc_and_ifsd` |
+| M59 | the failure count is not cleared by a good I-block | `t1_engine::a_good_block_clears_the_failure_count` |
+| M60 | a repeated R-block is sent with the ack code | `t1_engine::failing_at_the_start_of_the_protocol_goes_straight_to_a_warm_reset`, `three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol` |
+| M61 | an empty I-block inside a chain is refused | `t1_engine::an_empty_i_block_may_sit_inside_a_chain` |
 
 ## Corrections from ISO/IEC 7816
 

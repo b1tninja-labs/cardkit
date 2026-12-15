@@ -18,6 +18,9 @@
 //! * [`set_chaining`], [`clear_chaining`], [`is_chaining`] and [`Fragmenter`] implement command
 //!   chaining on the CLA byte.
 //! * [`get_response`] and [`get_response_for`] build the GET RESPONSE command.
+//! * [`t1`] is the T=1 block framing of ISO/IEC 7816-3:2006 §11: [`t1::Block`], the classified
+//!   protocol control byte [`t1::Pcb`], the LRC, and the protocol parameters [`t1::Params`] read from
+//!   an [`Atr`]. It is bytes in and bytes out; the state machine is in `apdu-exchange`.
 //! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
 //!   protocols, historical bytes and the check byte.
 //!
@@ -47,6 +50,7 @@ mod error;
 mod get_response;
 mod response;
 mod status;
+pub mod t1;
 
 pub use atr::{
     Atr, AtrError, Classes, ClockStop, Group, MAX_ATR_LEN, ProtocolSet, SpecificMode, TS_DIRECT,
