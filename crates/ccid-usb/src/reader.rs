@@ -2,8 +2,8 @@
 
 use apdu_exchange::{Capabilities, Transmit};
 use ccid_proto::{
-    ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits, Outcome,
-    PowerSelect, Response, ResponseBody, abort_request_setup, outcome,
+    ClockCommand, ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits,
+    Outcome, PowerSelect, ProtocolParameters, Response, ResponseBody, abort_request_setup, outcome,
 };
 
 use crate::{ApduLevel, Error, ReaderInfo, SetupError, UsbBulk, UsbControl, UsbInterrupt};
@@ -59,6 +59,8 @@ struct Reply {
     clock_status: ClockStatus,
     chain: u8,
     data_len: usize,
+    /// The protocol data structure of a `RDR_to_PC_Parameters`, CCID 1.1 §6.2.3.
+    protocol: Option<ProtocolParameters>,
 }
 
 /// A CCID reader behind a [`UsbBulk`] pipe.
@@ -213,6 +215,76 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         Ok(reply.report())
     }
 
+    /// `PC_to_RDR_GetParameters`: the slot's current protocol data structure, `None` when the
+    /// reader answers with `dwLength` 0. CCID 1.1 §6.1.5, §6.2.3.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn get_parameters(&mut self) -> Result<Option<ProtocolParameters>, Error<U::Error>> {
+        Ok(self.command(CommandBody::GetParameters)?.protocol)
+    }
+
+    /// `PC_to_RDR_ResetParameters`: the slot's parameters go back to their defaults and the
+    /// resulting structure is returned. A reader that lacks the command answers "Command Not
+    /// Supported", which is [`Error::CommandFailed`]. CCID 1.1 §6.1.6, §6.2.3.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn reset_parameters(&mut self) -> Result<Option<ProtocolParameters>, Error<U::Error>> {
+        Ok(self.command(CommandBody::ResetParameters)?.protocol)
+    }
+
+    /// `PC_to_RDR_SetParameters`: sends the T=0 or T=1 structure and returns the structure the
+    /// reader now reports. A refused value is [`Error::CommandFailed`] whose `bError` is the
+    /// message offset of the first parameter in error; the reader's current settings, which it
+    /// sends with that failure (CCID 1.1 §6.2.3), are not surfaced. CCID 1.1 §6.1.7.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn set_parameters(
+        &mut self,
+        parameters: ProtocolParameters,
+    ) -> Result<Option<ProtocolParameters>, Error<U::Error>> {
+        Ok(self
+            .command(CommandBody::SetParameters(parameters))?
+            .protocol)
+    }
+
+    /// `PC_to_RDR_Escape`: `data` goes to the reader's control logic untouched and the answer's
+    /// `abData` is copied, untouched, into `out`; returns its length. The bytes mean whatever
+    /// the manufacturer says. CCID 1.1 §6.1.8, §6.2.4.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CommandTooLarge`] when `data` exceeds `dwMaxCCIDMessageLength` minus 10 (nothing
+    /// is sent); [`Error::ResponseTooLarge`] when the answer does not fit `out`; otherwise see
+    /// [`Error`].
+    pub fn escape(&mut self, data: &[u8], out: &mut [u8]) -> Result<usize, Error<U::Error>> {
+        let max = self.info.max_data_per_message();
+        if data.len() > max {
+            return Err(Error::CommandTooLarge {
+                needed: data.len(),
+                max,
+            });
+        }
+        let reply = self.command(CommandBody::Escape { data })?;
+        self.copy_out(reply.data_len, out, 0)
+    }
+
+    /// `PC_to_RDR_IccClock`: restarts the clock, or stops it in the state the slot's `bClockStop`
+    /// allows. The answer's `bClockStatus` is reported. CCID 1.1 §6.1.9, §6.2.2.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn icc_clock(&mut self, command: ClockCommand) -> Result<SlotReport, Error<U::Error>> {
+        let reply = self.command(CommandBody::IccClock { command })?;
+        Ok(reply.report())
+    }
+
     /// Takes the sequence number for the next command and advances the counter, wrapping from
     /// `FFh` to 00h. CCID 1.1 §6.1 (`bSeq` is 00-FFh).
     fn take_seq(&mut self) -> u8 {
@@ -307,19 +379,29 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
             }
             match outcome(response.status, response.error) {
                 Outcome::Ok => {
+                    let mut protocol = None;
                     let (chain, data_len, clock_status) = match response.body {
                         ResponseBody::DataBlock {
                             chain_parameter,
                             data,
                         } => (chain_parameter, data.len(), ClockStatus::Running),
                         ResponseBody::SlotStatus { clock_status } => (0, 0, clock_status),
-                        _ => (0, 0, ClockStatus::Running),
+                        // CCID 1.1 §6.2.4: the manufacturer's bytes, kept in the scratch buffer
+                        ResponseBody::Escape { data } => (0, data.len(), ClockStatus::Running),
+                        ResponseBody::Parameters { protocol: p } => {
+                            protocol = p;
+                            (0, 0, ClockStatus::Running)
+                        }
+                        ResponseBody::DataRateAndClockFrequency { .. } => {
+                            (0, 0, ClockStatus::Running)
+                        }
                     };
                     return Ok(Reply {
                         icc_status: response.status.icc_status(),
                         clock_status,
                         chain,
                         data_len,
+                        protocol,
                     });
                 }
                 Outcome::TimeExtension { .. } => {

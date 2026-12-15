@@ -163,4 +163,9 @@ test fail. The ids appear in `ROADMAP.md`.
 | M37 | slot bound `>` became `>=` | `the_slot_must_not_exceed_the_highest_slot_index`, 1 more |
 | M46 | ABORT: a cut-short message is an error again | `an_interrupted_partial_response_during_an_abort_is_discarded` |
 | M47 | ABORT: a failed `SlotStatus` treated as success | `an_abort_answered_with_a_failure_carries_the_raw_error` |
+| M48, M55 | `GetParameters`/`ResetParameters` protocol structure dropped; `ResetParameters` sends `GetParameters` | `get_parameters_returns_the_t1_structure`, 3 more; `reset_parameters_sends_6dh_and_returns_the_defaults`, 1 more |
+| M49 | `SetParameters` sends `GetParameters` | `set_parameters_sends_the_structure_and_returns_what_the_reader_reports`, 1 more |
+| M50, M53 | Escape size check removed / `>` became `>=` | `an_escape_larger_than_the_message_length_minus_ten_is_refused_unsent` |
+| M51, M54 | `IccClock` always restarts / `bClockStatus` dropped | `icc_clock_stops_and_restarts_and_reports_the_clock_state`, 2 more |
+| M52 | Escape answer data dropped | `escape_sends_the_bytes_untouched_and_returns_the_answer_untouched`, 2 more |
 | M39-M45 | interrupt parse, transport errors, `TransportLength`, slot in command, type check, `BufferTooSmall` | one named test each |

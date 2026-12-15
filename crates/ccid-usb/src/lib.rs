@@ -13,7 +13,8 @@
 //! * [`ReaderInfo`] reads the configuration descriptor: the CCID interface, its endpoints, the
 //!   exchange level, `dwMaxCCIDMessageLength`. [`SetupError`] says why a descriptor is refused.
 //! * [`Reader`] owns the slot and the `bSeq` counter, sends `IccPowerOn`, `IccPowerOff`,
-//!   `GetSlotStatus` and `XfrBlock`, checks every response and implements `Transmit`.
+//!   `GetSlotStatus`, `XfrBlock`, `GetParameters`, `ResetParameters`, `SetParameters`, `Escape`
+//!   and `IccClock`, checks every response and implements `Transmit`.
 //!   [`Error`] says why a command failed.
 //!
 //! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a

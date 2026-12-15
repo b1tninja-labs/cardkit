@@ -8,7 +8,8 @@ mod common;
 use apdu_core::Command as Apdu;
 use apdu_exchange::{Buffers, Policy, Transmit, exchange};
 use ccid_proto::{
-    ClockStatus, ErrorKind, IccStatus, Interrupt, PowerSelect, SlotError, SlotStatus,
+    ClockCommand, ClockStatus, ClockStop, ErrorKind, IccStatus, Interrupt, PowerSelect,
+    ProtocolParameters, SlotError, SlotStatus, T0Parameters, T1Parameters,
 };
 use ccid_usb::{Error, Reader};
 use common::{
@@ -957,6 +958,347 @@ fn the_shared_blob_builds_a_reader_that_powers_on_and_selects() {
     )
     .unwrap();
     assert!(reply.status.is_success());
+    r.usb().finish();
+}
+
+// ---- GetParameters, ResetParameters, SetParameters, Escape, IccClock ----------------------
+
+/// constructed: the T=1 structure `11 10 00 45 00 20 00` (FI/DI 11h, LRC direct, guard 0, BWI 4
+/// CWI 5, clock stop not allowed, IFSC 32, NAD 0), seven bytes as in CCID 1.1 §6.2.3.
+fn t1_structure() -> ProtocolParameters {
+    ProtocolParameters::T1(T1Parameters {
+        findex_dindex: 0x11,
+        tcck_st1: 0x10,
+        guard_time: 0x00,
+        waiting_integers: 0x45,
+        clock_stop: ClockStop::NotAllowed,
+        ifsc: 0x20,
+        nad: 0x00,
+    })
+}
+
+/// constructed: the T=0 structure `11 00 00 0A 01` (WI 10, clock stop with signal low).
+fn t0_structure() -> ProtocolParameters {
+    ProtocolParameters::T0(T0Parameters {
+        findex_dindex: 0x11,
+        tcck_st0: 0x00,
+        guard_time: 0x00,
+        waiting_integer: 0x0A,
+        clock_stop: ClockStop::Low,
+    })
+}
+
+#[test]
+fn get_parameters_returns_the_t1_structure() {
+    // constructed from CCID 1.1 §6.1.5 and §6.2.3: GetParameters 6Ch, dwLength 0, slot 0, seq 0;
+    // Parameters 82h, dwLength 7, bProtocolNum 01h at offset 9, then the structure
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6C 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("82 07 00 00 00 00 00 00 00 01 11 10 00 45 00 20 00")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(r.get_parameters(), Ok(Some(t1_structure())));
+    r.usb().finish();
+}
+
+#[test]
+fn get_parameters_returns_the_t0_structure_and_none_without_one() {
+    // constructed: dwLength 5 and bProtocolNum 00h is T=0; the second answer has dwLength 0 (no
+    // structure, §6.2.3) and is None
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6C 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("82 05 00 00 00 00 00 00 00 00 11 00 00 0A 01")),
+            Step::Out(h("6C 00 00 00 00 00 01 00 00 00")),
+            Step::In(h("82 00 00 00 00 00 01 00 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(r.get_parameters(), Ok(Some(t0_structure())));
+    assert_eq!(r.get_parameters(), Ok(None));
+    r.usb().finish();
+}
+
+#[test]
+fn reset_parameters_sends_6dh_and_returns_the_defaults() {
+    // constructed from CCID 1.1 §6.1.6: ResetParameters 6Dh, seq 0, answered by Parameters
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6D 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("82 05 00 00 00 00 00 00 00 00 11 00 00 0A 01")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(r.reset_parameters(), Ok(Some(t0_structure())));
+    r.usb().finish();
+}
+
+#[test]
+fn a_reader_without_reset_parameters_answers_command_not_supported() {
+    // constructed from CCID 1.1 §6.2.3: bmCommandStatus 1, bError 00h, dwLength 0 (bStatus 40h:
+    // failed, ICC present and active)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6D 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("82 00 00 00 00 00 00 40 00 00")),
+        ],
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.reset_parameters(),
+        Err(Error::CommandFailed {
+            status: SlotStatus(0x40),
+            error: SlotError(0),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn set_parameters_sends_the_structure_and_returns_what_the_reader_reports() {
+    // constructed from CCID 1.1 §6.1.7: SetParameters 61h, dwLength 5 (T=0) at seq 0, bProtocolNum
+    // 00h at offset 7, two RFU bytes, the structure at offset 10; then T=1, dwLength 7, bProtocolNum
+    // 01h at seq 1. The T=0 answer reports WI 0Ah; the T=1 answer reports IFSC 20h.
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("61 05 00 00 00 00 00 00 00 00 11 00 00 0A 01")),
+            Step::In(h("82 05 00 00 00 00 00 00 00 00 11 00 00 0A 01")),
+            Step::Out(h("61 07 00 00 00 00 01 01 00 00 11 10 00 45 00 20 00")),
+            Step::In(h("82 07 00 00 00 00 01 00 00 01 11 10 00 45 00 20 00")),
+        ],
+        &mut scratch,
+    );
+    assert_eq!(r.set_parameters(t0_structure()), Ok(Some(t0_structure())));
+    assert_eq!(r.set_parameters(t1_structure()), Ok(Some(t1_structure())));
+    r.usb().finish();
+}
+
+#[test]
+fn a_refused_parameter_carries_the_offset_of_the_offending_one() {
+    // constructed from CCID 1.1 §6.2.3: bmCommandStatus 1 and bError 0Fh, the message offset of
+    // bIFSC (15), with the unchanged settings attached (dwLength 7)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("61 07 00 00 00 00 00 01 00 00 11 10 00 45 00 FF 00")),
+            Step::In(h("82 07 00 00 00 00 00 40 0F 01 11 10 00 45 00 20 00")),
+        ],
+        &mut scratch,
+    );
+    let refused = ProtocolParameters::T1(T1Parameters {
+        ifsc: 0xFF,
+        ..match t1_structure() {
+            ProtocolParameters::T1(p) => p,
+            ProtocolParameters::T0(_) => unreachable!(),
+        }
+    });
+    assert_eq!(
+        r.set_parameters(refused),
+        Err(Error::CommandFailed {
+            status: SlotStatus(0x40),
+            error: SlotError(0x0F),
+            kind: ErrorKind::BadParameterIndex(0x0F),
+        })
+    );
+    r.usb().finish();
+}
+
+#[test]
+fn escape_sends_the_bytes_untouched_and_returns_the_answer_untouched() {
+    // constructed from CCID 1.1 §6.1.8 and §6.2.4: Escape 6Bh, dwLength 3, three RFU bytes, abData
+    // at offset 10; the answer 83h has dwLength 2 and a reserved byte at offset 9 (00h)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6B 03 00 00 00 00 00 00 00 00 DE AD BE")),
+            Step::In(h("83 02 00 00 00 00 00 00 00 00 CA FE")),
+        ],
+        &mut scratch,
+    );
+    let mut out = [0xEEu8; 8];
+    let n = r.escape(&[0xDE, 0xAD, 0xBE], &mut out).unwrap();
+    assert_eq!(&out[..n], &[0xCA, 0xFE]);
+    assert_eq!(out[n], 0xEE, "nothing past the answer is written");
+    r.usb().finish();
+}
+
+#[test]
+fn an_escape_larger_than_the_message_length_minus_ten_is_refused_unsent() {
+    // constructed: dwMaxCCIDMessageLength 271 leaves 261 bytes; 262 is refused with nothing on
+    // the wire (the empty script would panic on any send) and consumes no bSeq; 261 is sent
+    let mut scratch = [0u8; 300];
+    let mut steps = vec![Step::Out(cat(&[
+        &h("6B 05 01 00 00 00 00 00 00 00"),
+        &[0x55; 261],
+    ]))];
+    steps.push(Step::In(h("83 00 00 00 00 00 00 00 00 00")));
+    let mut r = short_reader(steps, &mut scratch);
+    let mut out = [0u8; 4];
+    assert_eq!(
+        r.escape(&[0x55; 262], &mut out),
+        Err(Error::CommandTooLarge {
+            needed: 262,
+            max: 261
+        })
+    );
+    assert_eq!(r.next_seq(), 0);
+    assert_eq!(r.escape(&[0x55; 261], &mut out), Ok(0));
+    r.usb().finish();
+}
+
+#[test]
+fn an_escape_answer_larger_than_the_buffer_is_an_error_not_a_truncation() {
+    // constructed
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6B 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("83 03 00 00 00 00 00 00 00 00 01 02 03")),
+        ],
+        &mut scratch,
+    );
+    let mut out = [0u8; 2];
+    assert_eq!(
+        r.escape(&[], &mut out),
+        Err(Error::ResponseTooLarge {
+            needed: 3,
+            capacity: 2
+        })
+    );
+}
+
+#[test]
+fn a_manufacturer_error_of_an_escape_is_carried_raw() {
+    // constructed from CCID 1.1 §6.1.8 (error table: "Manufacturer Specific Error Condition"):
+    // bStatus 40h, bError A5h (a value in the manufacturer range)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6B 01 00 00 00 00 00 00 00 00 01")),
+            Step::In(h("83 00 00 00 00 00 00 40 A5 00")),
+        ],
+        &mut scratch,
+    );
+    let mut out = [0u8; 4];
+    assert!(matches!(
+        r.escape(&[1], &mut out),
+        Err(Error::CommandFailed {
+            status: SlotStatus(0x40),
+            error: SlotError(0xA5),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn icc_clock_stops_and_restarts_and_reports_the_clock_state() {
+    // constructed from CCID 1.1 §6.1.9 and §6.2.2: IccClock 6Eh, bClockCommand at offset 7:
+    // 01h stops (answer bClockStatus 01h, stopped low), 00h restarts (answer 00h, running)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6E 00 00 00 00 00 00 01 00 00")),
+            Step::In(h("81 00 00 00 00 00 00 00 00 01")),
+            Step::Out(h("6E 00 00 00 00 00 01 00 00 00")),
+            Step::In(h("81 00 00 00 00 00 01 00 00 00")),
+        ],
+        &mut scratch,
+    );
+    let stopped = r.icc_clock(ClockCommand::Stop).unwrap();
+    assert_eq!(stopped.clock_status, ClockStatus::StoppedLow);
+    assert_eq!(stopped.icc_status, IccStatus::PresentActive);
+    let running = r.icc_clock(ClockCommand::Restart).unwrap();
+    assert_eq!(running.clock_status, ClockStatus::Running);
+    r.usb().finish();
+}
+
+#[test]
+fn a_clock_stop_on_a_card_that_is_not_there_is_a_failure() {
+    // constructed from CCID 1.1 §6.1.9: bmICCStatus 2, bmCommandStatus 1, bError FEh (ICC_MUTE)
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6E 00 00 00 00 00 00 01 00 00")),
+            Step::In(h("81 00 00 00 00 00 00 42 FE 00")),
+        ],
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.icc_clock(ClockCommand::Stop),
+        Err(Error::CommandFailed {
+            status: SlotStatus(0x42),
+            error: SlotError(0xFE),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn the_other_commands_follow_the_slot_and_seq_echo_and_the_type_check() {
+    // constructed: bMaxSlotIndex 1, slot 1. GetParameters is answered with the wrong slot (a
+    // SlotMismatch), then an Escape with the wrong seq (a SeqMismatch, seq 1 expected), then
+    // IccClock answered by a Parameters message (the wrong type).
+    let cfg = common::blob_with_class(&class_with(common::OFF_MAX_SLOT_INDEX, &[1]));
+    let mut scratch = [0u8; 300];
+    let mut r = Reader::from_configuration(
+        Script::new(vec![
+            Step::Out(h("6C 00 00 00 00 01 00 00 00 00")),
+            Step::In(h("82 00 00 00 00 00 00 00 00 00")),
+            Step::Out(h("6B 00 00 00 00 01 01 00 00 00")),
+            Step::In(h("83 00 00 00 00 01 07 00 00 00")),
+            Step::Out(h("6E 00 00 00 00 01 02 01 00 00")),
+            Step::In(h("82 00 00 00 00 01 02 00 00 00")),
+        ]),
+        &cfg,
+        &mut scratch,
+    )
+    .unwrap();
+    r.set_slot(1).unwrap();
+    assert_eq!(
+        r.get_parameters(),
+        Err(Error::SlotMismatch {
+            expected: 1,
+            got: 0
+        })
+    );
+    let mut out = [0u8; 4];
+    assert_eq!(
+        r.escape(&[], &mut out),
+        Err(Error::SeqMismatch {
+            expected: 1,
+            got: 7
+        })
+    );
+    assert!(matches!(
+        r.icc_clock(ClockCommand::Stop),
+        Err(Error::UnexpectedMessage { .. })
+    ));
+    r.usb().finish();
+}
+
+#[test]
+fn a_time_extension_is_followed_for_the_other_commands_too() {
+    // constructed from CCID 1.1 §6.2.6: an Escape answered first with bmCommandStatus 2 (bStatus
+    // 80h, bError 01h, dwLength 0) and then with the real answer, same seq
+    let mut scratch = [0u8; 300];
+    let mut r = short_reader(
+        vec![
+            Step::Out(h("6B 00 00 00 00 00 00 00 00 00")),
+            Step::In(h("83 00 00 00 00 00 00 80 01 00")),
+            Step::In(h("83 01 00 00 00 00 00 00 00 00 77")),
+        ],
+        &mut scratch,
+    );
+    let mut out = [0u8; 4];
+    assert_eq!(r.escape(&[], &mut out), Ok(1));
+    assert_eq!(out[0], 0x77);
     r.usb().finish();
 }
 
