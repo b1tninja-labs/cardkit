@@ -227,6 +227,24 @@ impl<'a> Configuration<'a> {
         self.bounded(0)
     }
 
+    /// The descriptors between the configuration descriptor and the first interface or
+    /// Interface Association descriptor. Those are "global": system software gives them to the
+    /// driver of every function in the configuration, together with the function's own
+    /// descriptors. Interface Association Descriptor ECN (Revision 1.0) §2, the paragraph under
+    /// Figure 2-1. USB 2.0 §9.5 requires class- and vendor-specific descriptors to follow a
+    /// related standard descriptor; the configuration descriptor is the one they follow here.
+    ///
+    /// The walk ends at the first interface or association descriptor, or at the first framing
+    /// error (which it yields). A configuration with no interface at all yields everything
+    /// after the header.
+    #[must_use]
+    pub fn global_descriptors(&self) -> GlobalDescriptors<'a> {
+        GlobalDescriptors {
+            raw: self.bounded(self.header.as_bytes().len()),
+            done: false,
+        }
+    }
+
     /// The descriptors after the header, typed where this crate understands them.
     ///
     /// A framing error ends the iteration; a typed error (a short interface or endpoint)
@@ -295,6 +313,36 @@ impl<'a> Configuration<'a> {
             raw: self.bounded(self.header.as_bytes().len()),
             association: None,
             done: false,
+        }
+    }
+}
+
+/// The descriptors ahead of the first interface or association. See
+/// [`Configuration::global_descriptors`].
+#[derive(Clone, Debug)]
+pub struct GlobalDescriptors<'a> {
+    raw: RawDescriptors<'a>,
+    done: bool,
+}
+
+impl<'a> Iterator for GlobalDescriptors<'a> {
+    type Item = Result<RawDescriptor<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        match self.raw.next()? {
+            Ok(d)
+                if d.descriptor_type == DescriptorType::INTERFACE
+                    || d.descriptor_type == DescriptorType::INTERFACE_ASSOCIATION =>
+            {
+                self.done = true;
+                None
+            }
+            Ok(d) => Some(Ok(d)),
+            // `RawDescriptors` yields one framing error and then ends.
+            Err(e) => Some(Err(e)),
         }
     }
 }

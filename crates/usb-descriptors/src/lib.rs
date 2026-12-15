@@ -15,6 +15,7 @@
 #[macro_use]
 mod util;
 
+mod build;
 mod ccid;
 mod classify;
 mod codes;
@@ -27,6 +28,10 @@ mod iface;
 mod raw;
 mod string;
 
+pub use build::{
+    AssociationFields, BuildError, CcidFields, ConfigurationBuilder, ConfigurationFields,
+    DeviceFields, Encode, EndpointFields, InterfaceFields, QualifierFields,
+};
 pub use ccid::{
     CCID_DESCRIPTOR_LEN, CcidContext, CcidDescriptor, CcidViolation, ExchangeLevel, Features,
     LcdLayout, Mechanical, PinSupport, Profile, Protocols, SynchProtocols, VoltageSupport,
@@ -35,7 +40,7 @@ pub use classify::{Classification, Confidence, SmartCardKind, classify};
 pub use codes::{DescriptorType, class};
 pub use config::{
     ClassSpecific, ConfigAttributes, Configuration, ConfigurationHeader, Descriptor, Descriptors,
-    Endpoints, InterfaceView, Interfaces,
+    Endpoints, GlobalDescriptors, InterfaceView, Interfaces,
 };
 pub use device::{DeviceDescriptor, DeviceQualifier};
 pub use endpoint::{Direction, EndpointDescriptor, IntervalRule, Speed, TransferType};
