@@ -1,8 +1,9 @@
 //! Zero-copy parser for USB standard descriptors and the CCID/ICCD Smart Card class
 //! descriptor.
 //!
-//! The crate borrows from the input slice, allocates nothing, has no dependencies and does no
-//! I/O. Multi-byte fields are little-endian (USB 2.0 §8.1). `bLength` is authoritative: the
+//! The crate borrows from the input slice, allocates nothing (unless the non-default `alloc`
+//! feature is on, which adds only `ConfigurationBuilder::build_vec`), has no dependencies and
+//! does no I/O. Multi-byte fields are little-endian (USB 2.0 §8.1). `bLength` is authoritative: the
 //! next descriptor is located by it, a `bLength` smaller than the defined size is rejected and
 //! a larger one is tolerated (USB 2.0 §9.5).
 //!
@@ -11,6 +12,9 @@
 //! [`Configuration`] walks a whole configuration in context, grouping descriptors under their
 //! interface; [`classify`] tells CCID from ICCD.
 #![no_std]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
 
 #[macro_use]
 mod util;
@@ -30,7 +34,8 @@ mod string;
 
 pub use build::{
     AssociationFields, BuildError, CcidFields, ConfigurationBuilder, ConfigurationFields,
-    DeviceFields, Encode, EndpointFields, InterfaceFields, QualifierFields,
+    DeviceFields, Encode, EndpointFields, InterfaceFields, MAX_STRING_UNITS, QualifierFields,
+    encode_lang_ids, encode_string,
 };
 pub use ccid::{
     CCID_DESCRIPTOR_LEN, CcidContext, CcidDescriptor, CcidViolation, ExchangeLevel, Features,
