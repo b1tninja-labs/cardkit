@@ -42,10 +42,68 @@ impl StatusWord {
         self.0.to_be_bytes()
     }
 
+    /// `6700`, wrong length with no further indication.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 5 (`6700`); ISO/IEC 7816-3:2006 §12.2.1,
+    /// Table 14 (T=0: process aborted due to a wrong length).
+    pub const WRONG_LENGTH: Self = Self(0x6700);
+
+    /// `6883`, the last command of the chain is expected.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.1 (the answer to a command that is not the last of a
+    /// chain), Table 6.
+    pub const LAST_COMMAND_OF_CHAIN_EXPECTED: Self = Self(0x6883);
+
+    /// `6884`, command chaining is not supported.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.1, Table 6.
+    pub const COMMAND_CHAINING_NOT_SUPPORTED: Self = Self(0x6884);
+
+    /// `6B00`, wrong parameters P1-P2.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 5 (`6B00`).
+    pub const WRONG_PARAMETERS_P1_P2: Self = Self(0x6B00);
+
+    /// `6D00`, instruction code not supported or invalid.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 5 (`6D00`); ISO/IEC 7816-3:2006 §12.2.1,
+    /// Table 14 (T=0: process aborted due to an invalid or not supported instruction code, and
+    /// the answer of a card that does not support ENVELOPE, §12.2.7).
+    pub const INSTRUCTION_NOT_SUPPORTED: Self = Self(0x6D00);
+
+    /// `6E00`, class not supported.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 5 (`6E00`).
+    pub const CLASS_NOT_SUPPORTED: Self = Self(0x6E00);
+
+    /// `6F00`, no precise diagnosis.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 5 (`6F00`).
+    pub const NO_PRECISE_DIAGNOSIS: Self = Self(0x6F00);
+
     /// True only for `9000`. `61xx` is not success: more data is waiting.
     #[must_use]
     pub const fn is_success(self) -> bool {
         self.0 == Self::SUCCESS.0
+    }
+
+    /// Whether the value is an interindustry value of SW1-SW2, a proprietary one, or invalid.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.3: a value that is neither `6XXX` nor `9XXX` is invalid
+    /// and so is any `60XX`; `61XX`, `62XX`, `63XX`, `64XX`, `65XX`, `66XX`, `68XX`, `69XX`,
+    /// `6AXX` and `6CXX` are interindustry; `67XX`, `6BXX`, `6DXX`, `6EXX`, `6FXX` and `9XXX` are
+    /// proprietary except `6700`, `6B00`, `6D00`, `6E00`, `6F00` and `9000`, which are
+    /// interindustry. "Interindustry" is not "defined": the standard reserves any interindustry
+    /// value it does not define (Table 5, Table 6).
+    #[must_use]
+    pub const fn validity(self) -> Validity {
+        let (sw1, sw2) = (self.sw1(), self.sw2());
+        match (sw1, sw2) {
+            (0x61..=0x66 | 0x68 | 0x69 | 0x6A | 0x6C, _)
+            | (0x67 | 0x6B | 0x6D | 0x6E | 0x6F | 0x90, 0x00) => Validity::Interindustry,
+            (0x67 | 0x6B | 0x6D | 0x6E | 0x6F | 0x90..=0x9F, _) => Validity::Proprietary,
+            _ => Validity::Invalid,
+        }
     }
 
     /// Classifies the status word, first match wins:
@@ -102,6 +160,17 @@ impl fmt::Display for StatusWord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:04X}", self.0)
     }
+}
+
+/// How a status word is placed by ISO/IEC 7816-4:2005 §5.1.3; see [`StatusWord::validity`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Validity {
+    /// An interindustry value.
+    Interindustry,
+    /// A proprietary value.
+    Proprietary,
+    /// Not a status word: not `6XXX` or `9XXX`, or `60XX`.
+    Invalid,
 }
 
 /// The generic ISO reading of a [`StatusWord`]; see [`StatusWord::class`] for the table.
@@ -176,8 +245,9 @@ pub enum StatusClass {
         /// Second status byte.
         sw2: u8,
     },
-    /// Any other value: `90xx` with SW2 not `00`, `66xx`, `60xx` and everything
-    /// outside the `6x` and `9x` families. Carried raw.
+    /// Any other value: `90xx` with SW2 not `00`, `60xx` and everything outside the `6x` and
+    /// `9x` families. Carried raw. (`66xx` is an execution error; an earlier doc comment listed it
+    /// here, contradicting the code and ISO/IEC 7816-4:2005 §5.1.3, Figure 1.)
     Unclassified {
         /// First status byte.
         sw1: u8,
@@ -200,6 +270,26 @@ mod tests {
             StatusWord(0x6300).class(),
             StatusClass::Warning { sw1: 0x63, sw2: 0 }
         );
+    }
+
+    #[test]
+    fn named_values_have_their_wire_form() {
+        assert_eq!(StatusWord::WRONG_LENGTH.to_bytes(), [0x67, 0x00]);
+        assert_eq!(
+            StatusWord::LAST_COMMAND_OF_CHAIN_EXPECTED.to_bytes(),
+            [0x68, 0x83]
+        );
+        assert_eq!(
+            StatusWord::COMMAND_CHAINING_NOT_SUPPORTED.to_bytes(),
+            [0x68, 0x84]
+        );
+        assert_eq!(StatusWord::WRONG_PARAMETERS_P1_P2.to_bytes(), [0x6B, 0x00]);
+        assert_eq!(
+            StatusWord::INSTRUCTION_NOT_SUPPORTED.to_bytes(),
+            [0x6D, 0x00]
+        );
+        assert_eq!(StatusWord::CLASS_NOT_SUPPORTED.to_bytes(), [0x6E, 0x00]);
+        assert_eq!(StatusWord::NO_PRECISE_DIAGNOSIS.to_bytes(), [0x6F, 0x00]);
     }
 
     #[test]

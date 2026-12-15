@@ -9,8 +9,8 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - It does not transmit, does not follow `61xx` or `6Cxx`, and has no PIV names. Those belong to `apdu-exchange`
   and `piv-model`.
 - Sources: SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 through the
-  a local copy of the ISO text (7816-4 has later editions; which is current is not recorded). Anchors name the
-  edition, `ISO/IEC 7816-4:2005 §x`.
+  `primarysource` ISO collection (7816-4 has later editions; which is current is not recorded). Anchors name the
+  edition, `ISO/IEC 7816-4:2005 §x`. 7816-4 was re-read row by row on 2026-12-15; see "Corrections from ISO/IEC 7816".
 
 ## Public API (names)
 
@@ -21,7 +21,15 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
   (`Success`, `MoreData`, `Warning`, `Counter`, `ExecutionError`, `WrongLength`, `CheckingError`, `Unclassified`).
 - Chaining: `CHAINING_BIT`, `set_chaining`, `clear_chaining`, `is_chaining`, `Fragmenter` (`new`,
   `with_chunk_len`), `DEFAULT_CHUNK_LEN`, `MAX_CHUNK_LEN`.
-- GET RESPONSE: `GET_RESPONSE_INS`, `get_response`, `get_response_for`.
+- GET RESPONSE and re-issue after `6Cxx`: `GET_RESPONSE_INS`, `get_response`, `get_response_for`, `reissue_with_exact_le`.
+- ENVELOPE: `ENVELOPE_INS_APDU`, `ENVELOPE_INS_BER_TLV`, `EnvelopeKind`, `envelope`, `EnvelopeSplitter`, `MAX_SEGMENT_LEN`.
+- Class byte and INS: `Class` (`decode`, `encode`, `chaining`, `channel`, `is_interindustry`), `SecureMessaging`,
+  `try_set_chaining`, `try_clear_chaining`, `ins_is_valid`.
+- Status words, beyond the classes: `StatusWord::validity` with `Validity`, and the named values `WRONG_LENGTH`,
+  `LAST_COMMAND_OF_CHAIN_EXPECTED`, `COMMAND_CHAINING_NOT_SUPPORTED`, `WRONG_PARAMETERS_P1_P2`,
+  `INSTRUCTION_NOT_SUPPORTED`, `CLASS_NOT_SUPPORTED`, `NO_PRECISE_DIAGNOSIS`.
+- Historical bytes: `Historical` (`parse`, `category`, `objects`, `status_indicator`, `dir_data_reference`,
+  `card_capabilities`), `Category`, `CompactObject`, `ObjectKind`, `StatusIndicator`, `CardCapabilities`, `HistoricalError`.
 - T=1 framing, in the module `t1` (`apdu_core::t1`, not re-exported flat): `Block` (`parse`, `encode_into`, `encoded_len`), `Pcb` (`from_byte`, `to_byte`),
   `SKind`, `RCode`, `Edc`, `lrc`, `nad`, `sad`, `dad`, `BlockError`, `Params` (`DEFAULT`, `from_atr`, `from_bytes`, `cwt_etu`), `ParamsError`,
   `MAX_INF_LEN`, `PROLOGUE_LEN`, `MAX_BLOCK_LEN_LRC`, `DEFAULT_IFS`, `DEFAULT_BWI`, `DEFAULT_CWI`, `NAD_INVALID`.
@@ -57,9 +65,10 @@ assert_eq!(sizes, [5 + 255, 5 + 45 + 1]);
    words it). `get_response_for` converts it to a Le.
 5. **Warnings, execution errors and checking errors keep SW1 and SW2** (`Warning { sw1, sw2 }`, ...), not a
    second enum of ISO sub-meanings. Only `63Cx` is split out, as `Counter`.
-6. **The chaining helpers are plain bit operations on CLA.** They do not check the class range. In ISO/IEC
-   7816-4:2005 §5.1.1 bit 5 is the chaining flag in `00` to `1F` and `40` to `7F`; it is reserved in `20` to `3F`
-   and application-defined in the proprietary `80` to `FE`.
+6. **The chaining helpers are plain bit operations on CLA.** `set_chaining`, `clear_chaining` and `is_chaining` do
+   not check the class range. In ISO/IEC 7816-4:2005 §5.1.1 bit 5 is the chaining flag in `00` to `1F` and `40` to
+   `7F`; it is reserved in `20` to `3F` and application-defined in the proprietary `80` to `FE`.
+   `try_set_chaining` and `try_clear_chaining` return `None` outside the two interindustry ranges.
 7. **Fragmenter chunks are short-form.** The chunk length is 1..=255; a longer chunk would need the extended
    form, which is what extended APDUs are for. A chunk length of 0 is `InvalidChunkLen`.
 8. **The notes list "6C" under "SW classification" with "63Cx retry helper".** There is no retry helper: `63Cx` is
@@ -76,7 +85,9 @@ tests `sp800_73_vectors::table_22_second_command_printed_lc_does_not_match_its_d
 
 ## Mutations
 
-`M19` to `M37` belong to `src/t1.rs` and are caught by `tests/t1_blocks.rs`; the sequence continues the one below.
+`M19` to `M37` belong to `src/t1.rs` and are caught by `tests/t1_blocks.rs`; `M38` to `M50` belong to the ISO/IEC
+7816-4 re-read (`src/class.rs`, `src/status.rs`, `src/get_response.rs`, `src/envelope.rs`, `src/historical.rs`) and are caught
+by `tests/iso7816_4.rs`; the sequence continues the one below.
 
 Each was applied, the changed line printed, the tests run and the file restored from a copy outside the repository
 (restore verified with `diff`). Tests that failed are in the roadmap's Test cells.
@@ -120,6 +131,19 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M35 | S(ABORT) function code 3 instead of 2 | `t1_blocks::s_block_pcb_is_11_then_the_response_bit_then_the_function`, `every_valid_pcb_byte_round_trips` |
 | M36 | a reserved R-block nibble is classified `Other` | `t1_blocks::r_block_pcb_is_10_then_zero_then_nr_then_the_code`, `every_valid_pcb_byte_round_trips` |
 | M37 | `sad` masks four bits instead of three | `t1_blocks::nad_packs_sad_in_bits_1_to_3_and_dad_in_bits_5_to_7` |
+| M38 | further-interindustry channel `+ 4` changed to `+ 3` | `iso7816_4::table_3_further_interindustry_values`, `every_class_byte_round_trips`, `accessors_read_chaining_and_channel_only_in_the_interindustry_ranges` |
+| M39 | secure-messaging bits read from `cla >> 1` instead of `cla >> 2` | `iso7816_4::table_2_first_interindustry_values`, `every_class_byte_round_trips` |
+| M40 | `try_set_chaining` also accepts the reserved and proprietary ranges | `iso7816_4::checked_chaining_helpers_refuse_the_ranges_where_bit_5_is_not_a_flag` |
+| M41 | `ins_is_valid` refuses `6X` only (`9X` accepted) | `iso7816_4::ins_6x_and_9x_are_invalid` |
+| M42 | `6C` removed from the interindustry SW1 list of `validity` | `iso7816_4::validity_follows_the_interindustry_and_proprietary_lists` |
+| M43 | `reissue_with_exact_le` maps SW2 `00` to 0 instead of 256 | `iso7816_4::a_6c_answer_reissues_the_same_command_with_sw2_as_le` |
+| M44 | `ENVELOPE_INS_APDU` `C2` changed to `C3` | `iso7816_4::envelope_has_ins_c2_or_c3_and_p1_p2_zero`, `envelope_without_data_has_no_lc`, `the_splitter_cuts_at_255_bytes`, `an_extended_command_survives_the_envelope_round_trip` |
+| M45 | `EnvelopeSplitter` segment length 255 becomes 256 (`min(segment_len + 1)`) | `iso7816_4::the_splitter_cuts_at_255_bytes`, `the_segment_length_is_configurable_within_1_to_255`, `an_extended_command_survives_the_envelope_round_trip` |
+| M46 | status indicator of category `00` taken as the last two bytes (`checked_sub(2)`) | `iso7816_4::category_00_has_objects_then_a_three_byte_status_indicator`, `malformed_historical_bytes_each_have_their_own_error` |
+| M47 | card capabilities: chaining read from bit 7 instead of bit 8 | `iso7816_4::card_capabilities_bits_are_chaining_at_bit_8_and_extended_lengths_at_bit_7` |
+| M48 | compact header length taken from the high nibble | `iso7816_4::category_00_has_objects_then_a_three_byte_status_indicator`, `category_80_status_indicator_is_one_two_or_three_bytes`, `card_capabilities_bits_are_chaining_at_bit_8_and_extended_lengths_at_bit_7`, `historical_bytes_of_an_atr_parse`, `malformed_historical_bytes_each_have_their_own_error` |
+| M49 | `60XX` made proprietary in `validity` | `iso7816_4::validity_follows_the_interindustry_and_proprietary_lists` |
+| M50 | `6CFF` left out of the `WrongLength` arm (fell to `CheckingError`) | `iso7816_4::every_6c_answer_is_a_wrong_length_with_its_sw2`; **no earlier test failed**, a gap in `classification_table` closed by that test |
 
 ## Corrections from ISO/IEC 7816
 
@@ -139,3 +163,27 @@ not recorded):
   because none had `00 00 00` and two more bytes. Added
   `command_forms::parse_rejects_extended_lc_zero_even_when_the_rest_looks_like_a_case_4e` (ISO/IEC 7816-3:2006
   §12.1.3: the extended Lc is not `0000`). The code was already right; the test gap was closed.
+
+### Re-read of 2026-12-15 against ISO/IEC 7816-4:2005 (through the `primarysource` ISO collection)
+
+Every row of `ROADMAP.md` that names 7816-4 or ENVELOPE was read again at its anchor (§5.1, §5.1.1, §5.1.1.1,
+§5.1.1.2, §5.1.2, §5.1.3, §7.6.1, §7.6.2, §8.1.1). Result:
+
+- **No row of the earlier work disagreed with the standard.** The extended Lc and Le definitions, the `00` Le meaning
+  256 and `0000` 65 536, the interindustry and proprietary status lists, Figure 1's grouping, `61XX` and `6CXX` and the
+  GET RESPONSE layout of Table 81 all read as the code and the roadmap had them.
+- **Two statements in this crate's own text were wrong and are corrected.** The doc comment on `StatusClass::Unclassified`
+  still listed `66xx` among the unclassified values, although the code (and §5.1.3 Figure 1) make it an execution error;
+  and the roadmap's ENVELOPE row said `C2`/`C3` were "not built". Documentation only; no behaviour changed.
+- **One test gap** was found by mutation `M50`: nothing failed when `6CFF` stopped being a `WrongLength`. Added
+  `iso7816_4::every_6c_answer_is_a_wrong_length_with_its_sw2`.
+- **Upgraded** `[unread]` to `[ok]`: the chaining-bit range row (Tables 2 and 3). The limit is now enforced by
+  `try_set_chaining` and `try_clear_chaining` and pinned by a test that failed under `M40`.
+- **Built** from rows that were `[open]`: ENVELOPE (`C2`, `C3`, the 255-byte segmentation of ISO/IEC 7816-3:2006
+  §12.2.7), class byte decoding (Tables 2 and 3: chaining, secure-messaging indication, channels 0 to 19), the
+  re-issue after `6Cxx`, interindustry or proprietary or invalid status words, the named `67xx` to `6Fxx` values and
+  `6883`/`6884`, and the structure of the historical bytes (§8.1.1).
+- **Left `[unread]` because the extracted table is scrambled:** Table 4 (INS code to name; its two halves interleave) and
+  Table 6 (the specific SW2 meanings; the `62` block's meanings are one place ahead of its codes). Table 88's
+  logical-channel bits ran together and are not decoded. Tables 5, 81 and 82 have interleaved labels but values that can
+  only belong to one field each; those rows say how each value was matched.
