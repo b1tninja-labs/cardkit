@@ -31,7 +31,20 @@ pub enum BuildError {
         /// Number of bytes supplied.
         len: usize,
     },
+    /// A string, or a list of LANGIDs, needs more 16-bit units than a one-byte `bLength` can
+    /// state: `bLength` is at most 255, the two-byte header leaves 253, and a unit is two bytes,
+    /// so at most [`MAX_STRING_UNITS`] (126) units, 254 bytes in all. USB 2.0 §9.6.7
+    /// Tables 9-15 and 9-16 give `bLength` as one byte.
+    StringTooLong {
+        /// Number of 16-bit units the text or list needs.
+        units: usize,
+    },
 }
+
+/// The most 16-bit units a string descriptor can carry: `(255 - 2) / 2`, so 126 units and a
+/// `bLength` of 254. USB 2.0 §9.6.7 (`bLength` is one byte; the payload is `bLength - 2`
+/// bytes, two per unit).
+pub const MAX_STRING_UNITS: usize = 126;
 
 /// A descriptor that can write itself into a byte slice.
 pub trait Encode {
@@ -74,6 +87,53 @@ fn put16(dst: &mut [u8], at: usize, v: u16) {
 
 fn put32(dst: &mut [u8], at: usize, v: u32) {
     dst[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Writes a UNICODE string descriptor for `text` at the start of `out` and returns the bytes
+/// written: `bLength`, type 3, then the text as 16-bit little-endian units, with no
+/// terminator. USB 2.0 §9.6.7 Table 9-16, §8.1 for the byte order.
+///
+/// The standard says "UNICODE" (The Unicode Standard 3.0) and does not name the encoding form;
+/// this crate writes UTF-16 (a character outside the Basic Multilingual Plane becomes a
+/// surrogate pair), which is what [`StringDescriptor::chars`] reads back. The text is not
+/// judged: a NUL is written like any other character.
+///
+/// # Errors
+///
+/// `StringTooLong` when the text needs more than [`MAX_STRING_UNITS`] units, and
+/// `BufferTooSmall` when `out` is shorter than the descriptor; nothing is written either way.
+///
+/// [`StringDescriptor::chars`]: crate::StringDescriptor::chars
+pub fn encode_string(text: &str, out: &mut [u8]) -> Result<usize, Error> {
+    encode_units(text.encode_utf16(), out)
+}
+
+/// Writes string descriptor zero for `lang_ids` at the start of `out`: `bLength`, type 3, then
+/// one little-endian LANGID per two bytes, not terminated. USB 2.0 §9.6.7 Table 9-15. The
+/// LANGIDs are not judged, and an empty list writes the two-byte header alone.
+///
+/// # Errors
+///
+/// `StringTooLong` for more than [`MAX_STRING_UNITS`] LANGIDs, and `BufferTooSmall`; nothing
+/// is written either way.
+pub fn encode_lang_ids(lang_ids: &[u16], out: &mut [u8]) -> Result<usize, Error> {
+    encode_units(lang_ids.iter().copied(), out)
+}
+
+fn encode_units<I>(units: I, out: &mut [u8]) -> Result<usize, Error>
+where
+    I: Iterator<Item = u16> + Clone,
+{
+    let count = units.clone().count();
+    if count > MAX_STRING_UNITS {
+        return Err(Error::Build(BuildError::StringTooLong { units: count }));
+    }
+    let dst = room(out, 2 + 2 * count)?;
+    header(dst, DescriptorType::STRING);
+    for (chunk, unit) in dst[2..].chunks_exact_mut(2).zip(units) {
+        chunk.copy_from_slice(&unit.to_le_bytes());
+    }
+    Ok(dst.len())
 }
 
 /// Fields of a standard device descriptor. USB 2.0 §9.6.1 Table 9-8.
@@ -479,5 +539,29 @@ impl<'b> ConfigurationBuilder<'b> {
         put16(self.out, 2, total);
         let out: &'b [u8] = self.out;
         &out[..self.len]
+    }
+
+    /// Builds a configuration into a new `Vec`: writes `header`, lets `fill` push the rest,
+    /// and returns the bytes with `wTotalLength` filled in. Only with the `alloc` feature.
+    ///
+    /// The scratch space is the largest a configuration can be (`u16::MAX` bytes), released
+    /// down to the real length before returning; use [`new`](Self::new) with a slice of your
+    /// own to avoid that.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `fill` returns, plus the errors of [`push`](Self::push).
+    #[cfg(feature = "alloc")]
+    pub fn build_vec<F>(header: &ConfigurationFields, fill: F) -> Result<alloc::vec::Vec<u8>, Error>
+    where
+        F: FnOnce(&mut ConfigurationBuilder<'_>) -> Result<(), Error>,
+    {
+        let mut buf = alloc::vec![0u8; usize::from(u16::MAX)];
+        let mut builder = ConfigurationBuilder::new(&mut buf, header)?;
+        fill(&mut builder)?;
+        let len = builder.finish().len();
+        buf.truncate(len);
+        buf.shrink_to_fit();
+        Ok(buf)
     }
 }

@@ -12,7 +12,7 @@ its anchor and test.
 | Raw | `RawDescriptors` walks a blob by `bLength`; `RawDescriptor` is one framed descriptor |
 | Typed views | `DeviceDescriptor`, `DeviceQualifier`, `ConfigurationHeader`, `InterfaceAssociation`, `InterfaceDescriptor`, `EndpointDescriptor`, `StringDescriptor`, `CcidDescriptor` |
 | Configuration | `Configuration::parse`, then `raw_descriptors()`, `global_descriptors()`, `descriptors()` or `interfaces()` (`InterfaceView`) |
-| Builders | `Encode` (`DeviceFields`, `QualifierFields`, `ConfigurationFields`, `InterfaceFields`, `EndpointFields`, `AssociationFields`, `CcidFields`), `ConfigurationBuilder` |
+| Builders | `Encode` (`DeviceFields`, `QualifierFields`, `ConfigurationFields`, `InterfaceFields`, `EndpointFields`, `AssociationFields`, `CcidFields`), `ConfigurationBuilder`, `encode_string`, `encode_lang_ids` |
 | CCID | `Features`, `VoltageSupport`, `Protocols`, `SynchProtocols`, `Mechanical`, `PinSupport`, `LcdLayout`, `CcidDescriptor::validate`, `CcidViolation` |
 | Classification | `classify` returns `Classification { kind, confidence, reasons }` |
 
@@ -50,10 +50,15 @@ fn first_reader(blob: &[u8]) -> Option<u32> {
 
 ## Deviations from the design document
 
-1. The builders write into a caller's slice and there is no `alloc` or `std` feature:
-   `Encode`, `ConfigurationBuilder` and `BuildError` (as `Error::Build`) exist, but
-   `ConfigurationBuilder::build` returning a `Vec` and a string descriptor encoder were not
-   built. `Error` implements `core::error::Error`, so no `std` feature is needed.
+1. The builders write into a caller's slice, and by default nothing allocates. There is an
+   `alloc` feature, off by default and with no dependency (it only declares `extern crate
+   alloc`), which adds `ConfigurationBuilder::build_vec(header, |b| ...)` returning a `Vec`;
+   the design's `build(self)` is not that shape because the builder borrows a caller's slice.
+   Default behaviour and the default API are unchanged, and the gates run without the feature
+   as before; its tests (`tests/alloc.rs`) run with `cargo test -p usb-descriptors --features
+   alloc`. There is no `std` feature: `Error` implements `core::error::Error`. The string
+   descriptor encoders `encode_string` and `encode_lang_ids` are built (USB 2.0 §9.6.7) and
+   refuse more than `MAX_STRING_UNITS` (126) units.
 2. `Kind::Header` was added for framing errors, where the descriptor kind is not known.
 3. `Classification` carries `confidence: Confidence` (`Certain` or `Heuristic`), as section 3.6
    says, not the `certain: bool` of the section 4 sketch.
@@ -121,3 +126,9 @@ the ICCD checks recorded first; 6 onwards were made on 2026-12-15 against the fi
 | 34 | `src/build.rs` | builder: needed bytes not offset by what is written | `the_builder_refuses_what_does_not_fit_and_appends_nothing` |
 | 35 | `src/build.rs` | the output check grants one byte less than the length asked for | `a_built_configuration_with_an_association_parses_and_groups`, `a_raw_descriptor_must_carry_its_own_length` and 8 more |
 | 36 | `src/config.rs` | global walk: error arm swallowed | `global_descriptors_report_a_framing_error_once_and_stop` |
+| 37 | `src/build.rs` | `MAX_STRING_UNITS` 126 -> 127 | `a_string_of_126_units_fits_and_127_does_not`, `a_langid_list_is_limited_like_a_string` |
+| 38 | `src/build.rs` | string units written big-endian | `a_string_is_written_as_length_type_three_and_little_endian_units_without_a_terminator` and 2 more |
+| 39 | `src/build.rs` | string descriptor type byte 3 -> 2 | same three |
+| 40 | `src/build.rs` | string limit `>` -> `>=` | `a_string_of_126_units_fits_and_127_does_not`, `a_langid_list_is_limited_like_a_string` and 1 more |
+| 41 | `src/build.rs` | `build_vec` does not truncate to the written length (run with `--features alloc`) | `build_vec_returns_exactly_the_bytes_the_slice_builder_writes`, `build_vec_with_nothing_pushed_is_the_header` |
+| 42 | `src/build.rs` | string encoded per `char` as one unit, not UTF-16 | `a_string_is_written_as_length_type_three_and_little_endian_units_without_a_terminator`, `the_limit_counts_units_not_characters` and 1 more |

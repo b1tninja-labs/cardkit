@@ -13,7 +13,8 @@ use usb_descriptors::{
     AssociationFields, BuildError, CcidDescriptor, CcidFields, Configuration, ConfigurationBuilder,
     ConfigurationFields, DeviceDescriptor, DeviceFields, DeviceQualifier, Encode,
     EndpointDescriptor, EndpointFields, Error, InterfaceAssociation, InterfaceDescriptor,
-    InterfaceFields, QualifierFields,
+    InterfaceFields, MAX_STRING_UNITS, QualifierFields, StringDescriptor, encode_lang_ids,
+    encode_string,
 };
 
 fn encoded<E: Encode>(e: &E) -> Vec<u8> {
@@ -526,4 +527,109 @@ fn a_total_that_does_not_fit_wtotallength_is_refused() {
             .count(),
         258
     );
+}
+
+// ---- string descriptors (USB 2.0 §9.6.7) ----------------------------------------------------
+
+fn string_bytes(text: &str) -> Vec<u8> {
+    let mut out = vec![0xEE; 300];
+    let n = encode_string(text, &mut out).unwrap();
+    out.truncate(n);
+    out
+}
+
+#[test]
+fn a_string_is_written_as_length_type_three_and_little_endian_units_without_a_terminator() {
+    // constructed: "Card" is C=0043 a=0061 r=0072 d=0064, each unit low byte first.
+    assert_eq!(string_bytes("Card"), hex("0A 03 43 00 61 00 72 00 64 00"));
+    // constructed: U+00E9 and U+20AC are one unit each, low byte first.
+    assert_eq!(string_bytes("\u{e9}\u{20ac}"), hex("06 03 E9 00 AC 20"));
+    // constructed: U+1F4B3 is the surrogate pair D83D DCB3, so two units.
+    assert_eq!(string_bytes("\u{1F4B3}"), hex("06 03 3D D8 B3 DC"));
+    // The empty string is the two-byte header alone.
+    assert_eq!(string_bytes(""), hex("02 03"));
+}
+
+#[test]
+fn an_encoded_string_reads_back_through_the_parser() {
+    let text = "Reader \u{e9}\u{20ac}\u{1F4B3}";
+    let bytes = string_bytes(text);
+    let parsed = StringDescriptor::from_bytes(&bytes).unwrap();
+    assert_eq!(parsed.chars().collect::<String>(), text);
+    assert_eq!(parsed.payload().len(), bytes.len() - 2);
+}
+
+#[test]
+fn string_descriptor_zero_is_a_langid_array_written_low_byte_first() {
+    let mut out = [0xEE; 12];
+    // constructed: 0409 (English, United States) and 0407 (German, Standard).
+    let n = encode_lang_ids(&[0x0409, 0x0407], &mut out).unwrap();
+    assert_eq!(out[..n], hex("06 03 09 04 07 04")[..]);
+    assert_eq!(out[n..], [0xEE; 6]);
+    let parsed = StringDescriptor::from_bytes(&out[..n]).unwrap();
+    assert_eq!(parsed.lang_ids().collect::<Vec<_>>(), [0x0409, 0x0407]);
+    assert_eq!(encode_lang_ids(&[], &mut out).unwrap(), 2);
+    assert_eq!(out[..2], [2, 3]);
+}
+
+#[test]
+fn a_string_of_126_units_fits_and_127_does_not() {
+    assert_eq!(MAX_STRING_UNITS, 126);
+    let longest = "a".repeat(126);
+    let bytes = string_bytes(&longest);
+    assert_eq!(bytes.len(), 254);
+    assert_eq!(bytes[0], 254);
+    let mut out = [0xEE; 300];
+    let too_long = "a".repeat(127);
+    assert_eq!(
+        encode_string(&too_long, &mut out).unwrap_err(),
+        Error::Build(BuildError::StringTooLong { units: 127 })
+    );
+    assert!(out.iter().all(|&b| b == 0xEE), "nothing is written");
+}
+
+#[test]
+fn the_limit_counts_units_not_characters() {
+    // 63 characters outside the BMP are 126 units; 64 are 128.
+    let fits = "\u{1F4B3}".repeat(63);
+    assert_eq!(string_bytes(&fits).len(), 254);
+    let mut out = [0u8; 300];
+    assert_eq!(
+        encode_string(&"\u{1F4B3}".repeat(64), &mut out).unwrap_err(),
+        Error::Build(BuildError::StringTooLong { units: 128 })
+    );
+}
+
+#[test]
+fn a_langid_list_is_limited_like_a_string() {
+    let mut out = [0u8; 300];
+    assert_eq!(encode_lang_ids(&[0x0409; 126], &mut out).unwrap(), 254);
+    assert_eq!(
+        encode_lang_ids(&[0x0409; 127], &mut out).unwrap_err(),
+        Error::Build(BuildError::StringTooLong { units: 127 })
+    );
+}
+
+#[test]
+fn a_string_refuses_a_short_buffer_and_writes_nothing() {
+    let mut out = [0xEE; 9];
+    assert_eq!(
+        encode_string("Card", &mut out).unwrap_err(),
+        Error::Build(BuildError::BufferTooSmall {
+            needed: 10,
+            available: 9
+        })
+    );
+    assert_eq!(out, [0xEE; 9]);
+    assert_eq!(
+        encode_lang_ids(&[0x0409], &mut out[..3]).unwrap_err(),
+        Error::Build(BuildError::BufferTooSmall {
+            needed: 4,
+            available: 3
+        })
+    );
+    assert_eq!(out, [0xEE; 9]);
+    // Exactly enough is enough.
+    let mut exact = [0xEE; 10];
+    assert_eq!(encode_string("Card", &mut exact).unwrap(), 10);
 }

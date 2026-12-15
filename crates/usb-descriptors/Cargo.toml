@@ -8,5 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = []
+# Adds `ConfigurationBuilder::build_vec`. Uses the `alloc` crate of the toolchain, not a dependency.
+alloc = []
+
 [lints]
 workspace = true
