@@ -39,7 +39,15 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
   `SKind`, `RCode`, `Edc`, `lrc`, `nad`, `sad`, `dad`, `BlockError`, `Params` (`DEFAULT`, `from_atr`, `from_bytes`, `cwt_etu`), `ParamsError`,
   `MAX_INF_LEN`, `PROLOGUE_LEN`, `MAX_BLOCK_LEN_LRC`, `DEFAULT_IFS`, `DEFAULT_BWI`, `DEFAULT_CWI`, `NAD_INVALID`.
 - Fi, Di and timing (`atr.rs`): `Fi` (`from_bits`, `value`, `f_max_khz`), `Di`, `FiDi` (`from_byte`, `to_byte`, `etu`, `etus`, `bit_rate`, `cwt`, `bwt`, `bgt`, `DEFAULT`),
-  `FiDiError`, `ClockCycles` (`floor`, `ceil`, `nanos_ceil`), `TimingError`, `Atr::fi_di`.
+  `FiDiError`, `ClockCycles` (`floor`, `ceil`, `nanos_ceil`, `reduced`), `TimingError`, `Atr::fi_di`.
+- Guard time, clock, `TA2`, `TC2`, SPU (`atr.rs`): `FiDi::{guard_time, t1_character_guard_time, t0_waiting_time, t0_command_delay_at_d64}`,
+  `Atr::{guard_time, t1_character_guard_time, starting_parameters, waiting_integer, spu_use}`, `StartingParameters`, `SpuUse`,
+  `Fi::check_clock`, `ClockPhase`, `ClockError`, `CLOCK_MIN_HZ`, `CLOCK_ACTIVATION_MAX_HZ`.
+- BER-TLV and file control parameters (`tlv.rs`, `fcp.rs`): `tlv_objects`, `Tlv`, `TlvError`, `FileControlParameters` (`new`, `from_template`, `object`,
+  `file_descriptor`, `life_cycle`), `FileDescriptor` (tag `82` with its data coding byte), `FileDescriptorByte`, `FileType`, `EfCategory`, `EfStructure`,
+  `LifeCycle` (Table 13), `FcpError`.
+- Initial data string and EF.ATR (`initial.rs`, `ef_atr.rs`): `InitialAccess` (`from_value`, `command`), `InitialAccessError`, `EfAtr`, `Tlv::to_compact`,
+  `EF_ATR_PATH`, `EF_DIR_PATH`, `EF_DIR_SHORT_ID`; `CompactObject::country_indicator` with `CountryIndicator`; `StatusIndicator::life_cycle`.
 - PPS (`pps.rs`): `Pps` (`new`, `request`, `parse`, `encode`, `accepts`, `fi_di`, `pps0`, `pps1` to `pps3`), `Negotiated`, `PpsError`, `ExchangeError`, `PPSS`, `MAX_PPS_LEN`.
 - `Error`: `DataTooLong`, `LeOutOfRange`, `BufferTooSmall`, `CommandTooShort`, `BadCommandLength`,
   `ResponseTooShort`, `InvalidChunkLen`.
@@ -261,3 +269,36 @@ the page content stream (Python `pypdf`, output outside the repository). Result:
   in the second place and the first place: by the card is bit 5, by the interface device is bit 4. The standard does not
   say what both set means.
 - **Still open**: what both assignment bits set means; Table 87 inside file control parameters; the initial data string.
+
+### Guard time, clock, `TA2`, `TC2`, SPU, file control parameters, initial access data, EF.ATR
+
+Ids `M100` to `M123`. Applied once each, the changed line printed, `cargo test --no-fail-fast -p apdu-core` run, the file restored from a copy outside the
+repository; every mutation compiled. One first attempt (`M117` as only a widened valid range) was dropped because the arm before it made it unreachable, so it
+changed nothing; it was redone as a change of the invalid arm and the valid arm together.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M100 | `Atr::parse` refuses an equal type in consecutive `TD` bytes (`t <= prev`) | `atr::the_longest_atr_parses_with_all_thirty_one_groups` |
+| M101 | `guard_time` uses 11 etu where the formula has 12 | `timing_clock::gt_without_t15_is_12_plus_n_etu`, `gt_with_t15_takes_r_from_ta1_not_from_the_etu_in_force`, `cgt_of_t1_is_gt_for_n_up_to_254_and_11_etu_for_255`, and two more |
+| M102 | T=15 detected as T=14 when choosing `R` | `timing_clock::an_atr_applies_its_own_tc1_and_decides_r_by_the_presence_of_t15`, `a_reserved_ta1_matters_to_the_guard_time_only_when_t15_makes_r_come_from_it` |
+| M103 | T=1 `CGT` for `N` = 255 is 12 etu | `timing_clock::cgt_of_t1_is_gt_for_n_up_to_254_and_11_etu_for_255`, `an_atr_applies_its_own_tc1_and_decides_r_by_the_presence_of_t15` |
+| M104 | the `N` = 255 early return of `guard_time` removed | `timing_clock::gt_with_n_255_is_12_etu_for_pps_and_t0`, `an_atr_applies_its_own_tc1_and_decides_r_by_the_presence_of_t15` |
+| M105 | `check_clock` in operation uses 5 MHz, not `f (max.)` | `timing_clock::in_operation_the_limit_is_the_f_max_of_the_fi_row` |
+| M106 | the 1 MHz minimum becomes 1 Hz | `timing_clock::the_clock_limits_are_1_mhz_and_5_mhz_at_activation` |
+| M107 | `starting_parameters` tests the implicit bit inverted | `timing_clock::ta2_decides_which_fi_and_di_are_in_force`, `a_reserved_ta1_is_an_error_unless_ta2_makes_it_irrelevant` |
+| M108 | default `WI` is 1, not 10 | `timing_clock::wi_defaults_to_10_and_comes_from_tc2` |
+| M109 | `t0_waiting_time` uses 96, not 960 | `timing_clock::the_t0_waiting_time_is_wi_times_960_times_fi` |
+| M110 | life cycle `05`/`07` and `04`/`06` swapped | `fcp_initial::table_13_every_byte_value`, `a_select_response_gives_its_descriptor_and_life_cycle_whatever_precedes_them`, `ef_atr_carries_the_historical_data_elements_as_4x_0y_objects` |
+| M111 | termination range starts at `08`, not `0C` | `fcp_initial::table_13_every_byte_value` |
+| M112 | BER-TLV EF and SIMPLE-TLV EF codes swapped in the file descriptor | `fcp_initial::table_14_rows` |
+| M113 | tag `82` of four bytes reads its record size from one byte | `fcp_initial::tag_82_has_the_five_shapes_of_table_12` |
+| M114 | READ RECORD P2 low bits `101`, not `110` | `fcp_initial::length_two_with_bit_8_clear_is_read_record_by_short_ef` |
+| M115 | reserved-bit mask of the initial access data first byte is bit 6 only | `fcp_initial::reserved_first_bytes_and_undefined_lengths_are_refused` |
+| M116 | an initial access data of four bytes taken as a command APDU | `fcp_initial::reserved_first_bytes_and_undefined_lengths_are_refused` |
+| M117 | `1E` accepted as the second byte of a tag field | `fcp_initial::invalid_tag_bytes_are_refused` |
+| M118 | length field `84` refused | `fcp_initial::length_fields_follow_table_8` |
+| M119 | the compact header of a `4X` object loses its shift (`X` in the low nibble) | `fcp_initial::a_4x_0y_object_is_the_compact_xy_object`, `ef_atr_carries_the_historical_data_elements_as_4x_0y_objects`, `ef_atr_without_an_element_has_none_and_a_bad_initial_access_says_so` |
+| M120 | country code quartet `A` accepted | `fcp_initial::a_country_indicator_is_three_decimal_quartets_and_national_data` |
+| M121 | EF.ATR path `3F002F00` | `fcp_initial::ef_dir_and_ef_atr_are_under_the_mf` |
+| M122 | file descriptor bits 6 to 1 read through bit 7 | `fcp_initial::table_14_rows`, `table_14_every_other_value_is_reserved`, `a_select_response_gives_its_descriptor_and_life_cycle_whatever_precedes_them` |
+| M123 | SPU proprietary test on bit 7, not bit 8 | `timing_clock::the_first_tb_for_t15_says_how_spu_is_used` |

@@ -27,6 +27,9 @@
 //! * [`Instruction`] and [`ins_kind`] name the interindustry commands of ISO/IEC 7816-4:2005 Table 4, and
 //!   [`StatusWord::specific`] names the rows of Table 6 ([`Specific`]).
 //! * [`Historical`] reads the structure of the historical bytes of an [`Atr`] (ISO/IEC 7816-4:2005 §8.1.1).
+//! * [`FileControlParameters`] reads tag `82` (file descriptor and data coding byte) and tag `8A` (life cycle) of a
+//!   file's control parameters, [`InitialAccess`] the initial access data of §8.1.2, [`EfAtr`] the content of
+//!   EF.ATR, and [`tlv_objects`] the BER-TLV they are written in.
 //! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
 //!   protocols, historical bytes and the check byte.
 //!
@@ -53,20 +56,25 @@ mod atr;
 mod chain;
 mod class;
 mod command;
+mod ef_atr;
 mod envelope;
 mod error;
+mod fcp;
 mod get_response;
 mod historical;
+mod initial;
 mod ins;
 mod pps;
 mod response;
 mod specific;
 mod status;
 pub mod t1;
+mod tlv;
 
 pub use atr::{
-    Atr, AtrError, Classes, ClockCycles, ClockStop, Di, Fi, FiDi, FiDiError, Group, MAX_ATR_LEN,
-    ProtocolSet, SpecificMode, TS_DIRECT, TS_INVERSE, TimingError,
+    Atr, AtrError, CLOCK_ACTIVATION_MAX_HZ, CLOCK_MIN_HZ, Classes, ClockCycles, ClockError,
+    ClockPhase, ClockStop, Di, Fi, FiDi, FiDiError, Group, MAX_ATR_LEN, ProtocolSet, SpecificMode,
+    SpuUse, StartingParameters, TS_DIRECT, TS_INVERSE, TimingError,
 };
 pub use chain::{
     CHAINING_BIT, DEFAULT_CHUNK_LEN, Fragmenter, MAX_CHUNK_LEN, clear_chaining, is_chaining,
@@ -76,19 +84,26 @@ pub use class::{Class, SecureMessaging, ins_is_valid, try_clear_chaining, try_se
 pub use command::{
     Command, EXTENDED_MAX_LC, EXTENDED_MAX_LE, Form, HEADER_LEN, SHORT_MAX_LC, SHORT_MAX_LE,
 };
+pub use ef_atr::{EF_ATR_PATH, EF_DIR_PATH, EF_DIR_SHORT_ID, EfAtr};
 pub use envelope::{
     ENVELOPE_INS_APDU, ENVELOPE_INS_BER_TLV, EnvelopeKind, EnvelopeSplitter, MAX_SEGMENT_LEN,
     envelope,
 };
 pub use error::Error;
+pub use fcp::{
+    EfCategory, EfStructure, FcpError, FileControlParameters, FileDescriptor, FileDescriptorByte,
+    FileType, LifeCycle, TAG_FCP_TEMPLATE, TAG_FILE_DESCRIPTOR, TAG_LIFE_CYCLE_STATUS,
+};
 pub use get_response::{GET_RESPONSE_INS, get_response, get_response_for, reissue_with_exact_le};
 pub use historical::{
     CapabilityTables, CardCapabilities, CardServiceData, Category, ChannelAssignment,
-    CompactObject, DataCodingByte, DirAtrAccess, Historical, HistoricalError, MaxChannels,
-    ObjectKind, SelectionMethods, StatusIndicator, WriteBehaviour,
+    CompactObject, CountryIndicator, DataCodingByte, DirAtrAccess, Historical, HistoricalError,
+    MaxChannels, ObjectKind, SelectionMethods, StatusIndicator, WriteBehaviour,
 };
+pub use initial::{InitialAccess, InitialAccessError};
 pub use ins::{DefinedIn, InsKind, Instruction, ins_data_is_ber_tlv, ins_kind};
 pub use pps::{ExchangeError, MAX_PPS_LEN, Negotiated, PPSS, Pps, PpsError};
 pub use response::Response;
 pub use specific::Specific;
 pub use status::{StatusClass, StatusWord, Validity};
+pub use tlv::{Tlv, TlvError, TlvObjects, tlv_objects};

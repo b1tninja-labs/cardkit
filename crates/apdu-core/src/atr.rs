@@ -268,7 +268,108 @@ impl Fi {
     pub const fn f_max_khz(self) -> u32 {
         self.f_max_khz
     }
+
+    /// Checks a clock frequency against §5.2.3: at least 1 MHz always; at most 5 MHz during activation and cold
+    /// reset; at most this `Fi`'s `f (max.)` once the card has answered.
+    ///
+    /// The standard words the second limit as "At least during activation ... the maximum value shall be 5 MHz"
+    /// and the third as "For the maximum value supported by the card, see Table 7"; reading the second as the
+    /// limit before the card's `TA1` is known and the third as the limit after it is this crate's reading.
+    ///
+    /// # Errors
+    ///
+    /// [`ClockError`] naming the limit that was broken.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §5.2.3, §8.3 (Table 7).
+    pub const fn check_clock(self, f_hz: u32, phase: ClockPhase) -> Result<(), ClockError> {
+        if f_hz < CLOCK_MIN_HZ {
+            return Err(ClockError::BelowMinimum { f_hz });
+        }
+        match phase {
+            ClockPhase::ActivationOrColdReset => {
+                if f_hz > CLOCK_ACTIVATION_MAX_HZ {
+                    return Err(ClockError::AboveActivationMaximum { f_hz });
+                }
+            }
+            ClockPhase::Operation => {
+                let f_max_hz = self.f_max_khz * 1_000;
+                if f_hz > f_max_hz {
+                    return Err(ClockError::AboveCardMaximum { f_hz, f_max_hz });
+                }
+            }
+        }
+        Ok(())
+    }
 }
+
+/// The lowest clock frequency CLK may carry, 1 MHz.
+///
+/// Source: ISO/IEC 7816-3:2006 §5.2.3 ("The minimum value shall be 1 MHz").
+pub const CLOCK_MIN_HZ: u32 = 1_000_000;
+
+/// The highest clock frequency allowed at least during activation and cold reset, 5 MHz.
+///
+/// Source: ISO/IEC 7816-3:2006 §5.2.3 ("At least during activation ... and cold reset ..., the maximum value shall
+/// be 5 MHz").
+pub const CLOCK_ACTIVATION_MAX_HZ: u32 = 5_000_000;
+
+/// When a clock frequency is being checked: the card's `f (max.)` is not known yet during activation.
+///
+/// Source: ISO/IEC 7816-3:2006 §5.2.3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockPhase {
+    /// Activation and cold reset: 5 MHz at most, whatever the card will later say.
+    ActivationOrColdReset,
+    /// After the Answer-to-Reset: the card's `f (max.)` of Table 7 is the limit.
+    Operation,
+}
+
+/// Why a clock frequency was refused.
+///
+/// Source: ISO/IEC 7816-3:2006 §5.2.3 (minimum 1 MHz; maximum 5 MHz during activation and cold reset; "For the
+/// maximum value supported by the card, see Table 7").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockError {
+    /// Below 1 MHz.
+    BelowMinimum {
+        /// The frequency checked, in hertz.
+        f_hz: u32,
+    },
+    /// Above 5 MHz during activation or cold reset.
+    AboveActivationMaximum {
+        /// The frequency checked, in hertz.
+        f_hz: u32,
+    },
+    /// Above the `f (max.)` the card's `Fi` row of Table 7 gives.
+    AboveCardMaximum {
+        /// The frequency checked, in hertz.
+        f_hz: u32,
+        /// The card's `f (max.)`, in hertz.
+        f_max_hz: u32,
+    },
+}
+
+impl fmt::Display for ClockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::BelowMinimum { f_hz } => write!(f, "clock {f_hz} Hz is below 1 MHz"),
+            Self::AboveActivationMaximum { f_hz } => {
+                write!(
+                    f,
+                    "clock {f_hz} Hz is above 5 MHz during activation or cold reset"
+                )
+            }
+            Self::AboveCardMaximum { f_hz, f_max_hz } => {
+                write!(
+                    f,
+                    "clock {f_hz} Hz is above the card's f (max.) of {f_max_hz} Hz"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for ClockError {}
 
 /// The baud rate adjustment integer `Di` of `TA1`.
 ///
@@ -350,6 +451,20 @@ pub struct ClockCycles {
 }
 
 impl ClockCycles {
+    /// The same duration in lowest terms, so two equal durations compare equal.
+    #[must_use]
+    pub const fn reduced(self) -> Self {
+        let (mut a, mut b) = (self.num, self.den);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        // `den` is never 0, so `a` is at least 1.
+        Self {
+            num: self.num / a,
+            den: self.den / a,
+        }
+    }
+
     /// Rounded down to a whole number of cycles.
     #[must_use]
     pub const fn floor(self) -> u64 {
@@ -376,9 +491,12 @@ impl ClockCycles {
 
 /// Why a waiting time was not computed.
 ///
-/// Source: ISO/IEC 7816-3:2006 §11.4.3 (BWI is zero to nine, "A" to "F" reserved; CWI is zero to fifteen).
+/// Source: ISO/IEC 7816-3:2006 §11.4.3 (BWI is zero to nine, "A" to "F" reserved; CWI is zero to fifteen) and §10.2
+/// (WI of `TC2` over eight bits "except the value '00' reserved for future use").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimingError {
+    /// `WI` of `00`.
+    ReservedWi,
     /// BWI above 9.
     ReservedBwi(u8),
     /// CWI above 15.
@@ -388,6 +506,7 @@ pub enum TimingError {
 impl fmt::Display for TimingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::ReservedWi => write!(f, "WI 00 is reserved"),
             Self::ReservedBwi(v) => write!(f, "BWI {v} is reserved (0 to 9 are defined)"),
             Self::InvalidCwi(v) => write!(f, "CWI {v} is above 15"),
         }
@@ -534,6 +653,70 @@ impl FiDi {
         })
     }
 
+    /// The guard time `GT = 12 etu + R x N / f` of §8.3 in clock cycles: `self` fixes the etu (`F`, `D`), `r` is
+    /// the pair `R = Fi / Di` (`R = F / D`, that is `r == self`, when T=15 is absent from the Answer-to-Reset;
+    /// `Fi / Di` of `TA1` when it is present). `n` is `TC1`. `N` = 255 is `GT = 12 etu` here, the value for the PPS
+    /// exchange and for T=0; T=1 reads 255 differently, see [`FiDi::t1_character_guard_time`]. The result is in
+    /// lowest terms.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (`TC1`).
+    #[must_use]
+    pub const fn guard_time(self, r: Self, n: u8) -> ClockCycles {
+        if n == 255 {
+            return self.etus(12).reduced();
+        }
+        let (f, d) = (self.fi.value as u64, self.di.0 as u64);
+        let (fr, dr) = (r.fi.value as u64, r.di.0 as u64);
+        ClockCycles {
+            num: 12 * f * dr + n as u64 * fr * d,
+            den: d * dr,
+        }
+        .reduced()
+    }
+
+    /// The character guard time `CGT` of T=1: `GT` of [`FiDi::guard_time`] for `N` = 0 to 254, and 11 etu for
+    /// `N` = 255 "in both directions of transmission".
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.2.
+    #[must_use]
+    pub const fn t1_character_guard_time(self, r: Self, n: u8) -> ClockCycles {
+        if n == 255 {
+            return self.etus(11).reduced();
+        }
+        self.guard_time(r, n)
+    }
+
+    /// The waiting time of T=0, `WT = WI x 960 x Fi / f`, in clock cycles (`WI x 960 x Fi`); `Fi` is this pair's.
+    ///
+    /// # Errors
+    ///
+    /// [`TimingError::ReservedWi`] for `WI` = 0.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §10.2 (formula read in raw and layout extraction: `WI`, `960`, `Fi` over `f`).
+    pub const fn t0_waiting_time(self, wi: u8) -> Result<ClockCycles, TimingError> {
+        if wi == 0 {
+            return Err(TimingError::ReservedWi);
+        }
+        Ok(ClockCycles {
+            num: wi as u64 * 960 * self.fi.value as u64,
+            den: 1,
+        })
+    }
+
+    /// The delay of at least 16 etu the interface device keeps between the leading edge of the last received
+    /// character and the leading edge of the character that starts a command when `D` = 64 in T=0; `None` for any
+    /// other `D`.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §10.2.
+    #[must_use]
+    pub const fn t0_command_delay_at_d64(self) -> Option<ClockCycles> {
+        if self.di.0 == 64 {
+            Some(self.etus(16))
+        } else {
+            None
+        }
+    }
+
     /// The block guard time of T=1, 22 etu.
     ///
     /// Source: ISO/IEC 7816-3:2006 §11.2.
@@ -541,6 +724,37 @@ impl FiDi {
     pub const fn bgt(self) -> ClockCycles {
         self.etus(22)
     }
+}
+
+/// The use of SPU (contact C6) by the card, from the first `TB` for T=15.
+///
+/// Source: ISO/IEC 7816-3:2006 §8.3 ("Coded over bits 7 to 1, the use is either standard (bit 8 set to 0), or
+/// proprietary (bit 8 set to 1). The value '00' indicates that the card does not use SPU. ... reserves for future
+/// use any other value where bit 8 is set to 0"; the default is "SPU not used").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpuUse {
+    /// `TB` absent or `00`.
+    NotUsed,
+    /// Bit 8 clear and bits 7 to 1 not all zero: reserved for future use.
+    Reserved(u8),
+    /// Bit 8 set: proprietary use, bits 7 to 1 as given.
+    Proprietary(u8),
+}
+
+/// The transmission parameters an Answer-to-Reset leaves in force, by `TA2`.
+///
+/// Source: ISO/IEC 7816-3:2006 §6.3.1 (Figure 4), §8.3 (`TA2`, Figure 15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartingParameters {
+    /// No `TA2`: the default `Fd` and `Dd` continue until a PPS exchange; `indicated` is `TA1`'s offer.
+    Negotiable {
+        /// The `Fi` and `Di` `TA1` indicates (the defaults when `TA1` is absent).
+        indicated: FiDi,
+    },
+    /// `TA2` with bit 5 clear: the `Fi` and `Di` of `TA1` apply.
+    Specific(FiDi),
+    /// `TA2` with bit 5 set: implicit values apply, which the interface bytes do not define.
+    SpecificImplicit,
 }
 
 /// A parsed Answer-to-Reset, borrowing its historical bytes from the input.
@@ -709,7 +923,8 @@ impl<'a> Atr<'a> {
     /// `Fi` and `Di` indicated by `TA1`; the defaults (372, 1, 5 MHz) when `TA1` is absent.
     ///
     /// This does not look at `TA2`: when the card is in specific mode and bit 5 of `TA2` is 1, the implicit
-    /// values apply and the indicated ones do not (see [`SpecificMode::implicit_parameters`]).
+    /// values apply and the indicated ones do not (see [`SpecificMode::implicit_parameters`]);
+    /// [`Atr::starting_parameters`] applies that rule.
     ///
     /// # Errors
     ///
@@ -718,6 +933,71 @@ impl<'a> Atr<'a> {
     /// Source: ISO/IEC 7816-3:2006 §8.3 (Tables 7 and 8; "default values are Fi = 372, Di = 1").
     pub fn fi_di(&self) -> Result<FiDi, FiDiError> {
         self.ta1().map_or(Ok(FiDi::DEFAULT), FiDi::from_byte)
+    }
+
+    /// The transmission parameters the Answer-to-Reset leaves in force, by `TA2` (§6.3.1, §8.3).
+    ///
+    /// * No `TA2` (negotiable mode): `Fd` and `Dd` continue until a PPS exchange; `TA1` is only what the card
+    ///   indicates ([`StartingParameters::Negotiable`]), so a reserved `TA1` is an error here.
+    /// * `TA2` with bit 5 clear: the `Fi` and `Di` of `TA1` apply ([`StartingParameters::Specific`]).
+    /// * `TA2` with bit 5 set: implicit values apply that the interface bytes do not define
+    ///   ([`StartingParameters::SpecificImplicit`]); `TA1` does not apply and is not decoded, so a reserved
+    ///   `TA1` is not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`FiDiError`] when `TA1` is decoded and holds a reserved value.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §6.3.1, §8.3 (`TA2`, Figure 15).
+    pub fn starting_parameters(&self) -> Result<StartingParameters, FiDiError> {
+        match self.specific_mode() {
+            None => self
+                .fi_di()
+                .map(|indicated| StartingParameters::Negotiable { indicated }),
+            Some(m) if m.implicit_parameters => Ok(StartingParameters::SpecificImplicit),
+            Some(_) => self.fi_di().map(StartingParameters::Specific),
+        }
+    }
+
+    /// The waiting integer `WI` of `TC2`, 10 when `TC2` is absent. `00` is returned as it is; it is reserved
+    /// ([`FiDi::t0_waiting_time`] refuses it).
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §10.2 ("If TC2 is absent, then the default value is WI = 10").
+    #[must_use]
+    pub fn waiting_integer(&self) -> u8 {
+        self.groups().get(1).and_then(|g| g.tc).unwrap_or(10)
+    }
+
+    /// `R` for the guard time: the `Fi / Di` of `TA1` when T=15 is present in the Answer-to-Reset, otherwise the
+    /// pair that fixes the etu.
+    fn guard_ratio(&self, etu: FiDi) -> Result<FiDi, FiDiError> {
+        if self.protocols.contains(15) {
+            self.fi_di()
+        } else {
+            Ok(etu)
+        }
+    }
+
+    /// The guard time `GT` of §8.3 for this card's `TC1`, with `etu` the pair in force: see [`FiDi::guard_time`].
+    ///
+    /// # Errors
+    ///
+    /// [`FiDiError`] when T=15 is present and `TA1` holds a reserved value.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (`TC1`).
+    pub fn guard_time(&self, etu: FiDi) -> Result<ClockCycles, FiDiError> {
+        Ok(etu.guard_time(self.guard_ratio(etu)?, self.extra_guard_time()))
+    }
+
+    /// The character guard time `CGT` of T=1 for this card's `TC1`: see [`FiDi::t1_character_guard_time`].
+    ///
+    /// # Errors
+    ///
+    /// [`FiDiError`] when T=15 is present and `TA1` holds a reserved value.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3 (`TC1`), §11.2.
+    pub fn t1_character_guard_time(&self, etu: FiDi) -> Result<ClockCycles, FiDiError> {
+        Ok(etu.t1_character_guard_time(self.guard_ratio(etu)?, self.extra_guard_time()))
     }
 
     /// The extra guard time integer `N`, `TC1`; 0 when `TC1` is absent.
@@ -783,6 +1063,18 @@ impl<'a> Atr<'a> {
         (2..self.group_count)
             .find(|&i| self.group_type(i) == Some(15))
             .map(|i| self.groups[i])
+    }
+
+    /// The use of SPU, from the first `TB` for T=15; [`SpuUse::NotUsed`] when it is absent.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3.
+    #[must_use]
+    pub fn spu_use(&self) -> SpuUse {
+        match self.type_15_bytes().and_then(|g| g.tb) {
+            None | Some(0x00) => SpuUse::NotUsed,
+            Some(tb) if tb & 0x80 != 0 => SpuUse::Proprietary(tb & 0x7F),
+            Some(tb) => SpuUse::Reserved(tb),
+        }
     }
 
     /// The clock-stop indicator `X`; [`ClockStop::NotSupported`] when the first `TA` for T=15 is absent.
