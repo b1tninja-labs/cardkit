@@ -319,6 +319,10 @@ impl T1Engine {
         tx: &mut [u8],
         out: &mut [u8],
     ) -> Result<Step, T1Error> {
+        if self.phase == Phase::Aborting {
+            // The next event of any kind ends the transaction, a start event included.
+            return Err(T1Error::Aborted);
+        }
         match event {
             Event::Start => {
                 self.can_start()?;
