@@ -1858,6 +1858,38 @@ fn slots_beyond_the_first_byte_are_tracked_and_slots_the_reader_lacks_are_ignore
 }
 
 #[test]
+fn a_notification_shorter_than_the_slot_count_needs_is_refused_and_changes_nothing() {
+    // constructed from CCID 1.1 §6.3.1: bmSlotICCState is "2 bits * number of slots rounded up
+    // to the nearest byte", so a 5 slot reader sends two bytes. Slot 4 is present; then one
+    // state byte arrives (slots 0 to 3 only). Reading the missing byte as "empty" would forget
+    // the card in slot 4, so the message is refused instead
+    let mut scratch = [0u8; 300];
+    let mut r = slots_reader(
+        4,
+        vec![
+            Step::Interrupt(Some(h("50 00 01"))),
+            Step::Interrupt(Some(h("50 01"))),
+        ],
+        &mut scratch,
+    );
+    r.poll_slots().unwrap();
+    assert!(r.slot_states().present(4));
+    assert!(matches!(
+        r.poll_slots(),
+        Err(Error::Frame(ccid_proto::Error::Truncated {
+            needed: 3,
+            have: 2
+        }))
+    ));
+    assert!(
+        r.slot_states().present(4),
+        "the card in slot 4 is still there"
+    );
+    assert!(!r.slot_states().present(0));
+    r.usb().finish();
+}
+
+#[test]
 fn a_timeout_changes_nothing_and_a_message_that_does_not_parse_changes_nothing() {
     // constructed: slot 0 present, then no event, then a NotifySlotChange cut off before its
     // state byte (CCID 1.1 §6.3.1 has one at least)
