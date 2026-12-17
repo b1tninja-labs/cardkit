@@ -24,6 +24,45 @@ pub enum TransferType {
     Interrupt,
 }
 
+/// The speed an endpoint is used at. The descriptor bytes do not say, so the caller supplies it.
+///
+/// Source: USB 2.0 §9.6.6 Table 9-13 (`bInterval` depends on "the device operating speed").
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Speed {
+    /// Low speed, 1.5 Mb/s.
+    Low,
+    /// Full speed, 12 Mb/s.
+    Full,
+    /// High speed, 480 Mb/s.
+    High,
+}
+
+/// What `bInterval` means for one endpoint at one speed, after the range check.
+///
+/// Source: USB 2.0 §9.6.6 Table 9-13 (`bInterval`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum IntervalRule {
+    /// A polling period of this many 1 ms frames.
+    Frames(u16),
+    /// A polling period of this many 125 µs microframes.
+    Microframes(u32),
+    /// A high-speed bulk or control OUT endpoint: at most one NAK per this many microframes, `0` meaning the
+    /// endpoint never NAKs. The field is "only used for compliance purposes" (USB 2.0 §9.6.6).
+    MaxNakRate(u8),
+}
+
+impl IntervalRule {
+    /// The polling period in microseconds, or `None` for [`IntervalRule::MaxNakRate`], which is not a period.
+    #[must_use]
+    pub fn period_micros(self) -> Option<u32> {
+        match self {
+            Self::Frames(n) => Some(u32::from(n) * 1000),
+            Self::Microframes(n) => Some(n * 125),
+            Self::MaxNakRate(_) => None,
+        }
+    }
+}
+
 view! {
     /// Endpoint descriptor, 7 bytes. USB 2.0 §9.6.6 Table 9-13.
     ///
@@ -42,6 +81,42 @@ impl EndpointDescriptor<'_> {
         /// `bInterval`, offset 6, raw; its meaning depends on transfer type and speed.
         /// USB 2.0 §9.6.6.
         interval: u8 = u8_at @ 6;
+    }
+
+    /// What `bInterval` means at `speed`, or `None` when the field is out of the range USB 2.0 §9.6.6 gives for
+    /// this transfer type and speed, or the combination has no meaning there (low-speed isochronous or bulk,
+    /// full-speed bulk or control, a high-speed bulk IN endpoint).
+    ///
+    /// * full- and high-speed isochronous: 1 to 16, period `2^(bInterval-1)` frames (full) or microframes (high);
+    /// * full- and low-speed interrupt: 1 to 255 frames;
+    /// * high-speed interrupt: 1 to 16, period `2^(bInterval-1)` microframes;
+    /// * high-speed bulk OUT and control: 0 to 255, [`IntervalRule::MaxNakRate`]. A control endpoint ignores
+    ///   the direction bit, so a control endpoint of either direction is accepted.
+    ///
+    /// The raw byte stays available as [`interval`](Self::interval); this is a different name from the design's
+    /// `interval(speed)` because that one is taken.
+    ///
+    /// Source: USB 2.0 §9.6.6 Table 9-13.
+    #[must_use]
+    pub fn interval_rule(&self, speed: Speed) -> Option<IntervalRule> {
+        let b = self.interval();
+        let exponent = |b: u8| (1..=16).contains(&b).then(|| 1u32 << (b - 1));
+        match (self.transfer_type(), speed) {
+            (TransferType::Isochronous, Speed::Full) => exponent(b)
+                .and_then(|n| u16::try_from(n).ok())
+                .map(IntervalRule::Frames),
+            (TransferType::Isochronous | TransferType::Interrupt, Speed::High) => {
+                exponent(b).map(IntervalRule::Microframes)
+            }
+            (TransferType::Interrupt, Speed::Full | Speed::Low) => {
+                (b >= 1).then_some(IntervalRule::Frames(u16::from(b)))
+            }
+            (TransferType::Bulk, Speed::High) if self.direction() == Direction::Out => {
+                Some(IntervalRule::MaxNakRate(b))
+            }
+            (TransferType::Control, Speed::High) => Some(IntervalRule::MaxNakRate(b)),
+            _ => None,
+        }
     }
 
     /// Endpoint number, bits 3..0 of `bEndpointAddress`. USB 2.0 §9.6.6.
@@ -167,6 +242,102 @@ mod tests {
             !EndpointDescriptor::from_bytes(&b)
                 .unwrap()
                 .reserved_bits_clean()
+        );
+    }
+
+    fn ep_with_interval(addr: u8, attrs: u8, interval: u8) -> [u8; 7] {
+        [7, 5, addr, attrs, 8, 0, interval]
+    }
+
+    #[test]
+    fn isochronous_interval_is_a_power_of_two_from_one_to_sixteen() {
+        // constructed: the standard's example is bInterval 4 -> period 8
+        let b = ep_with_interval(0x81, 1, 4);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(e.interval_rule(Speed::Full), Some(IntervalRule::Frames(8)));
+        assert_eq!(
+            e.interval_rule(Speed::High),
+            Some(IntervalRule::Microframes(8))
+        );
+        assert_eq!(
+            e.interval_rule(Speed::High).unwrap().period_micros(),
+            Some(1000)
+        );
+        for (bad, speed) in [
+            (0, Speed::Full),
+            (17, Speed::Full),
+            (0, Speed::High),
+            (17, Speed::High),
+        ] {
+            let b = ep_with_interval(0x81, 1, bad);
+            let e = EndpointDescriptor::from_bytes(&b).unwrap();
+            assert_eq!(e.interval_rule(speed), None, "{bad} at {speed:?}");
+        }
+        let b = ep_with_interval(0x81, 1, 16);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(
+            e.interval_rule(Speed::Full),
+            Some(IntervalRule::Frames(32768))
+        );
+        assert_eq!(
+            e.interval_rule(Speed::Low),
+            None,
+            "no low-speed isochronous"
+        );
+    }
+
+    #[test]
+    fn interrupt_interval_is_linear_below_high_speed_and_exponential_at_it() {
+        let b = ep_with_interval(0x81, 3, 255);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(
+            e.interval_rule(Speed::Full),
+            Some(IntervalRule::Frames(255))
+        );
+        assert_eq!(e.interval_rule(Speed::Low), Some(IntervalRule::Frames(255)));
+        assert_eq!(
+            e.interval_rule(Speed::High),
+            None,
+            "255 is above 16 at high speed"
+        );
+        let b = ep_with_interval(0x81, 3, 4);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(e.interval_rule(Speed::Full), Some(IntervalRule::Frames(4)));
+        assert_eq!(
+            e.interval_rule(Speed::High),
+            Some(IntervalRule::Microframes(8))
+        );
+        let b = ep_with_interval(0x81, 3, 0);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(e.interval_rule(Speed::Full), None);
+    }
+
+    #[test]
+    fn high_speed_bulk_out_and_control_carry_a_nak_rate_and_nothing_else_does() {
+        let b = ep_with_interval(0x02, 2, 0);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(
+            e.interval_rule(Speed::High),
+            Some(IntervalRule::MaxNakRate(0))
+        );
+        assert_eq!(e.interval_rule(Speed::High).unwrap().period_micros(), None);
+        assert_eq!(
+            e.interval_rule(Speed::Full),
+            None,
+            "full-speed bulk ignores it"
+        );
+        let b = ep_with_interval(0x82, 2, 4);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(
+            e.interval_rule(Speed::High),
+            None,
+            "the table names bulk OUT only"
+        );
+        let b = ep_with_interval(0x81, 0, 255);
+        let e = EndpointDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(
+            e.interval_rule(Speed::High),
+            Some(IntervalRule::MaxNakRate(255))
         );
     }
 }

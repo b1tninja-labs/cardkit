@@ -15,7 +15,7 @@ GENERAL AUTHENTICATE work over any `Transmit`.
 `apdu-core = { path = "../apdu-core" }`, and nothing else. Why: `exchange` is the procedure that drives
 `apdu-core`'s `Command` (encode in the short or extended form), `Response` (split data and status), `StatusWord` and
 `StatusClass` (recognise `61xx` and `6Cxx`), `Fragmenter` (the chain) and `get_response_for` (the GET RESPONSE
-command). It must not depend on pcsc, USB, CCID or PIV: a transport implements `Transmit` and lives in its own crate,
+command). The `t1` module uses `apdu_core::t1` (block framing, the LRC, the parameters read from an Answer-to-Reset) and nothing else. It must not depend on pcsc, USB, CCID or PIV: a transport implements `Transmit` and lives in its own crate,
 and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 
 ## Public API (names)
@@ -23,9 +23,14 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 - Transport: `Transmit` (`type Error`, `capabilities`, `transmit`), `Capabilities` (`max_command`, `max_response`,
   `extended`, `reader_resolves`; `SHORT_APDU`, `EXTENDED_APDU`, `with_*`; `Default` is `SHORT_APDU`).
 - Procedure: `exchange`, `Buffers` (`command`, `response`).
-- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`; `DEFAULT`, `with_*`), `Chaining`
-  (`Never`, `WhenNeeded`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
-  `DEFAULT_MAX_GET_RESPONSE`.
+- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`, `oversize`; `DEFAULT`, `with_*`), `Chaining`
+  (`Never`, `WhenNeeded`), `Oversize` (`Chain`, `Envelope`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
+  `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
+- T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
+  `StartResynch`, `Received`, `Corrupt`, `Timeout`), `Step` (`Send`, `Done`, `WarmReset`), `T1Error`, `MAX_CONSECUTIVE_FAILURES`,
+  `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side only, LRC only; it sits below `Transmit` and is not wired to it.
+- T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`, not wired to it.
+- T=0 APDU driver, in the module `t0_driver` (`apdu_exchange::t0_driver`): `T0Driver` (`new(command, options, scratch)`, `step`), `T0Options` (`policy`, `get_response_le`; `DEFAULT`, `with_*`), `GetResponseLe` (`Sw2`, `MinNeNx`), `DriverError`. Sans-IO, below `Transmit`, not wired to it; it reads `Policy::chaining`, `wrong_le`, `max_get_response` and `get_response_cla` and ignores `chain_chunk_len` and `oversize`.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
   `RepeatedWrongLe`, `TransportLength`.
 
@@ -54,9 +59,10 @@ assert_eq!(reply.data, [1, 2]);
 1. **Form.** The command goes out as ONE APDU if it can: short if data is 0..=255 bytes, Le is at most 256 and the
    whole APDU is within `max_command`; else extended if `extended` is set and it fits. Otherwise the data is the
    problem and the command is CHAINED (`Policy::chaining` permitting): CLA chaining bit set on every command but
-   the last, data in chunks of at most 255 bytes (fewer when `max_command` leaves no room for Lc and a one-byte
-   Le), Le only on the last. A command that no form can carry because of its Le (above 256 on a short-only
-   transport) is `Error::Apdu(LeOutOfRange)`, never clamped and never chained.
+   the last, data in chunks of at most `Policy::chain_chunk_len` bytes (255 by default; more only on an extended
+   transport; fewer when `max_command` leaves no room for Lc and Le), Le only on the last. A command that no form can carry because of its Le (above 256 on a short-only
+   transport) is `Error::Apdu(LeOutOfRange)`, never clamped and never chained. With `Policy::oversize` set to
+   `Oversize::Envelope` the command is not chained but carried in ENVELOPE commands (see Deviations).
 2. **Chain failure.** If a command of the chain other than the last does not answer `9000`, nothing more is sent
    and that status is returned (with that response's data, normally none). `61xx` on a non-final command is
    returned too, not followed.
@@ -84,12 +90,32 @@ assert_eq!(reply.data, [1, 2]);
   7816-4:2005 §5.1.3 and what CCID's `bClassGetResponse = FFh` does. It equals `00` for a plain command and for a
   finished chain (the last command of a chain has bit 5 clear), but sends `0C C0` after a `0C` command, which
   SP 800-73-5 Part 2 does not. Use `GetResponseCla::Fixed(0x00)` for secure messaging.
-- **Chunks are always short.** A chain uses short commands of at most 255 data bytes even on an extended-capable
-  transport; extended chunks of up to 65535 bytes are not used (the data of a command over 65535 bytes on such a
-  transport is chained in 255-byte pieces).
+- **Chunks are short unless the caller asks.** By default a chain uses short commands of at most 255 data bytes even
+  on an extended-capable transport. `Policy::with_chain_chunk_len(n)` with `n` above 255 makes the chunks extended,
+  up to `n`, `max_command` less 9 and 65535, on a transport that declares `extended` only (a short-only transport
+  is clamped to 255). ISO/IEC 7816-4:2005 §5.1.1.1 says nothing of the length of a chunk and does not forbid the
+  extended form in a chain, and §5.1 lets a card take extended fields only if it states the capability (Table 88);
+  the chunk length is this crate's policy and the capability is not read: use it only for a card known to take them.
+- **ENVELOPE is opt-in.** `Policy::with_oversize(Oversize::Envelope)` splits a command that does not fit one APDU
+  by ENVELOPE (INS `C2`) instead of by chaining: the command is encoded in the extended form and cut into segments
+  of at most 255 bytes, each the data field of `CLA C2 00 00 Lc`. ISO/IEC 7816-3:2006 §12.2.7 and §12.2.8 describe
+  this as the interface device's mapping of an extended APDU onto T=0 and ISO/IEC 7816-4:2005 §7.6.2 defines the
+  command; neither says a host may do it one level up, so it is a choice of the caller. Every segment but the last
+  must answer `9000`, a first `6D00` (not supported) and any other status stops the exchange and is returned, and the
+  last ENVELOPE carries the command's Le, with `61xx` and `6Cxx` handled as for any command. `Chaining::Never`
+  forbids it too. What the standard leaves to this crate: CLA is the command's own on every ENVELOPE, P1-P2 are
+  `00`, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
+  APDU (a card that wants the data fetched by GET RESPONSE after a `9000`, 7816-3 §12.2.8 case 4E.1 b, is not served).
+  Not built: INS `C3` (a BER-TLV object), ENVELOPE for secure messaging (7816-4 Annex B.5).
+- **GET RESPONSE is not bounded by Ne.** The crate sends Le = SW2 (7816-4 §5.1.3, SP 800-73-5 Part 2 §4.2.6).
+  ISO/IEC 7816-3:2006 §12.2.5 case 4S.3 and §12.2.6 d) send `min(Nx, Ne less what was received)` and stop at Ne,
+  which would cut a PIV object read with Le `00` at 256 bytes. The profile and the TPDU mapping differ; the crate
+  follows the profile.
+- **Chaining edits bit 5 of any CLA.** 7816-4 §5.1.1.1 defines it for the interindustry class only; on a proprietary
+  class byte (`80` to `FE`) or a reserved one (`20` to `3F`) the bit is not a chaining flag. Not refused.
 - **Data of an intermediate `9000` is discarded.** SP 800-73-5 Part 2 A.4.1 Response 1 shows none.
 - **`6Cxx` is corrected only on the command, not on GET RESPONSE.** A `6Cxx` answering a GET RESPONSE is returned
-  as the status. A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
+  as the status (7816-4 §5.1.3 would allow a resend; declining is policy). A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
 - **Maximum sizes.** `Capabilities::max_command` and `max_response` bound the encoded command and the response; the
   transport's response buffer is passed to it capped at `max_response`.
 
@@ -116,13 +142,16 @@ assert_eq!(reply.data, [1, 2]);
 SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 from a
 local copy of the ISO text (7816-4 has later editions; which is current is not recorded). The PC/SC specification
 was not available: the one rule that needs it is anchored `PC/SC (not in corpus)` and is `[unread]` in the roadmap.
-Rows read against ISO that could not be promoted say why.
+Rows read against ISO that could not be promoted say why. The rows on chaining, `6Cxx`, GET RESPONSE and ENVELOPE
+were re-read on 2026-12-15 through the `primarysource` ISO collection (7816-4:2005 §5.1, §5.1.1, §5.1.1.1, §5.1.3,
+§7.6.1, §7.6.2, §8.1.1.2.7; 7816-3:2006 §12.2.1 to §12.2.8). Table 82 (ENVELOPE) is extracted with its labels shifted
+against its values, so what rests on it is `[unread]`. Where the standard is silent the roadmap says CRATE POLICY.
 
 ## Mutations
 
 `ROADMAP.md` cites mutation ids. Each was applied once to `src/`, the edit confirmed by printing the changed line,
 `cargo test -p apdu-exchange --no-fail-fast` run, a test seen to fail, and the file restored from a copy kept
-outside the repository and checked with `diff`. `M21` was not used. `M30` is the break of the corrected GET RESPONSE class rule.
+outside the repository and checked with `diff`. `M21` was not used. `M38` to `M61` belong to `src/t1.rs` and are caught by `tests/t1_engine.rs`. `M62` to `M72` belong to the ENVELOPE option and the form of the `6Cxx` resend; each was applied to `src/exchange.rs` by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`. `M30` is the break of the corrected GET RESPONSE class rule. `M91` to `M122` belong to `src/t0_driver.rs` and are caught by `tests/t0_driver.rs`, except `M118`, which edits `src/t0.rs` (the same break as `M73`) and is caught by the driver's tests too; `M104`, `M112` and `M114` were not used (`M104` and `M112` were found equivalent and the code that carried them was removed or kept as documentation; see the roadmap). Each was applied by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --test t0_driver --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`; `M111` is two edits applied together. `M73` to `M90` belong to `src/t0.rs` and are caught by `tests/t0_engine.rs`; each was applied by a script that checked the edited text occurs once, run with `cargo test -p apdu-exchange --test t0_engine --no-fail-fast`, and the file restored from a copy kept outside the repository and compared with `cmp`.
 
 | Id | The break |
 |---|---|
@@ -155,6 +184,96 @@ outside the repository and checked with `diff`. `M21` was not used. `M30` is the
 | M28 | chunk of 254 instead of 255 |
 | M29 | SW2 `00` of `61xx` taken as Le 0 |
 | M30 | GET RESPONSE clears the chaining bit of the command CLA (the behaviour before the correction) |
+| M31 | chain chunk length ignores `Policy::chain_chunk_len` (always 255) |
+| M32 | a short-only transport is not clamped to 255 |
+| M33 | extended chunk sized with the short overhead |
+| M34 | no 65535 ceiling on an extended chunk |
+| M35 | a chunk limit of 0 is not refused |
+| M36 | no fallback to a short chunk when the extended room is 255 or less |
+| M37 | `DEFAULT_CHAIN_CHUNK_LEN` 1000 |
+| M38 | chunk length is 254 whatever IFSC is | `t1_engine::a_chain_uses_ifsc_from_the_atr`, `a_command_longer_than_ifsc_is_chained_with_r_blocks_between`, `the_card_s_ifs_request_changes_ifsc_and_the_next_chunk`, `a_wtx_during_a_chain_does_not_lose_the_chain` |
+| M39 | the M-bit is never set (a long command is cut off) | `t1_engine::a_command_longer_than_ifsc_is_chained_with_r_blocks_between`, `a_chain_uses_ifsc_from_the_atr`, `a_wtx_during_a_chain_does_not_lose_the_chain` |
+| M40 | our N(S) is not toggled on an R-block acknowledgment | `t1_engine::a_command_longer_than_ifsc_is_chained_with_r_blocks_between`, `a_chain_uses_ifsc_from_the_atr`, `the_card_s_ifs_request_changes_ifsc_and_the_next_chunk` |
+| M41 | our N(S) is not toggled when the card's I-block acknowledges our last block | `t1_engine::send_sequence_numbers_alternate_over_exchanges_and_count_each_side_on_its_own`, `three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol` |
+| M42 | the card's expected N(S) is not toggled on receipt | `t1_engine::a_chained_response_is_acknowledged_with_r_and_concatenated`, `send_sequence_numbers_alternate_over_exchanges_and_count_each_side_on_its_own`, `a_repeated_r_block_is_sent_again_when_it_is_not_answered` |
+| M43 | R-block N(R) inverted | `t1_engine::a_chained_response_is_acknowledged_with_r_and_concatenated`, `a_bad_lrc_after_an_i_block_is_answered_with_r_n_r_and_the_edc_code`, `a_timeout_after_an_i_block_is_answered_with_r_and_the_other_error_code` |
+| M44 | the S(WTX response) wait multiplier is always 1 | `t1_engine::a_wtx_request_is_answered_with_the_same_inf_and_a_longer_wait` |
+| M45 | the card's S(IFS request) is answered but IFSC is not changed | `t1_engine::the_card_s_ifs_request_changes_ifsc_and_the_next_chunk`, `resynchronisation_restores_the_initial_ifsc_and_ifsd` |
+| M46 | IFS `00` and `FF` from the card are taken | `t1_engine::a_reserved_ifs_value_from_the_card_is_not_taken` |
+| M47 | `MAX_CONSECUTIVE_FAILURES` 4 | `t1_engine::three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol`, `three_failed_resynch_requests_end_in_a_warm_reset`, `failing_at_the_start_of_the_protocol_goes_straight_to_a_warm_reset` |
+| M48 | a start-of-protocol failure resynchronises instead of resetting | `t1_engine::failing_at_the_start_of_the_protocol_goes_straight_to_a_warm_reset` |
+| M49 | `MAX_RESYNCH_ATTEMPTS` 4 | `t1_engine::three_failed_resynch_requests_end_in_a_warm_reset` |
+| M50 | S(RESYNCH response) does not reset our N(S) | `t1_engine::three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol` |
+| M51 | S(RESYNCH response) does not restore IFSC | `t1_engine::resynchronisation_restores_the_initial_ifsc_and_ifsd` |
+| M52 | an R(N(R) = N(S)) is taken as an acknowledgment | `t1_engine::r_n_r_equal_to_our_ns_makes_us_send_the_i_block_again` |
+| M53 | the node-address check is removed | `t1_engine::a_block_from_another_logical_connection_is_not_taken` |
+| M54a | the IFSD bound is removed on the card's first I-block | `t1_engine::ifsd_bounds_the_card_s_information_fields` |
+| M54b | the IFSD bound is removed on the later blocks of a chain (not caught by the first version of the tests; `ifsd_also_bounds_the_later_blocks_of_a_chained_response` was added and failed under it) | `t1_engine::ifsd_also_bounds_the_later_blocks_of_a_chained_response` |
+| M55 | an EDC error is answered with the `0010` code | `t1_engine::a_bad_lrc_after_an_i_block_is_answered_with_r_n_r_and_the_edc_code`, `a_character_parity_error_is_answered_with_the_edc_code` |
+| M56 | an S(IFS response) with another INF is accepted | `t1_engine::an_s_ifs_response_with_a_different_inf_does_not_set_ifsd_and_the_request_is_repeated` |
+| M57 | S(ABORT response) is sent but the abort is not recorded | `t1_engine::an_abort_request_from_the_card_is_answered_and_ends_the_transaction` |
+| M58 | IFSD is not set when the card answers our S(IFS request) | `t1_engine::the_interface_device_s_ifs_request_sets_ifsd_when_answered`, `ifsd_bounds_the_card_s_information_fields`, `resynchronisation_restores_the_initial_ifsc_and_ifsd` |
+| M59 | the failure count is not cleared by a good I-block | `t1_engine::a_good_block_clears_the_failure_count` |
+| M60 | a repeated R-block is sent with the ack code | `t1_engine::failing_at_the_start_of_the_protocol_goes_straight_to_a_warm_reset`, `three_failures_in_a_row_make_s_resynch_request_and_the_response_resets_the_protocol` |
+| M61 | an empty I-block inside a chain is refused | `t1_engine::an_empty_i_block_may_sit_inside_a_chain` |
+| M62 | ENVELOPE segments are 254 bytes, not 255 | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `the_last_envelope_carries_the_le_and_its_response_is_the_response`, `a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, and four more |
+| M63 | the ENVELOPE instruction is `C3` | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and eight more |
+| M64 | the encapsulated APDU leaves its Le out | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
+| M65 | the Le is put on every ENVELOPE, not only the last | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
+| M66 | a middle ENVELOPE that does not answer `9000` does not stop the exchange | `traffic::a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, `an_envelope_that_does_not_answer_9000_ends_the_exchange` |
+| M67 | `Oversize::Envelope` chains | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and nine more |
+| M68 | `Chaining::Never` is ignored by the ENVELOPE split | `traffic::chaining_never_forbids_the_envelope_split_too_and_sends_nothing` |
+| M69 | the check that the last ENVELOPE can carry the Le is dropped (the refusal comes after segments were sent) | `traffic::an_envelope_refusal_happens_before_anything_is_sent` |
+| M70 | the `6Cxx` resend of a command that was sent extended stays extended even when it fits the short form | `traffic::a_6cxx_resend_is_short_when_the_command_fits_the_short_form` |
+| M71 | the two bytes of the extended Lc in the encapsulated APDU are swapped | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and eight more |
+| M72 | a command too large for one APDU is sent by ENVELOPE whatever the policy says (the default must chain) | 25 chain tests, among them `traffic::the_default_policy_chains_and_the_envelope_policy_does_not` and `sp800_73_vectors::table_24_chain_then_61_08_then_get_response_08` |
+| M73 | Le 256 maps to `P3 = FF` instead of `00` | `case_2s_p3_is_the_le_byte_and_256_is_zero` and three more |
+| M74 | `P3 = 00` in an outgoing transfer is 0 bytes, not 256 | `case_2s_p3_is_the_le_byte_and_256_is_zero`, `outgoing_p3_zero_is_256_bytes`, `buffers_are_checked_before_anything_is_sent` |
+| M75 | the ACK for one byte is INS xor `01` instead of INS xor `FF` | `table_11_classes_hold_for_every_byte_and_every_valid_ins` and four more |
+| M76 | `60` is not recognised as NULL | `null_bytes_request_no_action_and_may_repeat` and three more |
+| M77 | ACK = INS xor `FF` sends all remaining incoming data | `incoming_ack_ins_xor_ff_sends_one_byte_at_a_time` |
+| M78 | ACK = INS xor `FF` on an outgoing transfer expects all remaining bytes | `outgoing_ack_ins_xor_ff_receives_one_byte_then_a_procedure_byte` |
+| M79 | after the data bytes the engine goes idle instead of waiting for a procedure byte | `outgoing_ack_ins_receives_p3_bytes_then_a_procedure_byte` and four more |
+| M80 | case 4S forgets the Le it cut off | `case_4s_cuts_off_le_and_keeps_it_for_the_get_response` |
+| M81 | INS `9X` accepted | `cla_ff_and_ins_6x_9x_are_invalid_in_the_header` |
+| M82 | a time-out is ignored | `a_time_out_at_any_point_is_the_card_showing_disapproval` |
+| M83 | CLA `FF` accepted | `cla_ff_and_ins_6x_9x_are_invalid_in_the_header` |
+| M84 | Le 257 accepted as a short Le | `extended_forms_and_bad_le_are_refused` |
+| M85 | SW1 `9X` not recognised | 11 tests, among them `sw1_of_9x_and_6x_ends_the_command_with_no_data_action` |
+| M86 | a `Busy` refusal ends the running command | `events_out_of_state_are_refused_and_a_refusal_does_not_end_the_command` |
+| M87 | NULL is treated as an invalid procedure byte | `null_bytes_request_no_action_and_may_repeat`, `outgoing_ack_ins_xor_ff_receives_one_byte_then_a_procedure_byte` |
+| M88 | after SW1 the engine does not wait for SW2 | 13 tests, among them `sw2_has_no_restriction_and_60_as_sw2_is_not_a_null_byte` |
+| M89 | the response-buffer check is off by one | `buffers_are_checked_before_anything_is_sent` |
+| M90 | incoming data is cut to 5 bytes when `tx` is large enough for the whole | `buffers_are_checked_before_anything_is_sent` |
+| M91 | GET RESPONSE after `9000` of a case 4 command asks P3 = Ne with no clamp to 256 (Ne above 256 must give `00`) | `case_4e_1_cuts_le_and_asks_p3_zero_when_ne_is_above_256` |
+| M92 | the `6Cxx` re-issue is not cut at Ne | `case_2s_6c_with_na_above_ne_keeps_only_the_first_ne_bytes` and two more |
+| M93 | no GET RESPONSE after `9000` to a case 4 command | six tests, among them `case_4s_9000_is_followed_by_get_response_with_p3_ne` |
+| M94 | under `MinNeNx` P3 is Nx, not min(Nx, Nm) | `min_rule_sends_p3_min_nx_nm_and_stops_at_ne`, `case_2e_2_nm_caps_the_get_response_under_the_min_rule` |
+| M95 | under `MinNeNx` Nm = 0 does not stop the loop | `min_rule_with_nm_zero_returns_the_trailer_of_the_last_tpdu` |
+| M96 | a `6Cxx` answering the GET RESPONSE of a `61xx` is resent | `a_6c_after_get_response_for_61xx_is_not_resent` |
+| M97 | the `6Cxx` re-issue may repeat | `a_6c_is_resent_once_and_report_sends_nothing` |
+| M98 | a non-last ENVELOPE may answer any status | `case_3e_2_6d00_to_the_first_envelope_is_returned_unchanged`, `case_3e_2_a_failure_of_a_middle_segment_ends_the_command` |
+| M99 | the string cut into ENVELOPEs keeps the Le | `case_4e_2_envelopes_then_get_response_with_the_le_cut_off` |
+| M100 | `Chaining::Never` does not forbid ENVELOPE | `the_envelope_policy_scratch_and_limits_are_checked_before_anything_is_sent` |
+| M101 | ENVELOPE starts at 256 data bytes, not 255 | `exactly_255_bytes_is_not_an_envelope_and_256_is` and two more |
+| M102 | `GetResponseCla::Fixed` is ignored | `get_response_cla_follows_the_command_or_is_fixed` |
+| M103 | the GET RESPONSE limit is off by one | `the_get_response_limit_is_enforced_and_zero_forbids_it` |
+| M105 | `ResponseBufferTooSmall` leaves out the bytes already accepted | `a_response_buffer_too_small_for_the_next_tpdu_is_reported_with_the_total` |
+| M106 | the cut at Ne of a re-issued TPDU is kept for the next TPDU | `the_cut_at_ne_of_a_resend_does_not_outlive_that_tpdu` |
+| M107 | the first TPDU of case 2E.2 carries `P3 = Ne` unclamped (refused above 256) | four tests, among them `case_2e_2_asks_p3_zero_then_get_response_while_61xx` |
+| M108 | `6Cxx` is never re-issued (the check reads `6D`) | eight tests, among them `case_2s_6c_resends_the_same_command_with_p3_sw2` |
+| M109 | under `MinNeNx` Nm ignores the bytes already received | `min_rule_sends_p3_min_nx_nm_and_stops_at_ne` and two more |
+| M110 | the header TPDU of a case 4 command is built with its Le (an Le above 256 is then refused as extended) | `case_4e_1_61xx_continues_as_case_2e_2_d`, `case_4e_1_cuts_le_and_asks_p3_zero_when_ne_is_above_256` |
+| M111 | any `6X` status after a case 4 command's first TPDU starts a GET RESPONSE with P3 = SW2 (two edits: the guard and the use of `get_response_for`, which alone would absorb the first) | `case_4s_first_status_6x_other_than_61_62_63_is_returned_unchanged`, `case_4s_62_63_and_other_9x_are_returned_unchanged`, `case_4e_2_6x_to_the_last_envelope_is_returned` |
+| M113 | cases 1 and 3 are treated as having an Ne of 1 (GET RESPONSE follows `9000` and `61xx`) | `case_1_is_one_header_and_the_status` and four more |
+| M115 | only one byte of each TPDU's data is accepted | 22 tests, among them `case_2s_reads_ne_bytes_and_the_status` |
+| M116 | `GetResponseLe::Sw2` behaves as `MinNeNx` | `sw2_rule_follows_61xx_to_the_end_and_never_cuts_at_ne` and two more |
+| M117 | `GetResponseLe::MinNeNx` behaves as `Sw2` | `min_rule_sends_p3_min_nx_nm_and_stops_at_ne` and two more |
+| M118 | (`src/t0.rs`) Le 256 maps to `P3 = FF` | seven driver tests, among them `case_2e_1_ne_up_to_256_is_case_2s` |
+| M119 | the last byte of the encoded APDU is dropped before the ENVELOPE split | `case_3e_2_goes_in_envelopes_of_at_most_255_bytes` and two more |
+| M120 | the status of a case 1 or 3 command is replaced by `9000` | `case_3e_2_the_status_of_the_last_envelope_is_the_response`, `a_61xx_to_a_case_3_command_is_returned_not_followed` |
+| M121 | Le 0 is accepted | `the_envelope_policy_scratch_and_limits_are_checked_before_anything_is_sent` |
+| M122 | 65 536 data bytes are accepted as an extended Lc | `the_envelope_policy_scratch_and_limits_are_checked_before_anything_is_sent` |
 
 ## Corrections from ISO/IEC 7816
 
@@ -173,3 +292,33 @@ exist and the current one is not recorded):
   then answer `6Cxx`. It does say the process is aborted and non-volatile memory unchanged; see Idempotence above.
 - **Not a correction, a tension.** SP 800-73-5 Part 2 sends `00 C0` after a `0C` command; ISO/IEC 7816-4:2005 §5.1.3
   says the same CLA. The PIV profile and the base standard disagree on that point; `Fixed(0x00)` follows the profile.
+
+### Pass of 2026-12-15 (ISO/IEC 7816-4:2005 and 7816-3:2006 through `primarysource`)
+
+Every `[unread]` or `[open]` row that named 7816-4 was re-read. Nothing in the code disagreed with the standard, and no
+code was changed to correct it; what changed is the evidence and one new feature:
+
+- The chain-stop rule, the single `6Cxx` retry and the decline of a resend after `6Cxx` answering GET RESPONSE are
+  not stated by either standard (7816-4 §5.1.1.1 specifies the card only for a chain that is completed; §5.1.3 says
+  the command "may" be re-issued). They stay `[unread]` and say CRATE POLICY. Resend safety is confirmed for
+  non-volatile memory only (§5.1.3) and stays documentation. The GET RESPONSE class rule (same CLA, §5.1.3) was
+  confirmed unchanged.
+- Found while reading: §5.1.3 says the re-issue after `6Cxx` uses SW2 "as short Le field". The code already resends in
+  the short form whenever the command fits it; that had no test and now has one (`M70`). The earlier text here, that an
+  extended command is "resent in the extended form", is true only for data above 255 bytes, where a short Le cannot
+  be combined with an extended Lc; that case is policy (the standard gives no form for it).
+- ENVELOPE is built (`Oversize::Envelope`, above). 7816-4:2005 does define it (§7.6.2, INS `C2`), and 7816-3:2006
+  §12.2.7 and §12.2.8 say how an extended command is split into it; chunking of the command data field by INS `C2`/`C3`
+  with a CLA chaining bit is not what the standard says, so the segments are of the whole encoded APDU.
+- Two tensions are recorded in the roadmap and left alone: GET RESPONSE is not bounded by Ne as 7816-3 §12.2.5 and
+  §12.2.6 d) bound it, and chaining edits bit 5 of any CLA.
+
+### T=1 CRC in the engine
+
+Ids `M123` and `M124`, applied once each to `src/t1.rs`, `cargo test -p apdu-exchange --test t1_engine` run, the file restored from a copy outside the
+repository and compared with `diff`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M123 | the engine encodes every block it sends with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
+| M124 | the engine parses every block it receives with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |

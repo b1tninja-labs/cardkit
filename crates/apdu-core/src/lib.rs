@@ -4,8 +4,8 @@
 //!
 //! * `SP 800-73-5 Part 2 §x` is NIST SP 800-73-5 Part 2 (July 2024), read from a local copy of the standard.
 //! * `CCID 1.1 §x` is the USB *Smart Card CCID Specification* Rev 1.1, read from a local copy of the standard.
-//! * `ISO/IEC 7816-4:2005 §x` and `ISO/IEC 7816-3:2006 §x` are read in a local copy of the ISO
-//!   collection. Later editions of 7816-4 exist and which is current is not recorded here; a rule
+//! * `ISO/IEC 7816-4:2005 §x` and `ISO/IEC 7816-3:2006 §x` are read through the `primarysource`
+//!   ISO collection. Later editions of 7816-4 exist and which is current is not recorded here; a rule
 //!   whose answer may differ in a later edition says so.
 //!
 //! # Layout
@@ -17,7 +17,21 @@
 //!   meaning lives here.
 //! * [`set_chaining`], [`clear_chaining`], [`is_chaining`] and [`Fragmenter`] implement command
 //!   chaining on the CLA byte.
-//! * [`get_response`] and [`get_response_for`] build the GET RESPONSE command.
+//! * [`get_response`] and [`get_response_for`] build the GET RESPONSE command, [`reissue_with_exact_le`]
+//!   the command repeated after `6Cxx`, and [`envelope`] and [`EnvelopeSplitter`] the ENVELOPE command.
+//! * [`Class`] reads a class byte (chaining, secure messaging, logical channel) and
+//!   [`try_set_chaining`] and [`try_clear_chaining`] edit the chaining bit only where it is one.
+//! * [`t1`] is the T=1 block framing of ISO/IEC 7816-3:2006 §11: [`t1::Block`], the classified
+//!   protocol control byte [`t1::Pcb`], the LRC, and the protocol parameters [`t1::Params`] read from
+//!   an [`Atr`]. It is bytes in and bytes out; the state machine is in `apdu-exchange`.
+//! * [`Instruction`] and [`ins_kind`] name the interindustry commands of ISO/IEC 7816-4:2005 Table 4, and
+//!   [`StatusWord::specific`] names the rows of Table 6 ([`Specific`]).
+//! * [`Historical`] reads the structure of the historical bytes of an [`Atr`] (ISO/IEC 7816-4:2005 §8.1.1).
+//! * [`FileControlParameters`] reads tag `82` (file descriptor and data coding byte) and tag `8A` (life cycle) of a
+//!   file's control parameters, [`InitialAccess`] the initial access data of §8.1.2, [`EfAtr`] the content of
+//!   EF.ATR, and [`tlv_objects`] the BER-TLV they are written in.
+//! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
+//!   protocols, historical bytes and the check byte.
 //!
 //! ```
 //! use apdu_core::{Command, Form, Fragmenter};
@@ -38,21 +52,58 @@
 
 #![no_std]
 
+mod atr;
 mod chain;
+mod class;
 mod command;
+mod ef_atr;
+mod envelope;
 mod error;
+mod fcp;
 mod get_response;
+mod historical;
+mod initial;
+mod ins;
+mod pps;
 mod response;
+mod specific;
 mod status;
+pub mod t1;
+mod tlv;
 
+pub use atr::{
+    Atr, AtrError, CLOCK_ACTIVATION_MAX_HZ, CLOCK_MIN_HZ, Classes, ClockCycles, ClockError,
+    ClockPhase, ClockStop, Di, Fi, FiDi, FiDiError, Group, MAX_ATR_LEN, ProtocolSet, SpecificMode,
+    SpuUse, StartingParameters, TS_DIRECT, TS_INVERSE, TimingError,
+};
 pub use chain::{
     CHAINING_BIT, DEFAULT_CHUNK_LEN, Fragmenter, MAX_CHUNK_LEN, clear_chaining, is_chaining,
     set_chaining,
 };
+pub use class::{Class, SecureMessaging, ins_is_valid, try_clear_chaining, try_set_chaining};
 pub use command::{
     Command, EXTENDED_MAX_LC, EXTENDED_MAX_LE, Form, HEADER_LEN, SHORT_MAX_LC, SHORT_MAX_LE,
 };
+pub use ef_atr::{EF_ATR_PATH, EF_DIR_PATH, EF_DIR_SHORT_ID, EfAtr};
+pub use envelope::{
+    ENVELOPE_INS_APDU, ENVELOPE_INS_BER_TLV, EnvelopeKind, EnvelopeSplitter, MAX_SEGMENT_LEN,
+    envelope,
+};
 pub use error::Error;
-pub use get_response::{GET_RESPONSE_INS, get_response, get_response_for};
+pub use fcp::{
+    EfCategory, EfStructure, FcpError, FileControlParameters, FileDescriptor, FileDescriptorByte,
+    FileType, LifeCycle, TAG_FCP_TEMPLATE, TAG_FILE_DESCRIPTOR, TAG_LIFE_CYCLE_STATUS,
+};
+pub use get_response::{GET_RESPONSE_INS, get_response, get_response_for, reissue_with_exact_le};
+pub use historical::{
+    CapabilityTables, CardCapabilities, CardServiceData, Category, ChannelAssignment,
+    CompactObject, CountryIndicator, DataCodingByte, DirAtrAccess, Historical, HistoricalError,
+    MaxChannels, ObjectKind, SelectionMethods, StatusIndicator, WriteBehaviour,
+};
+pub use initial::{InitialAccess, InitialAccessError};
+pub use ins::{DefinedIn, InsKind, Instruction, ins_data_is_ber_tlv, ins_kind};
+pub use pps::{ExchangeError, MAX_PPS_LEN, Negotiated, PPSS, Pps, PpsError};
 pub use response::Response;
-pub use status::{StatusClass, StatusWord};
+pub use specific::Specific;
+pub use status::{StatusClass, StatusWord, Validity};
+pub use tlv::{Tlv, TlvError, TlvObjects, tlv_objects};

@@ -61,6 +61,9 @@ fn families_key_bits_and_deprecation() {
     );
     assert_eq!(AlgorithmId::CipherSuite2.key_bits(), None);
     assert_eq!(AlgorithmId::Aes192Ecb.key_bits(), Some(192));
+    // Constructed, not printed: Table 9 gives no size for "3 Key Triple DES"; three 64-bit keys are 192 bits.
+    assert_eq!(AlgorithmId::TripleDesEcb00.key_bits(), Some(192));
+    assert_eq!(AlgorithmId::TripleDesEcb03.key_bits(), Some(192));
     assert_eq!(AlgorithmId::EccP256.key_bits(), Some(256));
     assert!(AlgorithmId::TripleDesEcb00.deprecated());
     assert!(AlgorithmId::TripleDesEcb03.deprecated());

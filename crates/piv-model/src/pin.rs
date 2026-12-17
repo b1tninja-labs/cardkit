@@ -80,8 +80,9 @@ pub enum PolicyError {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PinUsagePolicy([u8; 2]);
 
-/// The twelve first-byte values listed in Part 1 Table 1 (the check marks of that table are not
-/// recoverable from the extracted text, but the values are): all have b7 set, and b3 set only with b4.
+/// The twelve first-byte values listed in Part 1 Table 1: all have b7 set, and b3 set only with b4. The
+/// check marks of that table are Wingdings glyphs, read by their column position in the PDF and
+/// transcribed in `tests/wire.rs`.
 const TABLE_1_FIRST_BYTES: [u8; 12] = [
     0x40, 0x48, 0x4C, 0x50, 0x58, 0x5C, 0x60, 0x68, 0x6C, 0x70, 0x78, 0x7C,
 ];
@@ -147,6 +148,16 @@ impl PinUsagePolicy {
     #[must_use]
     pub const fn vci_without_pairing_code(&self) -> bool {
         self.0[0] & 0x04 != 0
+    }
+
+    /// Whether the pairing code must be submitted to establish a VCI: the VCI is implemented (bit 4)
+    /// and bit 3 is zero. This is the "Pairing Code Required" column of Table 1.
+    ///
+    /// SP 800-73-5 Part 1 §3.3.2 ("Bit 3 is set to zero if the pairing code is required to establish a
+    /// VCI"), Table 1.
+    #[must_use]
+    pub const fn pairing_code_required(&self) -> bool {
+        self.vci_implemented() && !self.vci_without_pairing_code()
     }
 
     /// Whether the first byte is one of the twelve values listed in Table 1.

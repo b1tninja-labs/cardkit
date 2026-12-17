@@ -77,6 +77,12 @@ pub struct ReaderInfo {
     pub protocols: Protocols,
     /// `bMaxCCIDBusySlots`. CCID 1.1 §5.1.
     pub max_busy_slots: u8,
+    /// `bNumClockSupported`, offset 18: how many clock frequencies `GET_CLOCK_FREQUENCIES`
+    /// lists; 0 means the request need not be supported. CCID 1.1 §5.1, §5.3.2.
+    pub num_clocks_supported: u8,
+    /// `bNumDataRatesSupported`, offset 27: how many data rates `GET_DATA_RATES` lists; 0 means
+    /// the request need not be supported. CCID 1.1 §5.1, §5.3.3.
+    pub num_data_rates_supported: u8,
 }
 
 impl ReaderInfo {
@@ -206,6 +212,8 @@ impl ReaderInfo {
             max_message_length,
             protocols: descriptor.protocols(),
             max_busy_slots: descriptor.max_busy_slots(),
+            num_clocks_supported: descriptor.num_clocks_supported(),
+            num_data_rates_supported: descriptor.num_data_rates_supported(),
         })
     }
 

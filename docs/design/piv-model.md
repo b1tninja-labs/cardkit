@@ -67,9 +67,10 @@ and cryptographic mechanism identifiers with sizes and per-key permissions; stat
 header bytes (CLA/INS/P1/P2) as constants; BER-TLV tags used in the command interface and inside the common objects;
 the CertInfo byte; the PIN Usage Policy bits (small, and needed by VERIFY).
 
-Out of scope (separate crates or later): the PIV secure messaging protocol (P2 §4, cipher suites, CVC format), client API
-(Part 3, not read for this study), biometric formats, the ASN.1 OID arcs as typed values (kept as `&'static str`), FIPS 201
-policy, container capacities (see 2.9).
+Out of scope (separate crates or later): the PIV secure messaging protocol (P2 §4: the steps, the KDF `OtherInfo`, CMAC, AES and
+ECDH; its constants, the cipher suites and the CVC format are now in `secure_messaging`, see 2.9), client API
+(Part 3, not read for this study; only its names are in the crate, see 2.9), biometric formats, the ASN.1 OID arcs as typed values (kept as `&'static str`), FIPS 201
+policy (container capacities were out of scope here and are now built, see 2.9).
 
 ### 2.2 Data objects (P1 Tables 2, 3, 8; sections 3.1-3.3)
 
@@ -171,8 +172,19 @@ Authentication data references (P1 Table 4, lines 1360-1390), used in VERIFY / C
 | 97 | Secondary Finger OCC | Cardholder | Always | SM | 10 or lower |
 | 98 | Pairing Code | Cardholder | Always (footnote 11: no purpose over contact) | SM | no counter (P2 footnote 7, line 917) |
 
-The cell placement in Table 4 (retry column, number of unblocks column) is the least certain part of that table in both
-extractions; the key reference and type columns are certain. If the crate encodes retry limits, re-read the PDF page 23.
+Resolved after this study: the retry counter and number of unblocks cells of Table 4 were read from the raw extraction, where
+the rows of `96`, `97` and `98` are contiguous (the layout extraction shifts them), and are built as `AuthRef::retry_limit()`
+(`RetryLimit`) and `AuthRef::unblocks()` (`Unblocks`). Retry counter: "10 or lower" for `00`, `80`, `96`, `97`; "Issuer
+Specific" for `81` and `98`. Number of unblocks: "Platform Specific" for `00`, "Issuer Specific" for the others. The
+"no counter" entry for `98` in the table above is Part 2 §3.2.1 footnote 7; Table 4 itself prints "Issuer Specific" there. The
+crate returns what Table 4 prints from `retry_limit()` and, beside it, `has_retry_counter()` returns what the footnote says
+(`false` for `98`). Settled as far as the text allows: the footnote is the more specific statement, and Part 2 §3.2.1.3
+agrees with it (a wrong pairing code gets `63 00`, never `63 CX`), but both statements are normative text and the standard
+does not say which governs, so both are exposed (ROADMAP row for `auth_reference_retry_and_unblock_cells`).
+
+The Contactless column of the same table is the access condition (VCI, SM, Never) and was never ambiguous. The separate
+"Contactless Interface" column of Part 2 Table 2 (which commands work contactless) is `Command::contactless()`
+(`ContactlessUse`), built from the table and its Notes 1 and 2.
 
 Key references (P1 Table 5 lines 1396-1426, raw order confirmed; 78 Table 8 lines 680-699):
 
@@ -469,12 +481,25 @@ but must not be mistaken for a known one. `ALL` tables are `const` arrays, so a 
 
 ### 2.9 What to leave out, and why
 
-- Container minimum capacities (P1 Table 8) and "Max. Bytes" columns: in both extractions footnote markers are glued onto
-  the numbers ("1856" printed as 185619, "2816" as 281618, "4000" as 400020, "12704" as 1270421; Table 8 shows 1857, 2881, 170 whose
-  footnote digits I could not separate). Without the PDF image I cannot tell which digits are the footnote. Exclude capacities
-  until read from the page image.
-- Anything from SP 800-73 Part 3 (client API function names and PIV return codes), not read.
-- Secure messaging and CVC encodings (P2 §4), not specified here.
+- (Superseded.) This study excluded the container minimum capacities (P1 Table 8) and the "Max. Bytes" columns because the
+  footnote markers are glued onto the numbers in both text extractions ("1856" printed as 185619, "2816" as 281618, "4000" as
+  400020, "12704" as 1270421). They are separate text runs in the PDF (markers 6.5 pt, figures 10 pt), and a run-level
+  extraction separates them. They are now built: `DataObject::min_capacity()` (Table 8, keyed by container ID) and
+  `DataObject::elements()` (`Element`, `ElementType`, `MaxBytesNote`; Tables 9 to 44). Table 20's "124" is 1. One cell stays
+  unread: Tables 39 and 40 print "1856Error! Bookmark not defined." where the marker belongs, so the figure 1856 is clean but
+  whether it is a recommended length is not stated, and `MaxBytesNote::Unread` records that. Table 19 prints "12" for the
+  Discovery AID element where §3.3.2 shows `4F 0B` (11 bytes); the crate follows §3.3.2.
+- SP 800-73 Part 3: names only, now in `client` (`ClientFunction`, `ReturnCode`, the connection description and
+  authenticator templates). The standard gives no numeric return codes, so none are encoded; the Part 3 client behaviour (what
+  a middleware does with the card) is not modelled.
+- Secure messaging (P2 §4): the constants are built as `secure_messaging` (Table 18 cipher suites, §4.1.6 `len`, §4.1.7 label and
+  MAC length, Tables 19, 20 and 21, the framing lengths and counters of §4.2). Not built: the protocol steps (§4.1.1, §4.1.2),
+  the KDF `OtherInfo` byte strings (§4.1.6), key confirmation and CMAC arithmetic, and any TLV codec; those are a protocol, not a
+  table, and the crate holds no cryptography. Stale or conflicting text noted while reading: §4.1.5 says "Table 15 specifies the
+  format for the secure messaging CVC" where Table 19 is meant; Table 19 gives ECDSA for CICC's signature while Table 20 gives RSA
+  with SHA-256 for the Intermediate CVC (both kept as printed); Part 2 §3.2.1.3 says "See Part 1, Table 4a" (there is none); Part 3
+  §3.4.2 says the cryptographic mechanism is in "Part 1, Table 7" (Table 7 is the status words; the mechanism identifiers are
+  Table 6).
 
 ### 2.10 Test vectors
 
@@ -520,12 +545,18 @@ Marked T = taken from the text as printed; C = constructed by me from the text's
 
 - Anything about that one card: that 5FC10B is empty, that it returns `53 00` with `90 00`, that a gzip cert is in 5FC101, and that
   scdaemon rejects it. Observations only; no card was touched.
-- SP 800-73-5 Part 3 (client API) was not read; FIPS 201-3 was not consulted (the statement that a government email account makes
+- SP 800-73-5 Part 3 (client API) was not read for this study (later read for the `client` module: entry-point names, return
+  code lists, Tables 1 to 3); FIPS 201-3 was not consulted (the statement that a government email account makes
   the 9C and 9D certificates mandatory is taken from P1 lines 514-517).
 - P1 Table 1 (PIN Usage Policy values) and P1 Table 7's use in Part 3 were not read.
 - Four OIDs (Iris, BIT group, SM Certificate Signer, Pairing Code: `2.16.840.1.101.3.7.2.16.21..24`) were assigned by column order and
   count, not by a visible row; container IDs and tags for them are directly printed and consistent between Tables 2, 3 and 8.
-- Table 4 retry and unblock cells, and container minimum capacities, are ambiguous in both text extractions; I used neither.
+- Table 4 retry and unblock cells, and container minimum capacities, were ambiguous in both text extractions and I used
+  neither. Both are now built (sections 2.4 and 2.9): the Table 4 cells from the raw extraction, the capacities and elements
+  from the PDF text runs. Settled afterwards: the check marks of P1 Table 1 are Wingdings glyphs whose columns are recoverable from their x positions
+  (all twelve rows agree with the bit meanings of §3.3.2); the marker of Tables 39 and 40 is a bold Word field error, not a
+  footnote number (Table 38 carries a plain "28"), so the standard does not say and the crate keeps `MaxBytesNote::Unread`; the
+  conflict between Table 4 and Part 2 §3.2.1 footnote 7 is exposed as two methods, not reduced to one.
 - All tables were read from two text extractions of the PDFs, not from page images. I did not render pages. Where the two agreed I
   treated the table as read; where only one could be read cleanly I said so.
 - No Rust code was written, compiled, or run; the API in 2.8 is a sketch and has not been type-checked.

@@ -86,3 +86,24 @@ pub trait UsbControl: UsbBulk {
     /// Whatever the backend reports.
     fn control_out_no_data(&mut self, setup: [u8; 8]) -> Result<(), Self::Error>;
 }
+
+/// An optional backend capability: control transfers with a data stage toward the host, for the
+/// class-specific `GET_CLOCK_FREQUENCIES` and `GET_DATA_RATES` requests.
+///
+/// Source: CCID 1.1 §5.3.2, §5.3.3 (both are control-IN requests on the default pipe, `bmRequestType`
+/// 10100001b). Kept apart from [`UsbControl`] so that a backend written for ABORT only stays valid.
+pub trait UsbControlIn: UsbBulk {
+    /// Sends the 8 byte setup packet `setup` on the default pipe and reads its data stage into
+    /// `buf`, returning the number of bytes the device sent.
+    ///
+    /// The packet is `bmRequestType`, `bRequest`, `wValue`, `wIndex`, `wLength`, the last three
+    /// little endian. `wLength` is the number of bytes the host asks for and never exceeds
+    /// `buf.len()`. A device may send fewer bytes (USB 2.0 §9.3.5 leaves that to the device);
+    /// the backend returns what arrived. A returned count above `buf.len()` is reported as
+    /// [`Error::TransportLength`](crate::Error::TransportLength).
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports (a stalled request included).
+    fn control_in(&mut self, setup: [u8; 8], buf: &mut [u8]) -> Result<usize, Self::Error>;
+}
