@@ -83,6 +83,28 @@ fn every_class_byte_round_trips() {
 }
 
 #[test]
+fn a_reserved_or_proprietary_byte_outside_its_own_range_does_not_encode() {
+    // Encoding must not produce a byte that decodes as a different class.
+    for b in 0..=255u8 {
+        let reserved = Class::Reserved(b).encode();
+        assert_eq!(
+            reserved.is_some(),
+            (0x20..=0x3F).contains(&b),
+            "Reserved({b:02X})"
+        );
+        let proprietary = Class::Proprietary(b).encode();
+        assert_eq!(
+            proprietary.is_some(),
+            (0x80..=0xFE).contains(&b),
+            "Proprietary({b:02X})"
+        );
+        for c in [reserved, proprietary].into_iter().flatten() {
+            assert_eq!(Class::decode(c).encode(), Some(c));
+        }
+    }
+}
+
+#[test]
 fn a_field_out_of_range_does_not_encode() {
     use SecureMessaging as Sm;
     let first = |channel| Class::FirstInterindustry {
