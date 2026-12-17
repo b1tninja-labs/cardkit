@@ -131,7 +131,9 @@ impl Class {
                 };
                 Some(0x40 | (sm << 5) | ((chaining as u8) << 4) | (channel - 4))
             }
-            Self::Reserved(b) | Self::Proprietary(b) => Some(b),
+            Self::Reserved(b) if matches!(b, 0x20..=0x3F) => Some(b),
+            Self::Proprietary(b) if matches!(b, 0x80..=0xFE) => Some(b),
+            Self::Reserved(_) | Self::Proprietary(_) => None,
             Self::Invalid => Some(0xFF),
         }
     }
