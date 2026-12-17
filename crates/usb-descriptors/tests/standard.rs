@@ -761,3 +761,329 @@ fn sentinel_values_expose_a_field_read_from_a_neighbouring_offset() {
         u16::from_le_bytes([b[4], b[5]])
     );
 }
+
+// ---- bcdUSB (USB 2.0 §9.6.1, §9.6.2) --------------------------------------------------------
+
+#[test]
+fn device_bcd_usb_is_checked_for_decimal_digits_and_not_for_a_floor() {
+    let with = |bcd: u16| {
+        let mut b = dev();
+        b[2..4].copy_from_slice(&bcd.to_le_bytes());
+        b
+    };
+    for ok in [0x0100, 0x0110, 0x0200, 0x0213, 0x0320, 0x9999] {
+        let b = with(ok);
+        let d = DeviceDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(d.issues().count(), 0, "{ok:#06x}");
+    }
+    // One bad nibble in each of the four positions.
+    for bad in [0x0A00, 0x02A0, 0x0F00, 0xA200, 0x020B] {
+        let b = with(bad);
+        let d = DeviceDescriptor::from_bytes(&b).unwrap();
+        assert_eq!(
+            d.issues().collect::<Vec<_>>(),
+            [Issue::BcdUsbNotBcd { value: bad }],
+            "{bad:#06x}"
+        );
+    }
+}
+
+#[test]
+fn qualifier_bcd_usb_must_be_at_least_0200() {
+    let with = |bcd: u16| {
+        let mut b = qual();
+        b[2..4].copy_from_slice(&bcd.to_le_bytes());
+        b
+    };
+    for ok in [0x0200, 0x0201, 0x0210, 0x0320] {
+        let b = with(ok);
+        assert_eq!(
+            DeviceQualifier::from_bytes(&b).unwrap().issues().count(),
+            0,
+            "{ok:#06x}"
+        );
+    }
+    for low in [0x0000, 0x0110, 0x0199] {
+        let b = with(low);
+        let issues: Vec<_> = DeviceQualifier::from_bytes(&b).unwrap().issues().collect();
+        assert_eq!(
+            issues,
+            [Issue::QualifierBcdUsbBelow2_0 { value: low }],
+            "{low:#06x}"
+        );
+    }
+    // Below 0200h and not decimal: both findings, then the reserved byte when it is set.
+    let mut b = with(0x01FF);
+    b[9] = 1;
+    assert_eq!(
+        DeviceQualifier::from_bytes(&b)
+            .unwrap()
+            .issues()
+            .collect::<Vec<_>>(),
+        [
+            Issue::QualifierBcdUsbBelow2_0 { value: 0x01FF },
+            Issue::BcdUsbNotBcd { value: 0x01FF },
+            Issue::QualifierReservedNonZero { value: 1 }
+        ]
+    );
+}
+
+// ---- Interface Association checks (USB 3.2 §9.6.4) -------------------------------------------
+
+/// constructed: an interface descriptor, class `FFh`, `n` its number.
+fn plain_interface(n: u8) -> Vec<u8> {
+    vec![0x09, 0x04, n, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00]
+}
+
+/// constructed: an Interface Association for `count` interfaces from `first`, function class `class`.
+fn association(first: u8, count: u8, class: u8) -> Vec<u8> {
+    vec![0x08, 0x0B, first, count, class, 0x00, 0x00, 0x00]
+}
+
+#[test]
+fn iad_function_class_zero_is_an_issue() {
+    let mut b = iad();
+    assert_eq!(
+        InterfaceAssociation::from_bytes(&b)
+            .unwrap()
+            .issues()
+            .count(),
+        0
+    );
+    b[4] = 0xFF; // vendor-specific is allowed
+    assert_eq!(
+        InterfaceAssociation::from_bytes(&b)
+            .unwrap()
+            .issues()
+            .count(),
+        0
+    );
+    b[4] = 0;
+    assert_eq!(
+        InterfaceAssociation::from_bytes(&b)
+            .unwrap()
+            .issues()
+            .collect::<Vec<_>>(),
+        [Issue::AssociationFunctionClassZero { first_interface: 0 }]
+    );
+}
+
+#[test]
+fn a_well_formed_association_has_no_issues() {
+    let a = association(1, 2, 0x0B);
+    let (i0, i1, i2) = (plain_interface(0), plain_interface(1), plain_interface(2));
+    // Interface 0 is outside the association and may come first; alternate settings of 1 and
+    // an association listed after another are fine.
+    let b = assemble(&[&i0, &a, &i1, &i2, &i1]);
+    let c = Configuration::parse(&b).unwrap();
+    assert_eq!(c.association_issues().count(), 0);
+    // No association at all.
+    let b = assemble(&[&i0, &i1]);
+    assert_eq!(
+        Configuration::parse(&b)
+            .unwrap()
+            .association_issues()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn an_association_whose_interfaces_are_not_all_present_is_reported_per_number() {
+    // constructed: count 3 from 0, but interface 1 was never described.
+    let a = association(0, 3, 0x0B);
+    let b = assemble(&[&a, &plain_interface(0), &plain_interface(2)]);
+    let c = Configuration::parse(&b).unwrap();
+    assert_eq!(
+        c.association_issues().collect::<Vec<_>>(),
+        [Issue::AssociationInterfaceMissing {
+            first_interface: 0,
+            number: 1
+        }]
+    );
+    // The range runs past 255: number 256 cannot exist.
+    let a = association(255, 2, 0x0B);
+    let b = assemble(&[&a, &plain_interface(255)]);
+    assert_eq!(
+        Configuration::parse(&b)
+            .unwrap()
+            .association_issues()
+            .collect::<Vec<_>>(),
+        [Issue::AssociationInterfaceMissing {
+            first_interface: 255,
+            number: 256
+        }]
+    );
+}
+
+#[test]
+fn an_association_after_an_interface_it_covers_is_reported() {
+    // constructed: interface 0 is described, then the association for 0..2, then interface 1.
+    let a = association(0, 2, 0x0B);
+    let b = assemble(&[&plain_interface(0), &a, &plain_interface(1)]);
+    let c = Configuration::parse(&b).unwrap();
+    assert_eq!(
+        c.association_issues().collect::<Vec<_>>(),
+        [Issue::AssociationFollowsInterface {
+            first_interface: 0,
+            number: 0
+        }]
+    );
+}
+
+#[test]
+fn association_issues_combine_class_and_each_association_in_order() {
+    let a0 = association(0, 1, 0);
+    let a1 = association(1, 2, 0x0B);
+    let b = assemble(&[
+        &a0,
+        &plain_interface(0),
+        &a1,
+        &plain_interface(1),
+        &plain_interface(3),
+    ]);
+    let c = Configuration::parse(&b).unwrap();
+    assert_eq!(
+        c.association_issues().collect::<Vec<_>>(),
+        [
+            Issue::AssociationFunctionClassZero { first_interface: 0 },
+            Issue::AssociationInterfaceMissing {
+                first_interface: 1,
+                number: 2
+            }
+        ]
+    );
+}
+
+// ---- minimum lengths (A3) and global descriptors -----------------------------------------------
+
+#[test]
+fn each_typed_view_refuses_one_byte_less_than_the_sum_of_its_table() {
+    // A3: 18, 10, 9, 9, 9, 7, 8 and 54 are the sums of the field tables (USB 2.0 Tables 9-8,
+    // 9-9, 9-10, 9-11, 9-12, 9-13; USB 3.2 Table 9-24; CCID 1.1 Table 5.1-1). Constructed: a
+    // descriptor of the right type whose bLength is one short, then one of the right size.
+    let framed = |len: u8, ty: u8| {
+        let mut v = vec![0u8; usize::from(len)];
+        v[0] = len;
+        v[1] = ty;
+        v
+    };
+    let short = |len: u8, kind: Kind, min: u8| Error::BadLength {
+        offset: 0,
+        kind,
+        b_length: len,
+        min,
+    };
+    let cases: [(u8, u8, Kind); 8] = [
+        (18, 1, Kind::Device),
+        (10, 6, Kind::DeviceQualifier),
+        (9, 2, Kind::Configuration),
+        (9, 7, Kind::OtherSpeedConfiguration),
+        (9, 4, Kind::Interface),
+        (7, 5, Kind::Endpoint),
+        (8, 11, Kind::InterfaceAssociation),
+        (54, 0x21, Kind::Ccid),
+    ];
+    for (min, ty, kind) in cases {
+        let ok = framed(min, ty);
+        let bad = framed(min - 1, ty);
+        let (got_ok, got_bad) = match ty {
+            1 => (
+                DeviceDescriptor::from_bytes(&ok).map(|_| ()),
+                DeviceDescriptor::from_bytes(&bad).map(|_| ()),
+            ),
+            6 => (
+                DeviceQualifier::from_bytes(&ok).map(|_| ()),
+                DeviceQualifier::from_bytes(&bad).map(|_| ()),
+            ),
+            2 | 7 => (
+                ConfigurationHeader::from_bytes(&ok).map(|_| ()),
+                ConfigurationHeader::from_bytes(&bad).map(|_| ()),
+            ),
+            4 => (
+                InterfaceDescriptor::from_bytes(&ok).map(|_| ()),
+                InterfaceDescriptor::from_bytes(&bad).map(|_| ()),
+            ),
+            5 => (
+                EndpointDescriptor::from_bytes(&ok).map(|_| ()),
+                EndpointDescriptor::from_bytes(&bad).map(|_| ()),
+            ),
+            11 => (
+                InterfaceAssociation::from_bytes(&ok).map(|_| ()),
+                InterfaceAssociation::from_bytes(&bad).map(|_| ()),
+            ),
+            _ => (
+                CcidDescriptor::from_bytes(&ok).map(|_| ()),
+                CcidDescriptor::from_bytes(&bad).map(|_| ()),
+            ),
+        };
+        assert_eq!(got_ok, Ok(()), "{kind:?} at its full size");
+        assert_eq!(got_bad, Err(short(min - 1, kind, min)), "{kind:?}");
+    }
+}
+
+#[test]
+fn global_descriptors_are_those_between_the_header_and_the_first_interface() {
+    // constructed: two vendor descriptors (type 0x24) after the header, then an interface
+    // with a vendor descriptor of its own.
+    let g1 = hex("04 24 AA BB");
+    let g2 = hex("03 25 CC");
+    let own = hex("03 24 DD");
+    let b = assemble(&[&g1, &g2, &if_ccid(), &own]);
+    let c = Configuration::parse(&b).unwrap();
+    let globals: Vec<_> = c
+        .global_descriptors()
+        .map(|r| {
+            let r = r.unwrap();
+            (r.offset, r.bytes.to_vec())
+        })
+        .collect();
+    assert_eq!(globals, [(9, g1.clone()), (13, g2.clone())]);
+    // The interface's own descriptor is its class-specific one, not a global.
+    let v = c.interfaces().next().unwrap().unwrap();
+    assert_eq!(v.class_specific().count(), 1);
+}
+
+#[test]
+fn global_descriptors_end_at_an_association_as_well() {
+    // constructed: one global descriptor, then an IAD, then its interface.
+    let g = hex("04 24 AA BB");
+    let b = assemble(&[&g, &iad(), &if_ccid()]);
+    let c = Configuration::parse(&b).unwrap();
+    assert_eq!(c.global_descriptors().count(), 1);
+    // A configuration that starts with its interface has none, and so does a bare header.
+    let b = assemble(&[&if_ccid(), &hex("04 24 AA BB")]);
+    assert_eq!(
+        Configuration::parse(&b)
+            .unwrap()
+            .global_descriptors()
+            .count(),
+        0
+    );
+    let b = assemble(&[]);
+    assert_eq!(
+        Configuration::parse(&b)
+            .unwrap()
+            .global_descriptors()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn global_descriptors_report_a_framing_error_once_and_stop() {
+    // constructed: a global descriptor whose bLength is 0, after one good one.
+    let b = assemble(&[&hex("03 24 AA"), &hex("00 24 00"), &if_ccid()]);
+    let c = Configuration::parse(&b).unwrap();
+    let items: Vec<_> = c.global_descriptors().collect();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].is_ok());
+    assert!(matches!(items[1], Err(Error::BadLength { offset: 12, .. })));
+}
+
+#[test]
+fn a_configuration_with_no_interface_has_everything_after_the_header_as_global() {
+    let b = assemble(&[&hex("03 24 AA"), &hex("03 24 BB")]);
+    let c = Configuration::parse(&b).unwrap();
+    assert_eq!(c.global_descriptors().count(), 2);
+}

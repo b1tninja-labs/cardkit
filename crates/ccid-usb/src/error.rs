@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use ccid_proto::{ErrorKind, SlotError, SlotStatus};
+use ccid_proto::{ErrorKind, ProtocolParameters, SlotError, SlotStatus};
 use usb_descriptors::{CcidViolation, ExchangeLevel, SmartCardKind};
 
 /// Why a configuration descriptor does not describe a reader this crate can drive.
@@ -149,6 +149,19 @@ pub enum Error<E> {
         /// `bError` read as a Table 6.2-2 code.
         kind: ErrorKind,
     },
+    /// `SetParameters` was refused (`bmCommandStatus` 1) and the reader reported the settings it
+    /// kept in the same `RDR_to_PC_Parameters` message. `error` is the message offset of the
+    /// first parameter in error. CCID 1.1 §6.2.3.
+    ParametersRefused {
+        /// `bStatus`.
+        status: SlotStatus,
+        /// `bError`, kept raw.
+        error: SlotError,
+        /// `bError` read as a Table 6.2-2 code.
+        kind: ErrorKind,
+        /// The unchanged settings the reader reported.
+        current: ProtocolParameters,
+    },
     /// `bmCommandStatus` was 3, a reserved value. CCID 1.1 §6.2.6.
     ReservedCommandStatus(SlotStatus),
     /// The reader asked for more time more often than the bound allows. CCID 1.1 §6.2.6; the bound
@@ -184,6 +197,61 @@ pub enum Error<E> {
     /// After a control ABORT and a Bulk-OUT Abort, no `RDR_to_PC_SlotStatus` with the Abort's
     /// `bSeq` arrived within the bound. CCID 1.1 §5.3.1.
     AbortNotAcknowledged,
+    /// The descriptor says the reader lists no clock frequencies (`bNumClockSupported` 00h) or no
+    /// data rates (`bNumDataRatesSupported` 00h), so the request is not sent: CCID 1.1 §5.3.2,
+    /// §5.3.3 ("does not have to support this request").
+    ListNotAdvertised,
+    /// The data stage of `GET_CLOCK_FREQUENCIES` or `GET_DATA_RATES` is not a whole number of
+    /// double-words. CCID 1.1 §5.3.2, §5.3.3 ("an array of double-words").
+    ListLength {
+        /// The bytes that arrived.
+        received: usize,
+    },
+    /// `PowerOn` succeeded but the bytes the reader returned are not an Answer-to-Reset that
+    /// `apdu_core::Atr` accepts. The card is powered; the bytes are the first `len` of the
+    /// caller's buffer. ISO/IEC 7816-3:2006 §8.
+    AtrNotParsed {
+        /// Why the structure was refused.
+        error: apdu_core::AtrError,
+        /// How many ATR bytes the reader delivered into the caller's buffer.
+        len: usize,
+    },
+    /// The ATR does not give the `SetParameters` structure: nothing was sent.
+    /// CCID 1.1 §6.1.7; ISO/IEC 7816-3:2006 §8.3, §10.2, §11.4.
+    AtrParameters(crate::AtrParametersError),
+    /// The slot is above `bMaxSlotIndex`. CCID 1.1 §5.1.
+    SlotOutOfRange {
+        /// The slot asked for.
+        slot: u8,
+        /// `bMaxSlotIndex`.
+        max_slot_index: u8,
+    },
+    /// A command is already in flight on this slot, and a slot takes one command at a time.
+    /// CCID 1.1 §3.1.3.
+    SlotBusy {
+        /// The slot.
+        slot: u8,
+    },
+    /// `bMaxCCIDBusySlots` commands are already in flight; the host must not exceed it.
+    /// CCID 1.1 §3.1.3.
+    TooManyBusySlots {
+        /// `bMaxCCIDBusySlots`.
+        max: u8,
+    },
+    /// A queued command is in flight, so a command that waits for its own answer cannot be
+    /// sent: the next Bulk-IN message could belong to the queued one. Collect it with
+    /// `poll_response` first (or abort it). CCID 1.1 §3.1.3.
+    CommandsPending {
+        /// How many slots have a command in flight.
+        count: usize,
+    },
+    /// `poll_response` was called with no command in flight.
+    NothingPending,
+    /// A Bulk-IN message arrived for a slot with no command in flight. CCID 1.1 §3.1.3, §6.2.1.
+    NotPending {
+        /// The `bSlot` of the message.
+        slot: u8,
+    },
 }
 
 impl<E: fmt::Display> fmt::Display for Error<E> {
@@ -223,6 +291,16 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                 "command failed: bStatus {:#04x}, bError {:#04x} ({kind:?})",
                 status.0, error.0
             ),
+            Self::ParametersRefused {
+                status,
+                error,
+                kind,
+                ..
+            } => write!(
+                f,
+                "SetParameters refused: bStatus {:#04x}, bError {:#04x} ({kind:?}); settings unchanged",
+                status.0, error.0
+            ),
             Self::ReservedCommandStatus(s) => {
                 write!(f, "reserved bmCommandStatus in bStatus {:#04x}", s.0)
             }
@@ -243,6 +321,34 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             }
             Self::EmptyChainBlock => f.write_str("a continuing response block carried no data"),
             Self::AbortNotAcknowledged => f.write_str("the Abort was not acknowledged"),
+            Self::ListNotAdvertised => {
+                f.write_str("the descriptor advertises no such list (count 00h)")
+            }
+            Self::ListLength { received } => {
+                write!(f, "list of {received} bytes is not whole double-words")
+            }
+            Self::AtrNotParsed { error, len } => {
+                write!(f, "the {len} byte ATR does not parse: {error}")
+            }
+            Self::AtrParameters(e) => write!(f, "no SetParameters from the ATR: {e}"),
+            Self::SlotOutOfRange {
+                slot,
+                max_slot_index,
+            } => write!(f, "slot {slot} is above bMaxSlotIndex {max_slot_index}"),
+            Self::SlotBusy { slot } => write!(f, "slot {slot} already has a command in flight"),
+            Self::TooManyBusySlots { max } => {
+                write!(f, "bMaxCCIDBusySlots is {max}, all of them are busy")
+            }
+            Self::CommandsPending { count } => {
+                write!(f, "{count} queued command(s) in flight; collect them first")
+            }
+            Self::NothingPending => f.write_str("no command in flight"),
+            Self::NotPending { slot } => {
+                write!(
+                    f,
+                    "a message for slot {slot}, which has no command in flight"
+                )
+            }
         }
     }
 }
@@ -252,6 +358,8 @@ impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
         match self {
             Self::Transport(e) => Some(e),
             Self::Frame(e) | Self::Encode(e) => Some(e),
+            Self::AtrNotParsed { error, .. } => Some(error),
+            Self::AtrParameters(e) => Some(e),
             _ => None,
         }
     }

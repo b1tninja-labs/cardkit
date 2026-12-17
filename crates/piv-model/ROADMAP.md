@@ -26,7 +26,7 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | Key security conditions (Table 5) and authentication reference conditions (Table 4, key reference/type/condition columns) | P1 §5.1 Tables 4, 5 | `references::key_security_conditions`, `references::auth_reference_kinds_and_conditions` |
 | [ok] | Algorithm identifiers `00 03 05 06 07 08 0A 0C 11 14 27 2E`; reserved values rejected; `05`=RSA 3072, `07`=RSA 2048 | SP 800-78-5 §6.2 Table 9 | `algorithms::algorithm_bytes_match_table_9_and_reserved_values_are_rejected` |
 | [ok] | ECC point length 65 (P-256) and 97 (P-384); RSA modulus 128/256/384 bytes | P2 §3.3.2 Table 13; SP 800-78-5 Table 9 | `algorithms::point_lengths_and_modulus_lengths` |
-| [unread] | 3-key Triple DES is 192 bits and a P-384 coordinate is 48 bytes: both are derived (the 3DES row prints no size; the 97-byte point fixes 48), not printed | SP 800-78-5 Table 9; P2 Table 13 | `algorithms::families_key_bits_and_deprecation`, `algorithms::point_lengths_and_modulus_lengths` |
+| [unread] | 3-key Triple DES is 192 bits and a P-384 coordinate is 48 bytes: both are derived, not printed. Re-read 2026-12: Table 9 and §3.1 (footnote 3: Keying Option 1, three unique keys) print no size for 3TDEA, and Part 2 prints a 32-byte coordinate only for P-256 (App. A.5.2.1.1) and the 97-byte point for P-384 (§3.3.2, Table 13). No sentence to anchor either figure to; both are asserted as constructed arithmetic and stay `[unread]` rather than `[ok]` | SP 800-78-5 §3.1, Table 9; P2 §3.3.2, Table 13 | `algorithms::families_key_bits_and_deprecation` (3DES 192, constructed), `algorithms::point_lengths_and_modulus_lengths` |
 | [ok] | Per-key, per-era algorithm permissions, including 9E asymmetric and symmetric rows | SP 800-78-5 §6.3 Table 10 | `algorithms::table_10_permissions`, `algorithms::card_authentication_has_a_symmetric_row` |
 | [ok] | Mechanism ids `05 07 11 14` only; RSA takes an exponent, ECC does not | P1 §5.3 Table 6 | `algorithms::mechanism_ids` |
 | [ok] | Note on `9E`: "Exponentiation SHALL NOT be allowed on keys 9A, 9C, and 9E" is about tag `85` (ECDH); no rule here forbids RSA on `9E` | P2 §3.2.4 Table 7 and the sentence after it | `algorithms::card_authentication_key_is_not_barred_from_rsa_by_this_crate`, `wire::ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85` |
@@ -40,16 +40,28 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | Certificate object inner tags `70`, `71`, `72`, `FE` in that order; `71` is CertInfo and `70` the certificate | P1 App. A Tables 11, 16 to 18, 21 to 40 | `wire::certificate_object_tags_in_order` |
 | [ok] | `53 00` is an empty object. Anchor is P1 §4.1.1 (pre-issuance objects "SHALL be set to zero-length value") with P2 §3.1.2 for the `53` wrapper, not a Part 2 statement (claim 10 of the old ROADMAP). Only the pre-issuance case is in the standard | P1 §4.1.1; P2 §3.1.2 | `wire::empty_object_is_53_00` |
 | [ok] | PIN Usage Policy: b8, b2, b1 of the first byte rejected; bits 7 to 3 as named | P1 §3.3.2 | `wire::pin_usage_policy_bits` |
-| [unread] | The twelve first-byte values of Table 1 are checked; the check marks that say what each value means are not recoverable from the text | P1 §3.3.2 Table 1 | `wire::pin_usage_policy_bits` (`first_byte_in_table_1`) |
+| [ok] | Table 1, all twelve rows and five check-mark columns (PIV Card Application PIN, Global PIN, OCC, VCI, Pairing Code Required). The check marks are Wingdings glyphs dropped by both text extractions; read from the PDF by x position (174, 260, 312, 357, 413) with a `pypdf` visitor. Every row agrees with the bit meanings of §3.3.2; "Pairing Code Required" is VCI and not bit 3. No other first byte is a row | P1 §3.3.2 Table 1 | `wire::table_1_every_row_and_every_check_mark`, `wire::pin_usage_policy_bits` |
 | [ok] | PIN is 6 to 8 ASCII digits, padded with `FF` to 8 bytes | P2 §2.4.3 | `wire::pin_is_padded_with_ff_to_eight_bytes` |
 | [ok] | Data model number `0x10`, version `0x01` | P1 §3.1.1; App. A | `wire::data_model_numbers` |
 | [ok] | GENERATE response: tag `86` L 65 or 97; tags `7F49`, `81`, `82`, `AC` | P2 §3.3.2 Tables 11 to 13 | `wire::generate_ec_response_point_tag_and_length` |
 | [ok] | ECDH on `9D`: P1 `11`, P2 `9D`, point in tag `85`, 32-byte shared secret | P2 App. A.5.2.1.1 | `wire::ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85` |
-| [open] | Retry counter and number-of-unblocks columns of Table 4 | P1 Table 4 (cells ambiguous in both extractions) | none |
-| [open] | Container minimum capacities and "Max. Bytes" columns | P1 Table 8, Tables 9 to 44 (footnote digits glued to numbers) | none |
-| [open] | Which commands are available on the contactless interface | P2 Table 2 | none |
-| [open] | Secure messaging protocol, cipher suites, CVC format | P2 §4 | none (out of scope) |
-| [open] | Part 3 client API names and return codes | SP 800-73-5 Part 3 (not read) | none |
+| [ok] | Retry counter ("10 or lower" for `00`, `80`, `96`, `97`; "Issuer Specific" for `81`, `98`) and number of unblocks ("Platform Specific" for `00`, "Issuer Specific" for the rest). Read from the raw extraction, where the rows of `96`, `97`, `98` are contiguous; the `-layout` extraction shifts them. Table 4 prints "Issuer Specific" for `98` while P2 §3.2.1 footnote 7 says the pairing code has no retry counter: the crate returns Table 4 from `retry_limit()` and the footnote from `has_retry_counter()` (`false` for `98`). Settled as far as the text allows: P2 §3.2.1.3 answers a wrong pairing code with `63 00`, never `63 CX`, which agrees with the footnote, but both are normative text and none says which governs, so both are exposed | P1 Table 4; P2 §3.2.1 fn 7, §3.2.1.3 | `references::auth_reference_retry_and_unblock_cells`, `references::pairing_code_has_no_retry_counter_while_table_4_prints_issuer_specific` |
+| [ok] | Container minimum capacities of all 36 containers, keyed by container ID | P1 Table 8 | `containers::every_capacity_of_table_8_matches` |
+| [ok] | Elements of every container (tag, type, "Max. Bytes", "0 or N", optional or conditional, recommended-length footnote). The glued digits are separable in the PDF: a footnote marker is a 6.5 pt run, a figure a 10 pt run, read with a text-run extractor (`pypdf` visitor). Table 8 cells carry no marker. `185619` is 1856, `281618` is 2816, `400020` is 4000, `1270421` is 12704, `710030` is 7100, and Table 20 "124" is 1 | P1 Tables 9 to 44 | `containers::element_tables_9_to_15_match`, `containers::element_tables_19_to_44_match` |
+| [ok] | Tables 39 and 40: the figure 1856 is clean; where the footnote marker belongs the PDF has a bold Calibri Word field error ("Error! Bookmark not defined."), while Table 38 prints a plain marker `28`. No footnote text is attached to these two cells, so the standard does not say whether 1856 is a recommended length and the crate says `MaxBytesNote::Unread` rather than copying the neighbours. Settled as unreadable in the source, not as a gap in the crate | P1 Tables 38 to 40 | `containers::element_tables_19_to_44_match` (mutation: 19 and 20 given the recommended note) |
+| [ok] | Capacity equals the sum of element maxima for the CCC, CHUID, four certificates and retired certificates, and does not for Fingerprints (4006 against 4000) and Key History (128 against 120): a cross-check that no digit is mis-split, constructed, not a rule of the standard | P1 Tables 8 to 20, 43 | `containers::capacity_equals_the_element_sum_where_the_tables_agree` |
+| [ok] | EDC is the last element, type LRC, length 0, at most one per container (constructed from the tables) | P1 Tables 9 to 44; note after Table 10 | `containers::error_detection_code_is_last_and_empty` |
+| [ok] | Contactless column: SELECT, GET DATA yes; VERIFY "SM or VCI" (Note 1); CHANGE REFERENCE DATA VCI; RESET RETRY COUNTER, PUT DATA, GENERATE ASYMMETRIC KEY PAIR no (answered `6A 81`); GENERAL AUTHENTICATE yes after a VCI for PIN or OCC keys (Note 2). Contact is yes for all. Key establishment is not a row of Table 2 (`None`) | P2 §3, Table 2, Notes 1, 2 | `status::contactless_availability_of_table_2` |
+| [ok] | Cipher suites CS2 and CS7: identifier `27`/`2E`, channel strength 128/192, session keys AES-128/AES-256 (16/32 bytes), P-256/P-384, SHA-256/SHA-384, nonce 16/24 bytes, KDF output 512/1024 bits. Read from the raw text of Table 18 and §4.1.6. Four session keys filling the KDF output is a constructed cross-check | P2 §4.1.4 Table 18; §4.1.6; §4.1.3 Table 17 | `secure_messaging::table_18_cipher_suites`, `secure_messaging::from_algorithm_id_is_the_inverse_and_rejects_every_other_identifier`, `secure_messaging::constructed_four_session_keys_fill_the_kdf_output` |
+| [ok] | Key establishment pieces and secure messaging framing: INS `87`, P2 `04`, CBH `00`, IDs 8 bytes, GUID 16, AuthCryptogram 16, "KC_1_V"; Table 21 tags `87 8E 97 99`; MCV and counter initial values, response counter MSB `80`, padding `80` and indicator `01`, MAC header padding (12 bytes), C-MAC 8 of 16 bytes (10-byte TLV), Le TLV 3, status TLV 4 | P2 §4.1.7, §4.1.8, §4.2 to §4.2.6, Table 21 | `secure_messaging::key_establishment_header_pieces`, `secure_messaging::table_21_secure_messaging_tags`, `secure_messaging::framing_constants_of_section_4_2` |
+| [ok] | CVC formats: tag `7F21`; inner tags in the order `5F29 42 5F20 7F49 5F4C 5F37`; profile `80`, IIN 8 bytes, subject 16 (CICC) or 8 (Intermediate), role `00` or `12`, ECDH OID bytes, signature OIDs. Table 19 prints ECDSA for CICC and Table 20 RSA with SHA-256 for the Intermediate CVC; both kept as printed. §4.1.5 says "Table 15" where Table 19 is meant | P2 §4.1.5, Tables 19, 20 | `secure_messaging::tables_19_and_20_certificate_formats` |
+| [open] | The secure messaging protocol itself: the client and card steps, the KDF `OtherInfo` strings, CMAC and AES, ECDH, building and checking a command or response. Left open: a protocol needs cryptography, and this crate is `no_std`, dependency-free and holds no I/O; the constants it would need are above | P2 §4.1.1, §4.1.2, §4.1.6, §4.2 | none |
+| [ok] | Part 3 entry points (11, in Table 1 order, with their group) and the return codes of each, by name; the standard gives no numeric codes | P3 §3, Table 1; §3.1.1 to §3.4.2 | `client::table_1_entry_points_and_groups`, `client::return_code_lists_of_every_entry_point`, `client::every_code_is_listed_somewhere_and_ok_is_first` |
+| [ok] | `PIV_INSUFFICIENT_BUFFER` is on exactly the four entry points with an output buffer that say so (select, get data, crypt, generate key pair) | P3 §3.2.1, §3.2.3.1, §3.3.1, §3.4.2 | `client::insufficient_buffer_belongs_to_the_four_entry_points_with_an_output_buffer` |
+| [ok] | Stated SHALLs: `pivCrypt` with key reference `04` returns `PIV_INVALID_KEYREF_OR_ALGORITHM`; a zero-length object from `pivGetData` is `PIV_DATA_OBJECT_NOT_FOUND`; login without SM is `PIV_SECURITY_CONDITIONS_NOT_SATISFIED`; only `pivPutData` and `pivGenerateKeyPair` are contact-only (`PIV_FUNCTION_NOT_SUPPORTED`); only `pivEstablishSecureMessaging` is optional without SM; buffer 2048; version strings | P3 §3.1.1, §3.1.2, §3.2.3, §3.2.3.1, §3.3.1, §3.4 | `client::stated_rules_of_the_client_api` |
+| [ok] | Connection description tags (`7F21`; `81` to `86`, `90` to `93`) and the three worked examples of §3.1.2, whose length bytes equal the element sums | P3 §3.1.2, Table 2 | `client::table_2_connection_description_tags`, `client::worked_connection_descriptions_of_section_3_1_2` |
+| [ok] | Authenticator template `67` holds `81` (reference data) and `83` (key reference), both mandatory | P3 §3.2.3, Table 3 | `client::table_3_authenticator_template_tags` |
+| [ok] | The `pivConnect` and `pivPutData` return-code lists, read from the raw extraction, where they are in place (the `-layout` extraction displaced them): `pivConnect` PIV_OK, CONNECTION_DESCRIPTION_MALFORMED, CONNECTION_FAILURE, CONNECTION_LOCKED; `pivPutData` seven names after its parameters. Cross-references: "Part 2, Table 3" (application properties) is right (P2 Table 3 is the property template); "Part 1, Table 7" for the mechanism (§3.4.2) is stale, Table 7 of Part 1 is the status words and the mechanism identifiers are Table 6. The crate's mechanism ids follow Table 6 | P3 §3.1.2, §3.4.1, §3.4.2; P1 Tables 6, 7 | `client::return_code_lists_of_every_entry_point` (mutations: `pivPutData` and `pivConnect` lists reordered) |
 | [ok] | Build and test on the 1.85 toolchain | `docs/msrv.md` | `cargo +1.85.0 test -p piv-model` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
 
 ## Mutation proofs
@@ -98,8 +110,39 @@ below made at least one test fail.
 - `EXPONENTIATION` `85` changed to `81`; `CERT_INFO` `71` changed to `72`: `ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85`,
   `certificate_object_tags_in_order`.
 - `DATA_MODEL_NUMBER` changed: `data_model_numbers`.
+- `CHUID` capacity 2881 changed to 2916: `every_capacity_of_table_8_matches`, `capacity_equals_the_element_sum_where_the_tables_agree`.
+- EDC max changed from 0 to 1: `error_detection_code_is_last_and_empty`, `element_tables_9_to_15_match`.
+- Fingerprints capacity 4006 changed to 4000: the same two tests.
+- `keysWithOffCardCerts` max 1 changed to 124 (the glued reading): `capacity_equals_the_element_sum_where_the_tables_agree`,
+  `element_tables_19_to_44_match`.
+- Retired certificates 19 and 20 given the recommended note instead of unread: `element_tables_19_to_44_match`.
+- MSCUID made mandatory in the retired certificate tables: `element_tables_19_to_44_match`.
+- `RetryLimit` of `97` changed to Issuer Specific; `Unblocks` Platform Specific moved off `00`:
+  `auth_reference_retry_and_unblock_cells`.
+- VERIFY contactless changed from SM or VCI to VCI: `contactless_availability_of_table_2`.
 - PUK contactless made VCI; `9B` contactless made Always; Fingerprints contact access made Always:
   `auth_reference_kinds_and_conditions`, `key_security_conditions`, `every_row_of_tables_2_and_3_matches`.
+- Part 3 (`tests/client.rs`): `pivCrypt` given the return codes of `pivGetData`: `every_code_is_listed_somewhere_and_ok_is_first`,
+  `return_code_lists_of_every_entry_point`.
+- `PIV_SM_FAILED` added to `pivPutData`: `return_code_lists_of_every_entry_point`.
+- Connection element `Local` `90` changed to `80`; the `8x` test changed to `9x`: `table_2_connection_description_tags`,
+  `worked_connection_descriptions_of_section_3_1_2`.
+- `pivGenerateKeyPair` moved into the cryptographic group: `table_1_entry_points_and_groups`.
+- Entry point name `pivLogIntoCardApplication` misspelt: `table_1_entry_points_and_groups`.
+- `contact_only` without `pivGenerateKeyPair`; the `pivCrypt` key `04` rule moved to `9D`; empty-object code `Ok`;
+  minimum buffer 1024; authenticator template tag `61`: `stated_rules_of_the_client_api` (the last:
+  `table_3_authenticator_template_tags`).
+- 2026-12 round, `src/secure_messaging.rs`: `Cs7` nonce 24 changed to 16: `table_18_cipher_suites`; `Cs2` KDF bits 512 changed to
+  256: `table_18_cipher_suites`, `constructed_four_session_keys_fill_the_kdf_output`; `Cs7` hash changed to SHA-256:
+  `table_18_cipher_suites`; `TAG_MAC` `8E` changed to `8F`: `table_21_secure_messaging_tags`; Intermediate role `12` changed to
+  `11`, and `7F49`/`5F20` swapped in `CVC_TAGS`: `tables_19_and_20_certificate_formats`; `MAC_TLV_LEN` 10 changed to 9 and
+  `RESPONSE_COUNTER_MSB` `80` changed to `40`: `framing_constants_of_section_4_2`.
+- 2026-12 round, Table 1: `pairing_code_required` with its `!` removed: `table_1_every_row_and_every_check_mark`; `5C` in the
+  value list changed to `5D`: `table_1_every_row_and_every_check_mark` and the unit test `every_table_1_value_is_accepted`.
+- 2026-12 round: `has_retry_counter` made `true` for `98`: `pairing_code_has_no_retry_counter_while_table_4_prints_issuer_specific`;
+  `pivPutData` list with `CARD_READER_ERROR` and `INSUFFICIENT_CARD_RESOURCE` swapped: `return_code_lists_of_every_entry_point`;
+  `pivConnect` list reversed at its ends (`Ok` moved last): `return_code_lists_of_every_entry_point`,
+  `every_code_is_listed_somewhere_and_ok_is_first`; 3DES `key_bits` 192 changed to 168: `families_key_bits_and_deprecation`.
 
 Not mutation-proven, and so not marked `[ok]` above: `KeyRef::kind`, the `names_are_distinct_and_non_empty` test and
 the `[unread]` rows' derived values.

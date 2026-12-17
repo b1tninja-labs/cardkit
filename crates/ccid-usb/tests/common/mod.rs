@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use ccid_usb::{UsbBulk, UsbControl, UsbInterrupt};
+use ccid_usb::{UsbBulk, UsbControl, UsbControlIn, UsbInterrupt};
 
 /// The backend error the script injects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +40,12 @@ pub enum Step {
     InClaim(usize),
     /// The crate must send exactly this control setup packet.
     Control([u8; 8]),
+    /// The crate must send exactly this control-IN setup packet; its data stage is these bytes.
+    ControlIn([u8; 8], Vec<u8>),
+    /// As `ControlIn`, but the request fails (a stall, say).
+    ControlInFail([u8; 8], MockError),
+    /// As `ControlIn`, but the backend reports this many bytes whatever it wrote.
+    ControlInClaim([u8; 8], usize),
     /// The next Interrupt-IN read returns this (`None` is a timeout).
     Interrupt(Option<Vec<u8>>),
 }
@@ -116,6 +122,33 @@ impl UsbControl for Script {
                 "unexpected control request {setup:02X?}, script has {}",
                 other.is_some()
             ),
+        }
+    }
+}
+
+impl UsbControlIn for Script {
+    fn control_in(&mut self, setup: [u8; 8], buf: &mut [u8]) -> Result<usize, MockError> {
+        match self.steps.pop_front() {
+            Some(Step::ControlIn(expected, data)) => {
+                assert_eq!(setup, expected, "control-IN setup packet differs");
+                assert!(
+                    data.len() <= buf.len(),
+                    "device data {} exceeds wLength-sized buffer {}",
+                    data.len(),
+                    buf.len()
+                );
+                buf[..data.len()].copy_from_slice(&data);
+                Ok(data.len())
+            }
+            Some(Step::ControlInFail(expected, e)) => {
+                assert_eq!(setup, expected, "control-IN setup packet differs");
+                Err(e)
+            }
+            Some(Step::ControlInClaim(expected, n)) => {
+                assert_eq!(setup, expected, "control-IN setup packet differs");
+                Ok(n)
+            }
+            _ => panic!("unexpected control-IN request {setup:02X?}"),
         }
     }
 }
