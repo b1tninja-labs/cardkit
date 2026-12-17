@@ -4,7 +4,7 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 587. Placed under a clause: 526. Not placed (listed under Unanchored): 61.
+Rows read: 588. Placed under a clause: 527. Not placed (listed under Unanchored): 61.
 
 ## Summary by module
 
@@ -13,11 +13,11 @@ Rows read: 587. Placed under a clause: 526. Not placed (listed under Unanchored)
 | apdu-core | 111 | 9 | 13 | 133 | 218 | 125 | 8 |
 | apdu-exchange | 85 | 20 | 21 | 126 | 179 | 116 | 10 |
 | ccid-proto | 75 | 0 | 13 | 88 | 72 | 80 | 8 |
-| ccid-usb | 85 | 6 | 11 | 102 | 151 | 92 | 10 |
+| ccid-usb | 86 | 6 | 11 | 103 | 152 | 93 | 10 |
 | piv-model | 55 | 1 | 1 | 57 | 67 | 51 | 6 |
 | usb-descriptors | 66 | 4 | 1 | 71 | 115 | 57 | 14 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 481 | 41 | 65 | 587 | 804 | 526 | 61 |
+| **Total** | 482 | 41 | 65 | 588 | 805 | 527 | 61 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -27,18 +27,18 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 
 | Module | `[ok]` stated / rows | `[unread]` stated / rows | `[open]` stated / rows | Tests stated / names cited |
 |---|---:|---:|---:|---:|
-| apdu-core | 111 / 111 | 9 / 9 | 13 / 13 | 230 / 218 **differs** |
-| apdu-exchange | 85 / 85 | 20 / 20 | 21 / 21 | 187 / 179 **differs** |
-| ccid-proto | 75 / 75 | 0 / 0 | 13 / 13 | 74 / 72 **differs** |
-| ccid-usb | 85 / 85 | 6 / 6 | 11 / 11 | 155 / 151 **differs** |
+| apdu-core | 111 / 111 | 9 / 9 | 13 / 13 | 233 / 218 **differs** |
+| apdu-exchange | 85 / 85 | 20 / 20 | 21 / 21 | 194 / 179 **differs** |
+| ccid-proto | 75 / 75 | 0 / 0 | 13 / 13 | 75 / 72 **differs** |
+| ccid-usb | 86 / 86 | 6 / 6 | 11 / 11 | 157 / 152 **differs** |
 | piv-model | 55 / 55 | 1 / 1 | 1 / 1 | 93 / 67 **differs** |
-| usb-descriptors | 66 / 66 | 4 / 4 | 1 / 1 | 115 / 115 |
+| usb-descriptors | 66 / 66 | 4 / 4 | 1 / 1 | 119 / 115 **differs** |
 
 ## Summary by standard document
 
 | Document | Clauses cited | Rows | `[ok]` | `[unread]` | `[open]` |
 |---|---:|---:|---:|---:|---:|
-| CCID 1.1 | 66 | 216 | 189 | 5 | 22 |
+| CCID 1.1 | 66 | 217 | 190 | 5 | 22 |
 | ICCD 1.0 | 8 | 10 | 9 | 1 | 0 |
 | ISO/IEC 13239:2002 | 4 | 2 | 1 | 1 | 0 |
 | ISO/IEC 7816-3:2006 | 73 | 153 | 110 | 27 | 16 |
@@ -329,6 +329,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §6.3.1 | `bmSlotICCState` is `ceil(2n/8)` bytes, slots beyond the bytes read 00b | ccid-proto | `[ok]` | interrupt::notify_five_slots_two_bytes [B23]; interrupt::set_slot_bits [B24] |
 | §6.3.1 | A16: `NotifySlotChange` carries no slot count; `SlotChanges` keeps the bytes and the caller supplies the slot count | ccid-proto | `[ok]` | interrupt::notify_five_slots_two_bytes [B23] |
 | §6.3.1 | Slot tracking: every slot starts empty; a `NotifySlotChange` sets each slot to its reported current state (bit 2n) and lists the slots whose changed bit (2n+1) is set, even when the state equals the tracked one (a replaced card); slots in the second byte are read; slots the reader lacks (`bMaxSlotIndex` plus one) are ignored; a timeout or an unparsable message changes nothing | ccid-usb | `[ok]` | commands::every_slot_starts_empty_and_a_notification_sets_each_to_its_reported_state [M56, M68]; commands::a_card_replaced_between_messages_is_a_change_although_the_state_is_the_same [M57]; commands::slots_beyond_the_first_byte_are_tracked_and_slots_the_reader_lacks_are_ignored [M68]; commands::a_timeout_changes_nothing_and_a_message_that_does_not_parse_changes_nothing |
+| §6.3.1 | A `NotifySlotChange` with fewer bytes than `2 bits * slots` rounded up to a byte is refused as `Frame(Truncated)` and changes nothing, so a short message cannot read the slots it lacks as empty and forget their cards | ccid-usb | `[ok]` | commands::a_notification_shorter_than_the_slot_count_needs_is_refused_and_changes_nothing |
 | §6.3.2 | `RDR_to_PC_HardwareError` 51h: 4 bytes, `bSlot` at 1, `bSeq` at 2, code at 3; overcurrent is bit 0 | ccid-proto | `[ok]` | interrupt::hardware_error [K, B11, B38, C9] |
 | §6.3.2 | A17: the overcurrent `bError` is unspecified (re-read §6.3.2 2026-12-15: an over current error is returned in `bStatus` and `bError`, no value). The code makes no assumption; it arrives as an ordinary `ErrorKind` | ccid-proto | `[open]` | none |
 | §6.3.2 | `HardwareError` is reported with its slot, `bSeq` and raw code; the overcurrent bit (01h) marks the slot, which stays marked until its changed bit is set in a `NotifySlotChange` or the host powers the slot on again successfully. The mark and its clearing are this crate's reading of "the CCID will deactivate the slot" (the spec states no host rule); other code bits mark nothing | ccid-usb | `[ok]` | commands::an_overcurrent_error_marks_the_slot_until_its_card_changes [M58, M59]; commands::a_hardware_error_without_the_overcurrent_bit_is_reported_but_marks_nothing [M60]; commands::powering_the_slot_on_again_clears_its_overcurrent_mark [M61]; commands::a_failed_power_on_keeps_the_overcurrent_mark [M62] |
