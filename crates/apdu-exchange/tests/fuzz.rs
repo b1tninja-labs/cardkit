@@ -4,6 +4,9 @@
 //! sequence panics, that a length the engine reports never passes the buffer it was given, and that a run
 //! against a card that cooperates, or one that only fails, ends within a bound.
 
+// Narrowing a generated number to an index or a byte is the point of a generator.
+#![allow(clippy::cast_possible_truncation)]
+
 use apdu_core::t1::{Block, Edc, Params, Pcb, RCode, SKind};
 use apdu_core::{Command, StatusWord};
 use apdu_exchange::t0::{self, T0Engine, Tpdu};
@@ -28,7 +31,7 @@ impl Rng {
         (self.next() >> 24) as u8
     }
     fn flag(&mut self) -> bool {
-        self.next() >> 40 & 1 == 1
+        (self.next() >> 40) & 1 == 1
     }
 }
 
@@ -105,7 +108,12 @@ fn t1_engine_survives_arbitrary_events() {
                 }
                 _ => {
                     let (pcb, inf) = random_pcb(&mut r);
-                    junk = block(edc, if r.below(20) == 0 { r.byte() % 0xFF } else { 0 }, pcb, &inf);
+                    junk = block(
+                        edc,
+                        if r.below(20) == 0 { r.byte() % 0xFF } else { 0 },
+                        pcb,
+                        &inf,
+                    );
                     Event::Received(&junk)
                 }
             };
@@ -143,7 +151,10 @@ fn t1_engine_terminates_against_a_card_that_only_fails() {
                 Event::Corrupt
             };
         }
-        assert!(ended, "seed {seed}: a card that only fails never ended the run");
+        assert!(
+            ended,
+            "seed {seed}: a card that only fails never ended the run"
+        );
     }
 }
 
@@ -198,7 +209,10 @@ fn t1_engine_completes_against_a_cooperative_card_for_every_ifsc() {
             };
             event = Event::Received(Box::leak(reply.into_boxed_slice()));
         }
-        assert!(done, "ifsc {ifsc}: a cooperative card never finished the transaction");
+        assert!(
+            done,
+            "ifsc {ifsc}: a cooperative card never finished the transaction"
+        );
     }
 }
 
@@ -234,7 +248,7 @@ fn t0_engine_and_driver_survive_arbitrary_events() {
         if let Some(le) = le {
             command = command.with_le(le);
         }
-        let mut chars = move |r: &mut Rng| -> u8 {
+        let chars = move |r: &mut Rng| -> u8 {
             match r.below(8) {
                 0 => 0x60,
                 1 => 0x61,

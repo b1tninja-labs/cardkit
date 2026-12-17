@@ -688,6 +688,39 @@ fn le_above_256_needs_extended_and_is_an_error_on_a_short_transport() {
 }
 
 #[test]
+fn an_le_the_last_chain_command_cannot_carry_is_refused_before_the_first_command_is_sent() {
+    // constructed: 300 data bytes need a chain on a short transport, and Le 1000 cannot be encoded short. The
+    // refusal used to come from the last command, after 255 bytes had already gone to the card. The empty
+    // script fails the test if anything is sent.
+    let data = payload(300);
+    let cmd = Command::new(0x00, 0xCB, 0x3F, 0xFF)
+        .with_data(&data)
+        .with_le(1000);
+    let mut short = Mock::new(SHORT, vec![]);
+    assert_eq!(
+        run(&mut short, &cmd, &D, 16),
+        Err(Error::Apdu(apdu_core::Error::LeOutOfRange {
+            le: 1000,
+            max: 256
+        }))
+    );
+    // the same where the limit is what refuses: chunks of 94 (short sizing under max_command 100), so 280 bytes
+    // end in a last command of 92 bytes whose extended form with Le 1000 is 4 + 3 + 92 + 2 = 101.
+    let data = payload(280);
+    let cmd = Command::new(0x00, 0xCB, 0x3F, 0xFF)
+        .with_data(&data)
+        .with_le(1000);
+    let mut small = Mock::new(Capabilities::EXTENDED_APDU.with_max_command(100), vec![]);
+    assert_eq!(
+        run(&mut small, &cmd, &D, 16),
+        Err(Error::CommandTooLarge {
+            needed: 101,
+            max: 100
+        })
+    );
+}
+
+#[test]
 fn a_command_larger_than_the_transport_limit_with_no_room_for_a_chunk_is_too_large() {
     // constructed: max_command 6 leaves no byte of data per command.
     let data = payload(10);

@@ -204,6 +204,10 @@ impl<T: Transmit> Link<'_, '_, T> {
         let Some(mut part) = parts.next() else {
             return Err(Error::Apdu(apdu_core::Error::CommandTooShort));
         };
+        // The last command alone carries the Le, and so is the one a transport can refuse (an Le the short
+        // form cannot hold, an extended form over `max_command`): find out before the first byte is sent.
+        let last = Chunks::new(*command, chunk).last().unwrap_or(part);
+        single_form(&last, &self.caps)?;
         loop {
             let Some(next) = parts.next() else {
                 return self.complete(&part, policy, sink);
