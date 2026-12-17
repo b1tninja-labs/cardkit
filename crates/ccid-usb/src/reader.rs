@@ -5,7 +5,7 @@ use apdu_exchange::{Capabilities, Transmit};
 use ccid_proto::{
     ClockCommand, ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits,
     MechanicalFunction, Outcome, PowerSelect, ProtocolParameters, Response, ResponseBody,
-    T0ApduChanges, abort_request_setup, outcome,
+    SlotChanges, T0ApduChanges, abort_request_setup, outcome,
 };
 
 use crate::queue::InFlight;
@@ -1086,8 +1086,8 @@ impl<U: UsbInterrupt> Reader<'_, U> {
 
     /// Reads one Interrupt-IN message and folds it into [`Reader::slot_states`]: `None` when
     /// nothing arrived. A `NotifySlotChange` updates which slots hold a card; a `HardwareError`
-    /// with the overcurrent bit marks its slot. The message that does not parse leaves the state
-    /// unchanged. CCID 1.1 §3.1.2, §6.3.1, §6.3.2.
+    /// with the overcurrent bit marks its slot. A message that does not parse, or a `NotifySlotChange` with fewer
+    /// bytes than the slot count needs, leaves the state unchanged. CCID 1.1 §3.1.2, §6.3.1, §6.3.2.
     ///
     /// # Errors
     ///
@@ -1098,6 +1098,15 @@ impl<U: UsbInterrupt> Reader<'_, U> {
         let Some(message) = self.read_interrupt(&mut buf)? else {
             return Ok(None);
         };
+        // bmSlotICCState is "2 bits * number of slots" rounded up to a byte (CCID 1.1 §6.3.1): a
+        // shorter message would read the slots it lacks as empty and forget their cards
+        if let Interrupt::NotifySlotChange(state) = &message {
+            let needed = 1 + SlotChanges::byte_len_for_slots(usize::from(self.slots.slot_count()));
+            let have = 1 + state.as_bytes().len();
+            if have < needed {
+                return Err(Error::Frame(ccid_proto::Error::Truncated { needed, have }));
+            }
+        }
         Ok(Some(self.slots.apply(&message)))
     }
 }
