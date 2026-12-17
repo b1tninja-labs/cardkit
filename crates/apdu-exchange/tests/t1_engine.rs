@@ -312,6 +312,25 @@ fn an_abort_request_from_the_card_is_answered_and_ends_the_transaction() {
     assert_eq!(l.ev(&SELECT, Event::Start), Err(T1Error::NeedsResync));
 }
 
+#[test]
+fn a_start_event_after_an_abort_response_also_ends_the_transaction() {
+    // The documentation of `Event::Received` says the next event of any kind ends the transaction with
+    // `Aborted`. A caller that answers the abort with `StartResynch` (the recovery the error asks for) must not
+    // be told `Busy` and left in a state only a spurious Timeout leaves.
+    for start in [
+        Event::Start,
+        Event::StartResynch,
+        Event::StartIfsRequest(0x20),
+    ] {
+        let mut l = Link::new();
+        l.block(&SELECT, Event::Start);
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC2, 0x00])));
+        assert_eq!(l.ev(&SELECT, start), Err(T1Error::Aborted), "{start:?}");
+        l.block(&SELECT, Event::StartResynch);
+    }
+}
+
 // --- error handling (§11.6.3) -----------------------------------------------------------------
 
 #[test]

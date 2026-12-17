@@ -237,10 +237,15 @@ impl T1Engine {
     ///
     /// # Errors
     ///
-    /// [`T1Error::InvalidNad`] for `FF`.
+    /// [`T1Error::InvalidNad`] for `FF`; [`T1Error::InvalidIfs`] for an IFSC of `00` or `FF` (reserved, §11.4.2;
+    /// [`Params::from_bytes`] never produces one, but the fields are public). An IFSC of 0 would make every
+    /// I-block empty and chained, and the command would never end.
     pub fn new(params: Params, nad: u8) -> Result<Self, T1Error> {
         if nad == NAD_INVALID {
             return Err(T1Error::InvalidNad);
+        }
+        if params.ifsc == 0x00 || params.ifsc == 0xFF {
+            return Err(T1Error::InvalidIfs(params.ifsc));
         }
         Ok(Self {
             nad,
@@ -314,6 +319,10 @@ impl T1Engine {
         tx: &mut [u8],
         out: &mut [u8],
     ) -> Result<Step, T1Error> {
+        if self.phase == Phase::Aborting {
+            // The next event of any kind ends the transaction, a start event included.
+            return Err(T1Error::Aborted);
+        }
         match event {
             Event::Start => {
                 self.can_start()?;
