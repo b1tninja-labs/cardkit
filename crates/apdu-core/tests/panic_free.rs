@@ -106,6 +106,22 @@ fn exercise(bytes: &[u8]) {
     if let Ok(ia) = InitialAccess::from_value(bytes) {
         let _ = ia.command();
     }
+    for e in apdu_core::EfDir::new(bytes).entries().flatten() {
+        if let apdu_core::DirEntry::Template(t) = e {
+            let _ = (
+                t.aid(),
+                t.label(),
+                t.file_reference(),
+                t.url(),
+                t.selection(),
+            );
+            let _ = t.command_apdus().count();
+        }
+    }
+    let _ = apdu_core::ApplicationTemplate::from_value(bytes);
+    if let Ok(p) = apdu_core::select_path(bytes, apdu_core::PathTarget::Ef) {
+        let _ = p.count();
+    }
     let ef = EfAtr::new(bytes);
     let _ = ef.card_service_data();
     let _ = ef.card_life_cycle();

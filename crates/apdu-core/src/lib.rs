@@ -30,6 +30,8 @@
 //! * [`FileControlParameters`] reads tag `82` (file descriptor and data coding byte) and tag `8A` (life cycle) of a
 //!   file's control parameters, [`InitialAccess`] the initial access data of §8.1.2, [`EfAtr`] the content of
 //!   EF.ATR, and [`tlv_objects`] the BER-TLV they are written in.
+//! * [`EfDir`] reads the application templates of EF.DIR, [`read_dir_atr`], [`select_by_df_name`] and [`select_path`]
+//!   build the commands that read it and select an application.
 //! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
 //!   protocols, historical bytes and the check byte.
 //!
@@ -56,6 +58,7 @@ mod atr;
 mod chain;
 mod class;
 mod command;
+mod dir;
 mod ef_atr;
 mod envelope;
 mod error;
@@ -83,6 +86,12 @@ pub use chain::{
 pub use class::{Class, SecureMessaging, ins_is_valid, try_clear_chaining, try_set_chaining};
 pub use command::{
     Command, EXTENDED_MAX_LC, EXTENDED_MAX_LE, Form, HEADER_LEN, SHORT_MAX_LC, SHORT_MAX_LE,
+};
+pub use dir::{
+    AppSelection, ApplicationTemplate, DirEntry, DirError, EfDir, PathError, PathSelects,
+    PathTarget, SelectionError, TAG_APPLICATION_IDENTIFIER, TAG_APPLICATION_LABEL,
+    TAG_APPLICATION_TEMPLATE, TAG_COMMAND_APDU, TAG_FILE_REFERENCE, TAG_URL, read_dir_atr,
+    select_by_df_name, select_path,
 };
 pub use ef_atr::{EF_ATR_PATH, EF_DIR_PATH, EF_DIR_SHORT_ID, EfAtr};
 pub use envelope::{

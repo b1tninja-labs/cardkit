@@ -22,6 +22,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - Chaining: `CHAINING_BIT`, `set_chaining`, `clear_chaining`, `is_chaining`, `Fragmenter` (`new`,
   `with_chunk_len`), `DEFAULT_CHUNK_LEN`, `MAX_CHUNK_LEN`.
 - GET RESPONSE and re-issue after `6Cxx`: `GET_RESPONSE_INS`, `get_response`, `get_response_for`, `reissue_with_exact_le`.
+- EF.DIR: `EfDir`, `DirEntry`, `ApplicationTemplate`, `AppSelection`, `SelectionError`, `DirError`, `select_by_df_name`, `select_path` (`PathSelects`, `PathTarget`, `PathError`), `read_dir_atr`, the `TAG_APPLICATION_*`, `TAG_FILE_REFERENCE`, `TAG_COMMAND_APDU` and `TAG_URL` constants.
 - ENVELOPE: `ENVELOPE_INS_APDU`, `ENVELOPE_INS_BER_TLV`, `EnvelopeKind`, `envelope`, `EnvelopeSplitter`, `MAX_SEGMENT_LEN`.
 - Class byte and INS: `Class` (`decode`, `encode`, `chaining`, `channel`, `is_interindustry`), `SecureMessaging`,
   `try_set_chaining`, `try_clear_chaining`, `ins_is_valid`.
@@ -317,3 +318,21 @@ repository and compared with `diff`; every mutation compiled.
 | M134 | `parse` reads the CRC high byte first | `t1_blocks::a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `the_largest_crc_block_is_259_bytes` |
 | M135 | `parse` leaves NAD out of the CRC | `t1_blocks::a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `the_largest_crc_block_is_259_bytes` |
 | M136 | the table is built with the unreflected polynomial | the same five tests as `M130` |
+
+### EF.DIR
+
+Ids `M137` to `M147`. Each applied once to `src/dir.rs` by a script, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy and compared; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M137 | `ApplicationTemplate::from_value` accepts a second AID | `ef_dir::a_template_has_one_and_only_one_application_identifier` |
+| M138 | a file reference of two bytes no longer selects by path (`>= 3`) | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M139 | a one-byte file reference taken as DF name selection | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M140 | path and commands together no longer an error | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M141 | first and next SELECT by AID swap P2 (`02` first) | `ef_dir::select_by_aid_is_00a4_0400_first_and_0402_after` |
+| M142 | every pair of an EF path selected with P1 `02` | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
+| M143 | READ RECORD(S) for EF.DIR P2 `04`, not `05` | `ef_dir::the_access_method_of_the_card_service_data_byte_picks_the_read_command` |
+| M144 | GET DATA INS `CB` | the same test as `M143` |
+| M145 | a reserved access value reads as READ BINARY | the same test as `M143` |
+| M146 | a path of two bytes accepted | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
+| M147 | a bare `4F` object in EF.DIR returned as `Other` | `ef_dir::ef_dir_is_templates_and_bare_aids_in_any_order` |
