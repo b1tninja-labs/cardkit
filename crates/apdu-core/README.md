@@ -336,3 +336,14 @@ Ids `M137` to `M147`. Each applied once to `src/dir.rs` by a script, `cargo test
 | M145 | a reserved access value reads as READ BINARY | the same test as `M143` |
 | M146 | a path of two bytes accepted | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
 | M147 | a bare `4F` object in EF.DIR returned as `Other` | `ef_dir::ef_dir_is_templates_and_bare_aids_in_any_order` |
+
+### Table 5
+
+Ids `M148` to `M151`. Applied once each to `src/status.rs` or `src/specific.rs` by a script, `cargo test -p apdu-core --test iso7816_4_tables table_5` run, the file restored; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M148 | `StatusWord::class` ends the execution errors at `65`, not `66` | `iso7816_4_tables::table_5_rows_group_as_figure_1_and_the_raw_text` |
+| M149 | `6B00` no longer interindustry in `validity` | the same test |
+| M150 | `response_data_allowed` forbids data from SW1 `65`, not `64` | the same test |
+| M151 | `68XX` no longer interindustry in `validity` | the same test |
