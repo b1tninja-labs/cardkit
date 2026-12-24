@@ -331,6 +331,86 @@ fn a_start_event_after_an_abort_response_also_ends_the_transaction() {
     }
 }
 
+#[test]
+fn the_interface_device_aborts_a_chained_response_with_s_abort_request() {
+    // rule 9: either the transmitter or the receiver of a chain may send S(ABORT request), answered by
+    // S(ABORT response). Here we receive a chain: in place of R(1) we send S(ABORT request) (constructed).
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    let b = l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9]))); // I(0,1)
+    assert_eq!(b, [0x00, 0xC2, 0x00, 0xC2]); // S(ABORT request): no INF, §11.3.3
+    // the card answers S(ABORT response); the transaction ends and the numbers are in doubt
+    assert_eq!(
+        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0xE2, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+    assert_eq!(l.ev(&SELECT, Event::Start), Err(T1Error::NeedsResync));
+    l.block(&SELECT, Event::StartResynch);
+}
+
+#[test]
+fn the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece() {
+    // rule 9, transmitter side: the 70-byte command would continue with I(1,1); S(ABORT request) goes instead.
+    let cmd = payload(70);
+    let mut l = Link::new();
+    l.block(&cmd, Event::Start);
+    l.eng.request_abort().unwrap();
+    let b = l.block(&cmd, Event::Received(&blk(&[0x00, 0x90, 0x00]))); // R(1)
+    assert_eq!(b, [0x00, 0xC2, 0x00, 0xC2]);
+    assert_eq!(
+        l.ev(&cmd, Event::Received(&blk(&[0x00, 0xE2, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+}
+
+#[test]
+fn an_unanswered_s_abort_request_is_sent_again() {
+    // rule 7.3: "When S(... request) was transmitted and ... a BWT time-out occurs, S(... request) is retransmitted"
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    assert_eq!(l.block(&SELECT, Event::Timeout), [0x00, 0xC2, 0x00, 0xC2]);
+    // a block that is not S(ABORT response) is the same failure
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9]))),
+        [0x00, 0xC2, 0x00, 0xC2]
+    );
+}
+
+#[test]
+fn a_card_s_request_while_our_abort_is_outstanding_is_not_its_answer() {
+    // rule 7.3: only S(ABORT response) answers S(ABORT request); an S(WTX request) is not taken, the request repeats
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC3, 1, 1]))),
+        [0x00, 0xC2, 0x00, 0xC2]
+    );
+}
+
+#[test]
+fn an_abort_request_needs_a_transaction_and_does_not_outlive_it() {
+    let mut l = Link::new();
+    assert_eq!(l.eng.request_abort(), Err(T1Error::NoTransaction));
+    // an unchained exchange has no chain to abort: the request lapses and the response is delivered
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    assert_eq!(
+        l.done(&SELECT, Event::Received(&blk(&[0x00, 0x00, 1, 0xAA]))),
+        [0xAA]
+    );
+    // and it does not carry into the next command, which chains its response normally
+    l.block(&SELECT, Event::Start);
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x60, 1, 9]))),
+        blk(&[0x00, 0x80, 0x00]) // R(0): the next expected N(S) is 0 after I(1,1)
+    );
+}
+
 // --- error handling (§11.6.3) -----------------------------------------------------------------
 
 #[test]

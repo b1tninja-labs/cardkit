@@ -1082,6 +1082,32 @@ fn the_envelope_segments_are_the_extended_encoding_of_the_command() {
 }
 
 #[test]
+fn a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit() {
+    // constructed: a transport of 261 bytes that takes extended APDUs, 500 data bytes and Le 300. The
+    // encapsulated APDU is 7 + 500 + 2 = 509 bytes. Le 300 does not fit a short ENVELOPE, so the last ENVELOPE
+    // is `00 C2 00 00 00 00 Lc <segment> 01 2C`, 9 bytes more than its segment: at most 252 segment bytes in 261.
+    // Cutting at 255 leaves a last segment of 254, which would be refused as too large although 255 + 2 + 252
+    // sends the same bytes.
+    let data = payload(500);
+    let cmd = put(&data).with_le(300);
+    let apdu = cat(&[&h("00 DB 3F FF 00 01 F4"), &data, &h("01 2C")]);
+    assert_eq!(apdu.len(), 509);
+    let steps = vec![
+        (cat(&[&h("00 C2 00 00 FF"), &apdu[..255]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 C2 00 00 02"), &apdu[255..257]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 C2 00 00 00 00 FC"), &apdu[257..], &h("01 2C")]),
+            ok(h("90 00")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT.with_extended(true), steps);
+    assert_eq!(run(&mut m, &cmd, &ENVELOPE, 16).unwrap(), (vec![], 0x9000));
+}
+
+#[test]
 fn the_last_envelope_carries_the_le_and_its_response_is_the_response() {
     // constructed: Le 10 (`00 0A` in the encapsulated APDU, `0A` on the last ENVELOPE only).
     let data = payload(300);

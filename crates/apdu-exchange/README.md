@@ -322,3 +322,72 @@ repository and compared with `diff`.
 |---|---|---|
 | M123 | the engine encodes every block it sends with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
 | M124 | the engine parses every block it receives with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
+
+### T=1 chain abortion by the interface device
+
+Ids `M125` to `M131`, applied once each to `src/t1.rs`, `cargo test -p apdu-exchange --test t1_engine` run, the file restored from a copy outside the
+repository and compared with `diff`. Ids are the next free after `M124`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M125 | the abort request is not honoured in place of the R-block of a chained response | `t1_engine::the_interface_device_aborts_a_chained_response_with_s_abort_request` |
+| M126 | the abort request is not honoured in place of the next piece of a chained command | `t1_engine::the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece` |
+| M127 | S(ABORT response) completes the exchange instead of ending it with `Aborted` | `t1_engine::the_interface_device_aborts_a_chained_response_with_s_abort_request`, `t1_engine::the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece` |
+| M128 | the request is sent as S(WTX request) | `t1_engine::an_unanswered_s_abort_request_is_sent_again` and the two tests above |
+| M129 | `Event::Start` does not clear a pending abort request | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |
+| M130 | a card S-request is answered while our S(ABORT request) is outstanding | `t1_engine::a_card_s_request_while_our_abort_is_outstanding_is_not_its_answer` |
+| M131 | `request_abort` is accepted with no transaction | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |
+
+### Timing helpers
+
+Ids `M132` to `M142`, applied once each to `src/timing.rs`, `cargo test -p apdu-exchange --test timing` run, the file restored from a copy outside the
+repository and compared with `diff`. (The first try at `M132` did not compile and was replaced by the edit listed.)
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M132 | `T1Timing::bwt` reads BWI plus one | `timing::bwt_is_11_etu_plus_2_to_the_bwi_times_960_times_fd_over_f` |
+| M133 | `block_wait` ignores the multiplier | `timing::a_wtx_multiplier_scales_the_whole_bwt_and_a_normal_send_waits_one_bwt` |
+| M134 | `cwt` reads BWI in place of CWI | `timing::cwt_is_11_plus_2_to_the_cwi_etu` |
+| M135 | the silence of rule 6.1 is always CWT | `timing::the_silence_of_rule_6_1_is_the_larger_of_cwt_and_bgt` |
+| M136 | the silence of rule 6.1 is always BGT | `timing::the_silence_of_rule_6_1_is_the_larger_of_cwt_and_bgt` |
+| M137 | `T0Timing::wt` uses WI plus one | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M138 | `T0Timing::gt` ignores the extra guard time | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M139 | `completion_after_sw2` is 11 etu | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M140 | `cgt` uses the T=0 guard time (N = 255 is 12 etu) | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
+| M141 | `bgt` is 21 etu | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
+| M142 | `command_delay` is always `None` | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+
+### ENVELOPE last segment
+
+Ids `M143` and `M144`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test traffic` run, the file restored from a copy outside the
+repository and compared with `diff`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M143 | the last segment is never shortened to fit the transport | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
+| M144 | the cut ignores the shortened last segment and cuts at the segment length | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
+
+### T=1 card side
+
+Ids `M145` to `M161`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the
+repository and compared with `diff`. Two further trial edits were not mutations of behaviour (a branch of `on_r` for the executing phase and a reset of the received length when idle were found to repeat what `fail` and the acknowledging arm already did) and the code that carried them was removed.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M145 | the card does not alternate the interface device's expected N(S) | `t1_card::a_chained_command_is_acknowledged_with_r_n_r_and_concatenated`, `t1_card::the_card_and_the_engine_exchange_commands_and_responses_of_every_shape` |
+| M146 | the card cuts its response at IFSC instead of IFSD | `t1_card::an_ifs_request_of_the_engine_changes_the_size_of_the_cards_blocks` |
+| M147 | the card reads R(N(R)) with N(R) equal to N(S) as an acknowledgement and the other as a request to repeat | `t1_card::a_chained_response_waits_for_the_r_blocks_of_the_interface_device` |
+| M148 | the card acknowledges a chained command with the error code `0010` | `t1_card::a_chained_command_is_acknowledged_with_r_n_r_and_concatenated` |
+| M149 | the card's blocks carry the received NAD, not its swap | `t1_card::the_addresses_of_the_reply_are_the_swap_of_the_request` |
+| M150 | S(RESYNCH request) does not restart the card's N(S) | `t1_card::s_resynch_request_of_the_engine_restarts_the_card` |
+| M151 | S(IFS request) is answered but IFSD is not set | `t1_card::an_ifs_request_of_the_engine_changes_the_size_of_the_cards_blocks` |
+| M152 | the card falls silent one failure early | `t1_card::the_card_stays_silent_after_the_second_failure_in_succession` |
+| M153 | a bad LRC is answered with the code `0010` | `t1_card::an_invalid_first_block_is_answered_with_r_0` |
+| M154 | the card does not check the N(S) of the interface device's I-block | `t1_card::a_block_with_the_wrong_n_s_or_too_long_for_ifsc_is_not_taken` |
+| M155 | the card does not check LEN against IFSC | `t1_card::a_block_with_the_wrong_n_s_or_too_long_for_ifsc_is_not_taken` |
+| M156 | the S(ABORT response) does not report that the exchange was dropped | `t1_card::an_abort_of_the_engine_is_answered_and_drops_the_command` |
+| M157 | any S(WTX response) answers S(WTX request), whatever its INF | `t1_card::an_unanswered_wtx_request_is_repeated_when_the_reply_is_invalid` |
+| M158 | a response may be given while S(WTX request) is outstanding (the error is a different one) | `t1_card::respond_and_wtx_need_a_command_and_a_response_cannot_outrun_the_wtx_answer` |
+| M159 | the card's N(S) does not alternate when the next command acknowledges its last block | `t1_card::the_next_command_acknowledges_the_last_response_block` |
+| M160 | an S(WTX request) whose answer is invalid is not repeated | `t1_card::an_unanswered_wtx_request_is_repeated_when_the_reply_is_invalid` |
+| M161 | the card answers an invalid block or an R-block while the command runs | `t1_card::an_r_block_while_the_card_is_working_is_not_answered` |
