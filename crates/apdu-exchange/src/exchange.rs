@@ -247,26 +247,40 @@ impl<T: Transmit> Link<'_, '_, T> {
                 max: self.caps.max_command,
             });
         }
-        let last_len = total - (total - 1) / piece_max * piece_max;
         let mut piece = [0u8; MAX_CHUNK_LEN];
         let envelope = Command::new(command.cla, ENVELOPE_INS, 0, 0);
-        // The last ENVELOPE carries the Le, which not every transport can take: find out now.
-        let last = Command {
-            le: command.le,
-            ..envelope.with_data(&piece[..last_len])
+        // The last ENVELOPE carries the Le, which not every transport can take, and which may need the extended
+        // form (an Le above 256), nine bytes longer than the short one: find the longest last segment the
+        // transport takes, before the first byte is sent.
+        let mut last_len = total - (total - 1) / piece_max * piece_max;
+        let last_form = |len: usize, piece: &[u8]| {
+            let last = Command {
+                le: command.le,
+                ..envelope.with_data(&piece[..len])
+            };
+            single_form(&last, &self.caps)
         };
-        single_form(&last, &self.caps)?;
+        let first = last_len;
+        while last_form(last_len, &piece).is_err() {
+            if last_len == 1 {
+                // Nothing fits: report the refusal of the segment the cut at `piece_max` makes.
+                last_form(first, &piece)?;
+            }
+            last_len -= 1;
+        }
 
         let mut from = 0;
-        while total - from > piece_max {
-            let part = &mut piece[..piece_max];
+        // Segments of `piece_max`, then the rest minus the last segment, so the last is `last_len`.
+        while total - from > last_len {
+            let len = (total - from - last_len).min(piece_max);
+            let part = &mut piece[..len];
             extended_segment(command, from, part);
             let (status, data_len) = self.send(&envelope.with_data(part), Form::Short)?;
             if !status.is_success() {
                 sink.push(&self.rx[..data_len])?;
                 return Ok(status);
             }
-            from += piece_max;
+            from += len;
         }
         let part = &mut piece[..total - from];
         extended_segment(command, from, part);

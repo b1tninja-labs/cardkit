@@ -356,3 +356,13 @@ repository and compared with `diff`. (The first try at `M132` did not compile an
 | M140 | `cgt` uses the T=0 guard time (N = 255 is 12 etu) | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
 | M141 | `bgt` is 21 etu | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
 | M142 | `command_delay` is always `None` | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+
+### ENVELOPE last segment
+
+Ids `M143` and `M144`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test traffic` run, the file restored from a copy outside the
+repository and compared with `diff`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M143 | the last segment is never shortened to fit the transport | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
+| M144 | the cut ignores the shortened last segment and cuts at the segment length | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
