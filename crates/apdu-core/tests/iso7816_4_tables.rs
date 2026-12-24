@@ -7,7 +7,8 @@
 use apdu_core::{
     CardServiceData, DataCodingByte, DefinedIn, DirAtrAccess, ENVELOPE_INS_APDU,
     ENVELOPE_INS_BER_TLV, GET_RESPONSE_INS, Historical, InsKind, Instruction, MaxChannels,
-    SelectionMethods, Specific, StatusWord, WriteBehaviour, ins_data_is_ber_tlv, ins_kind,
+    SelectionMethods, Specific, StatusClass, StatusWord, Validity, WriteBehaviour,
+    ins_data_is_ber_tlv, ins_kind,
 };
 
 use Instruction as I;
@@ -500,4 +501,80 @@ fn the_tables_come_out_of_historical_bytes_by_header() {
     let h = Historical::parse(&none).unwrap();
     assert_eq!(h.capability_tables(), None);
     assert_eq!(h.card_service_data(), None);
+}
+
+// ---- Table 5 and Figure 1 ----
+
+/// Table 5 as `pdftotext -raw` prints it: each group's label, then its codes, then its meanings in the same order
+/// (2 + 2 + 3 + 9 rows, equal counts per group). Typed here as (SW1, `Some(SW2)` for a row with a fixed SW2 or
+/// `None` for `XX`, group, aborted by Figure 1 and the text below Table 5).
+#[test]
+fn table_5_rows_group_as_figure_1_and_the_raw_text() {
+    use StatusClass as C;
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum G {
+        Normal,
+        Warning,
+        Execution,
+        Checking,
+    }
+    let rows: [(u8, Option<u8>, G); 16] = [
+        (0x90, Some(0x00), G::Normal),
+        (0x61, None, G::Normal),
+        (0x62, None, G::Warning),
+        (0x63, None, G::Warning),
+        (0x64, None, G::Execution),
+        (0x65, None, G::Execution),
+        (0x66, None, G::Execution),
+        (0x67, Some(0x00), G::Checking),
+        (0x68, None, G::Checking),
+        (0x69, None, G::Checking),
+        (0x6A, None, G::Checking),
+        (0x6B, Some(0x00), G::Checking),
+        (0x6C, None, G::Checking),
+        (0x6D, Some(0x00), G::Checking),
+        (0x6E, Some(0x00), G::Checking),
+        (0x6F, Some(0x00), G::Checking),
+    ];
+    let count = |g| rows.iter().filter(|r| r.2 == g).count();
+    assert_eq!(
+        [
+            count(G::Normal),
+            count(G::Warning),
+            count(G::Execution),
+            count(G::Checking)
+        ],
+        [2, 2, 3, 9]
+    );
+    for (sw1, fixed, group) in rows {
+        let sw2s: &[u8] = match fixed {
+            Some(v) => &[v][..],
+            None => &[0x00, 0x7F, 0xFF],
+        };
+        for &sw2 in sw2s {
+            let sw = StatusWord::new(sw1, sw2);
+            let class = sw.class();
+            let in_group = match group {
+                G::Normal => matches!(class, C::Success | C::MoreData { .. }),
+                G::Warning => matches!(class, C::Warning { .. } | C::Counter { .. }),
+                G::Execution => matches!(class, C::ExecutionError { .. }),
+                // 6C is the "wrong Le" row of the checking errors, with its own class
+                G::Checking => matches!(class, C::CheckingError { .. } | C::WrongLength { .. }),
+            };
+            assert!(in_group, "{sw}: {class:?}");
+            assert_eq!(sw.validity(), Validity::Interindustry, "{sw}");
+            // "If the process is aborted with a value of SW1 from '64' to '6F', then the response data field
+            // shall be absent": the execution and checking errors
+            assert_eq!(
+                sw.response_data_allowed(),
+                matches!(group, G::Normal | G::Warning),
+                "{sw}"
+            );
+        }
+    }
+    // a value outside every row of Table 5
+    for sw in [0x6000u16, 0x6050, 0x7000, 0x9100, 0x0000] {
+        let sw = StatusWord::from(sw);
+        assert!(matches!(sw.class(), C::Unclassified { .. }), "{sw}");
+    }
 }
