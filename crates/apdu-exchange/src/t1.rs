@@ -12,7 +12,7 @@
 //!
 //! # Not built
 //!
-//! * The card side. Only the interface device's rules are implemented.
+//! * The card side: see [`t1_card`](crate::t1_card). This engine implements only the interface device's rules.
 //! * Timing. The caller measures BWT, CWT and BGT and reports a time-out; [`Step::Send`] carries the BWT
 //!   multiplier of a waiting time extension, and [`timing::T1Timing`](crate::timing::T1Timing) computes the waits.
 //! * What follows an ABORT response from the card (see [`Event::Received`]). The interface device's own
@@ -121,6 +121,13 @@ pub enum T1Error {
     CommandChanged,
     /// A block could not be built, normally because `tx` is too small (259 bytes always suffice, 258 with an LRC).
     Block(BlockError),
+    /// The command APDU the card is receiving does not fit its buffer (card side, [`T1Card`](crate::t1_card::T1Card)).
+    CommandBufferTooSmall {
+        /// Bytes the command needs so far.
+        needed: usize,
+        /// Bytes the buffer has.
+        available: usize,
+    },
     /// The response APDU does not fit `out`. The card still holds the rest of the chain: resynchronise.
     ResponseBufferTooSmall {
         /// Bytes the response needs so far.
@@ -153,6 +160,9 @@ impl fmt::Display for T1Error {
             Self::Block(e) => write!(f, "block: {e}"),
             Self::ResponseBufferTooSmall { needed, available } => {
                 write!(f, "response of {needed} bytes does not fit {available}")
+            }
+            Self::CommandBufferTooSmall { needed, available } => {
+                write!(f, "command of {needed} bytes does not fit {available}")
             }
             Self::Resynchronised => f.write_str("resynchronised; send the command again"),
             Self::Aborted => f.write_str("the card aborted the chain"),

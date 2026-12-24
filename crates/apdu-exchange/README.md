@@ -366,3 +366,28 @@ repository and compared with `diff`.
 |---|---|---|
 | M143 | the last segment is never shortened to fit the transport | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
 | M144 | the cut ignores the shortened last segment and cuts at the segment length | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
+
+### T=1 card side
+
+Ids `M145` to `M161`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the
+repository and compared with `diff`. Two further trial edits were not mutations of behaviour (a branch of `on_r` for the executing phase and a reset of the received length when idle were found to repeat what `fail` and the acknowledging arm already did) and the code that carried them was removed.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M145 | the card does not alternate the interface device's expected N(S) | `t1_card::a_chained_command_is_acknowledged_with_r_n_r_and_concatenated`, `t1_card::the_card_and_the_engine_exchange_commands_and_responses_of_every_shape` |
+| M146 | the card cuts its response at IFSC instead of IFSD | `t1_card::an_ifs_request_of_the_engine_changes_the_size_of_the_cards_blocks` |
+| M147 | the card reads R(N(R)) with N(R) equal to N(S) as an acknowledgement and the other as a request to repeat | `t1_card::a_chained_response_waits_for_the_r_blocks_of_the_interface_device` |
+| M148 | the card acknowledges a chained command with the error code `0010` | `t1_card::a_chained_command_is_acknowledged_with_r_n_r_and_concatenated` |
+| M149 | the card's blocks carry the received NAD, not its swap | `t1_card::the_addresses_of_the_reply_are_the_swap_of_the_request` |
+| M150 | S(RESYNCH request) does not restart the card's N(S) | `t1_card::s_resynch_request_of_the_engine_restarts_the_card` |
+| M151 | S(IFS request) is answered but IFSD is not set | `t1_card::an_ifs_request_of_the_engine_changes_the_size_of_the_cards_blocks` |
+| M152 | the card falls silent one failure early | `t1_card::the_card_stays_silent_after_the_second_failure_in_succession` |
+| M153 | a bad LRC is answered with the code `0010` | `t1_card::an_invalid_first_block_is_answered_with_r_0` |
+| M154 | the card does not check the N(S) of the interface device's I-block | `t1_card::a_block_with_the_wrong_n_s_or_too_long_for_ifsc_is_not_taken` |
+| M155 | the card does not check LEN against IFSC | `t1_card::a_block_with_the_wrong_n_s_or_too_long_for_ifsc_is_not_taken` |
+| M156 | the S(ABORT response) does not report that the exchange was dropped | `t1_card::an_abort_of_the_engine_is_answered_and_drops_the_command` |
+| M157 | any S(WTX response) answers S(WTX request), whatever its INF | `t1_card::an_unanswered_wtx_request_is_repeated_when_the_reply_is_invalid` |
+| M158 | a response may be given while S(WTX request) is outstanding (the error is a different one) | `t1_card::respond_and_wtx_need_a_command_and_a_response_cannot_outrun_the_wtx_answer` |
+| M159 | the card's N(S) does not alternate when the next command acknowledges its last block | `t1_card::the_next_command_acknowledges_the_last_response_block` |
+| M160 | an S(WTX request) whose answer is invalid is not repeated | `t1_card::an_unanswered_wtx_request_is_repeated_when_the_reply_is_invalid` |
+| M161 | the card answers an invalid block or an R-block while the command runs | `t1_card::an_r_block_while_the_card_is_working_is_not_answered` |
