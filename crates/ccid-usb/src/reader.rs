@@ -878,6 +878,36 @@ impl<U: UsbBulk> Reader<'_, U> {
     /// [`Error::TooManyBusySlots`] (all before anything is sent); [`Error::BufferTooSmall`] or
     /// the backend's error when sending.
     pub fn submit(&mut self, slot: u8, command: &[u8]) -> Result<u8, Error<U::Error>> {
+        self.submit_block(Block::Xfr, slot, command)
+    }
+
+    /// Sends the `abPINOperationDataStructure` `operation` to `slot` as one `PC_to_RDR_Secure`
+    /// (`wLevelParameter` 0000h) and returns without reading the answer, so that a PIN entry
+    /// that waits for the user does not hold up a command for another slot. Everything said of
+    /// [`submit`](Self::submit) applies: the same checks come before anything is sent, the
+    /// structure is never chained (so it must fit one message), and the answer, the
+    /// `RDR_to_PC_DataBlock` of CCID 1.1 §6.1.11.10, is collected with
+    /// [`poll_response`](Self::poll_response). CCID 1.1 §3.1.3, §6.1.11.
+    ///
+    /// CCID 1.1 does not say whether a reader takes a second `Secure` (for example
+    /// `bPINOperation` 04h, cancel) for a slot whose PIN entry is pending: §3.1.3 says a slot
+    /// accepts one command at a time, so this crate refuses it with [`Error::SlotBusy`]; the
+    /// way to stop a pending entry that the standard names is [`abort`](Self::abort).
+    ///
+    /// # Errors
+    ///
+    /// As [`submit`](Self::submit).
+    pub fn submit_secure(&mut self, slot: u8, operation: &[u8]) -> Result<u8, Error<U::Error>> {
+        self.submit_block(Block::Secure, slot, operation)
+    }
+
+    /// Sends one `XfrBlock` or `Secure` message without waiting for the answer.
+    fn submit_block(
+        &mut self,
+        kind: Block,
+        slot: u8,
+        command: &[u8],
+    ) -> Result<u8, Error<U::Error>> {
         if slot > self.info.max_slot_index {
             return Err(Error::SlotOutOfRange {
                 slot,
@@ -903,10 +933,17 @@ impl<U: UsbBulk> Reader<'_, U> {
         let cmd = Command {
             slot,
             seq,
-            body: CommandBody::XfrBlock {
-                bwi: 0,
-                level_parameter: LEVEL_BEGINS_AND_ENDS,
-                data: command,
+            body: match kind {
+                Block::Xfr => CommandBody::XfrBlock {
+                    bwi: 0,
+                    level_parameter: LEVEL_BEGINS_AND_ENDS,
+                    data: command,
+                },
+                Block::Secure => CommandBody::Secure {
+                    bwi: 0,
+                    level_parameter: LEVEL_BEGINS_AND_ENDS,
+                    data: command,
+                },
             },
         };
         self.send(&cmd)?;
