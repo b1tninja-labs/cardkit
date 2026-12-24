@@ -524,3 +524,75 @@ fn an_abort_is_refused_unsent_while_another_slot_has_a_queued_command() {
     assert_eq!(r.next_seq(), 1, "the refused abort takes no bSeq");
     r.usb().finish();
 }
+
+// ---- Secure on the queue -------------------------------------------------------------------
+
+/// constructed: `abPINOperationDataStructure` for operation 02h (transfer PIN), one byte.
+const TRANSFER_PIN: [u8; 1] = [0x02];
+
+fn secure(slot: u8, seq: u8, data: &[u8]) -> Vec<u8> {
+    common::encode_command(&ccid_proto::Command {
+        slot,
+        seq,
+        body: ccid_proto::CommandBody::Secure {
+            bwi: 0,
+            level_parameter: 0,
+            data,
+        },
+    })
+}
+
+#[test]
+fn a_queued_pin_operation_is_a_secure_message_and_does_not_hold_up_another_slot() {
+    // constructed: slot 0 starts a PIN operation (Secure, bSeq 0), slot 1 gets an XfrBlock (bSeq 1);
+    // the reader answers slot 1 first, the user finishes the PIN entry later (CCID 1.1 §3.1.3,
+    // §6.1.11). Both answers are DataBlocks (§6.1.11.10).
+    let mut scratch = [0u8; 300];
+    let mut r = reader(
+        vec![
+            Step::Out(secure(0, 0, &TRANSFER_PIN)),
+            Step::Out(xfr(1, 1, 0, &SELECT)),
+            Step::In(data_block(1, 1, 0x00, 0, 0, &[0x90, 0x00])),
+            Step::In(data_block(0, 0, 0x00, 0, 0, &[0x90, 0x00])),
+        ],
+        2,
+        2,
+        &mut scratch,
+    );
+    assert_eq!(r.submit_secure(0, &TRANSFER_PIN), Ok(0));
+    assert_eq!(r.submit(1, &SELECT), Ok(1));
+    let mut out = [0u8; 8];
+    assert_eq!(r.poll_response(&mut out), Ok(Completed { slot: 1, len: 2 }));
+    assert!(r.is_busy(0));
+    assert_eq!(r.poll_response(&mut out), Ok(Completed { slot: 0, len: 2 }));
+    // literal header: 69h, dwLength 1, slot 0, seq 0, bBWI 0, level 0000h, then bPINOperation
+    assert_eq!(r.usb().sent[0], h("69 01 00 00 00 00 00 00 00 00 02"));
+    r.usb().finish();
+}
+
+#[test]
+fn a_queued_pin_operation_obeys_the_same_limits_as_a_queued_apdu() {
+    // constructed: a slot above bMaxSlotIndex, a busy slot and a structure larger than one message
+    // are refused unsent
+    let mut scratch = [0u8; 300];
+    let mut r = reader(
+        vec![Step::Out(secure(0, 0, &TRANSFER_PIN))],
+        2,
+        2,
+        &mut scratch,
+    );
+    assert!(matches!(
+        r.submit_secure(2, &TRANSFER_PIN),
+        Err(Error::SlotOutOfRange { slot: 2, .. })
+    ));
+    r.submit_secure(0, &TRANSFER_PIN).unwrap();
+    assert_eq!(
+        r.submit_secure(0, &TRANSFER_PIN),
+        Err(Error::SlotBusy { slot: 0 })
+    );
+    assert!(matches!(
+        r.submit_secure(1, &[0u8; 300]),
+        Err(Error::CommandTooLarge { .. })
+    ));
+    r.usb().finish();
+}
