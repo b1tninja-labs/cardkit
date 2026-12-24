@@ -322,3 +322,18 @@ repository and compared with `diff`.
 |---|---|---|
 | M123 | the engine encodes every block it sends with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
 | M124 | the engine parses every block it receives with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
+
+### T=1 chain abortion by the interface device
+
+Ids `M125` to `M131`, applied once each to `src/t1.rs`, `cargo test -p apdu-exchange --test t1_engine` run, the file restored from a copy outside the
+repository and compared with `diff`. Ids are the next free after `M124`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M125 | the abort request is not honoured in place of the R-block of a chained response | `t1_engine::the_interface_device_aborts_a_chained_response_with_s_abort_request` |
+| M126 | the abort request is not honoured in place of the next piece of a chained command | `t1_engine::the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece` |
+| M127 | S(ABORT response) completes the exchange instead of ending it with `Aborted` | `t1_engine::the_interface_device_aborts_a_chained_response_with_s_abort_request`, `t1_engine::the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece` |
+| M128 | the request is sent as S(WTX request) | `t1_engine::an_unanswered_s_abort_request_is_sent_again` and the two tests above |
+| M129 | `Event::Start` does not clear a pending abort request | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |
+| M130 | a card S-request is answered while our S(ABORT request) is outstanding | `t1_engine::a_card_s_request_while_our_abort_is_outstanding_is_not_its_answer` |
+| M131 | `request_abort` is accepted with no transaction | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |

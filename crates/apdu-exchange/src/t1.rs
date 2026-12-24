@@ -15,7 +15,8 @@
 //! * The card side. Only the interface device's rules are implemented.
 //! * Timing. The caller measures BWT, CWT and BGT; [`Step::Send`] carries the BWT multiplier of a waiting
 //!   time extension. The BWT formula of §11.4.3 was garbled in the extracted text and is not computed.
-//! * An interface-device ABORT request, and what follows an ABORT response (see [`Event::Received`]).
+//! * What follows an ABORT response from the card (see [`Event::Received`]). The interface device's own
+//!   S(ABORT request) is [`T1Engine::request_abort`].
 //!
 //! Source for every rule: ISO/IEC 7816-3:2006 §11.6 (rule numbers below are those of §11.6.2.3 and §11.6.3.2).
 
@@ -180,6 +181,8 @@ enum Phase {
     Resync,
     /// S(ABORT response) was sent.
     Aborting,
+    /// Our own S(ABORT request) is outstanding.
+    AbortReq,
     /// A transaction ended in a way that needs a resynchronisation.
     Failed,
     /// Warm reset needed.
@@ -193,6 +196,13 @@ enum Last {
     R { code: RCode },
     SRequest { kind: SKind, inf: u8 },
     SResponse,
+}
+
+/// Whether [`T1Engine::request_abort`] was called for the command in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AbortAsk {
+    No,
+    Yes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +234,8 @@ pub struct T1Engine {
     received: usize,
     failures: u8,
     resync_tries: u8,
+    /// [`T1Engine::request_abort`] was called: the next transmission inside a chain is S(ABORT request).
+    abort_pending: AbortAsk,
 }
 
 impl T1Engine {
@@ -263,6 +275,7 @@ impl T1Engine {
             received: 0,
             failures: 0,
             resync_tries: 0,
+            abort_pending: AbortAsk::No,
         })
     }
 
@@ -276,6 +289,34 @@ impl T1Engine {
     #[must_use]
     pub const fn ifsd(&self) -> u8 {
         self.ifsd
+    }
+
+    /// Asks the engine to abandon the chain in progress: the next time this side would transmit inside a chain
+    /// (the next piece of a command that is being chained out, or the R-block that acknowledges a chained
+    /// response) it transmits S(ABORT request) instead. The card answers S(ABORT response), after which
+    /// [`step`](Self::step) returns [`T1Error::Aborted`] and the engine needs [`Event::StartResynch`], as after
+    /// an abort the card started. The request is not retained across commands: [`Event::Start`] clears it, and
+    /// it has no effect on a command or a response that is not chained.
+    ///
+    /// The standard lets "either the transmitter or receiver of a chain" start the abortion, and says an R-block
+    /// "may be transmitted depending on whether it is necessary to give back the right to transmit". The
+    /// interface device sent the request and the card answered, so the right to transmit is already the
+    /// interface device's and the engine sends no R-block; that reading is the crate's.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 9.
+    ///
+    /// # Errors
+    ///
+    /// [`T1Error::NoTransaction`] when no command is being sent or received.
+    pub fn request_abort(&mut self) -> Result<(), T1Error> {
+        match self.phase {
+            Phase::Sending | Phase::Receiving => {
+                self.abort_pending = AbortAsk::Yes;
+                Ok(())
+            }
+            Phase::Dead => Err(T1Error::NeedsWarmReset),
+            _ => Err(T1Error::NoTransaction),
+        }
     }
 
     /// Advances the machine by one event.
@@ -332,6 +373,7 @@ impl T1Engine {
                 self.sent = 0;
                 self.received = 0;
                 self.failures = 0;
+                self.abort_pending = AbortAsk::No;
                 self.phase = Phase::Sending;
                 self.send_chunk(command, tx)
             }
@@ -479,6 +521,16 @@ impl T1Engine {
         )
     }
 
+    /// Sends S(ABORT request) in place of the transmission the chain called for.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 9, §11.3.3 (INF absent in an S-block managing chain abortion).
+    fn start_abort(&mut self, tx: &mut [u8]) -> Result<Step, T1Error> {
+        self.abort_pending = AbortAsk::No;
+        self.phase = Phase::AbortReq;
+        self.failures = 0;
+        self.send_s_request(SKind::Abort, 0, tx)
+    }
+
     fn begin_resync(&mut self, tx: &mut [u8]) -> Result<Step, T1Error> {
         self.phase = Phase::Resync;
         self.resync_tries = 1;
@@ -519,7 +571,7 @@ impl T1Engine {
     /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rules 3 and 4, §11.4.2 (IFS `01` to `FE`), rule 6 (only the
     /// interface device requests RESYNCH), rule 9.
     fn on_s_request(&mut self, kind: SKind, inf: &[u8], tx: &mut [u8]) -> Result<Step, T1Error> {
-        if self.phase == Phase::Ifs || self.phase == Phase::Resync {
+        if matches!(self.phase, Phase::Ifs | Phase::Resync | Phase::AbortReq) {
             // We are waiting for an answer to our own request; a request from the card is not it.
             return self.fail(Failure::Other, tx);
         }
@@ -573,6 +625,12 @@ impl T1Engine {
                 self.ifsd = DEFAULT_IFS;
                 Err(T1Error::Resynchronised)
             }
+            (Phase::AbortReq, SKind::Abort) => {
+                // The chain is abandoned. The interface device sent the request and the card answered, so the
+                // right to transmit is ours again and no R-block is needed to give it back; the sequence numbers
+                // are in doubt, as after the card's own abort.
+                Err(T1Error::Aborted)
+            }
             (Phase::Ifs, SKind::Ifs) => {
                 self.ifsd = asked_inf;
                 self.phase = Phase::Idle;
@@ -606,6 +664,9 @@ impl T1Engine {
         self.failures = 0;
         self.sent += len;
         self.ns = !self.ns;
+        if self.abort_pending == AbortAsk::Yes {
+            return self.start_abort(tx);
+        }
         self.send_chunk(command, tx)
     }
 
@@ -651,6 +712,9 @@ impl T1Engine {
         self.card_ns = !self.card_ns;
         if more {
             self.phase = Phase::Receiving;
+            if self.abort_pending == AbortAsk::Yes {
+                return self.start_abort(tx);
+            }
             self.send_r(RCode::Ack, tx)
         } else {
             self.phase = Phase::Idle;
