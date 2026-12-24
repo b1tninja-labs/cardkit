@@ -337,3 +337,22 @@ repository and compared with `diff`. Ids are the next free after `M124`.
 | M129 | `Event::Start` does not clear a pending abort request | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |
 | M130 | a card S-request is answered while our S(ABORT request) is outstanding | `t1_engine::a_card_s_request_while_our_abort_is_outstanding_is_not_its_answer` |
 | M131 | `request_abort` is accepted with no transaction | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |
+
+### Timing helpers
+
+Ids `M132` to `M142`, applied once each to `src/timing.rs`, `cargo test -p apdu-exchange --test timing` run, the file restored from a copy outside the
+repository and compared with `diff`. (The first try at `M132` did not compile and was replaced by the edit listed.)
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M132 | `T1Timing::bwt` reads BWI plus one | `timing::bwt_is_11_etu_plus_2_to_the_bwi_times_960_times_fd_over_f` |
+| M133 | `block_wait` ignores the multiplier | `timing::a_wtx_multiplier_scales_the_whole_bwt_and_a_normal_send_waits_one_bwt` |
+| M134 | `cwt` reads BWI in place of CWI | `timing::cwt_is_11_plus_2_to_the_cwi_etu` |
+| M135 | the silence of rule 6.1 is always CWT | `timing::the_silence_of_rule_6_1_is_the_larger_of_cwt_and_bgt` |
+| M136 | the silence of rule 6.1 is always BGT | `timing::the_silence_of_rule_6_1_is_the_larger_of_cwt_and_bgt` |
+| M137 | `T0Timing::wt` uses WI plus one | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M138 | `T0Timing::gt` ignores the extra guard time | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M139 | `completion_after_sw2` is 11 etu | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M140 | `cgt` uses the T=0 guard time (N = 255 is 12 etu) | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
+| M141 | `bgt` is 21 etu | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
+| M142 | `command_delay` is always `None` | `timing::the_t0_waiting_time_and_the_other_t0_delays` |

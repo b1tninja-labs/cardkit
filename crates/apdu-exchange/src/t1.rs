@@ -13,8 +13,8 @@
 //! # Not built
 //!
 //! * The card side. Only the interface device's rules are implemented.
-//! * Timing. The caller measures BWT, CWT and BGT; [`Step::Send`] carries the BWT multiplier of a waiting
-//!   time extension. The BWT formula of §11.4.3 was garbled in the extracted text and is not computed.
+//! * Timing. The caller measures BWT, CWT and BGT and reports a time-out; [`Step::Send`] carries the BWT
+//!   multiplier of a waiting time extension, and [`timing::T1Timing`](crate::timing::T1Timing) computes the waits.
 //! * What follows an ABORT response from the card (see [`Event::Received`]). The interface device's own
 //!   S(ABORT request) is [`T1Engine::request_abort`].
 //!
