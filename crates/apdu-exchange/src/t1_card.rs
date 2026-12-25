@@ -465,10 +465,13 @@ impl T1Card {
     /// R-block), 7.4.3 (after the second attempt in succession the card remains in reception mode), 7.5 (an
     /// invalid first block is answered with R(0): N(R) is 0 before any I-block was accepted).
     fn fail(&mut self, why: Failure, tx: &mut [u8]) -> Result<CardStep, T1Error> {
-        self.failures = self.failures.saturating_add(1);
         // While the command runs the card has nothing to answer with: the interface device's time-out R-block
-        // (rule 7.1 from its side) is waited out.
-        if self.failures > MAX_ANSWERED_FAILURES || self.phase == Phase::Executing {
+        // (rule 7.1 from its side) is waited out, and is not counted against the blocks that follow.
+        if self.phase == Phase::Executing {
+            return Ok(CardStep::Wait);
+        }
+        self.failures = self.failures.saturating_add(1);
+        if self.failures > MAX_ANSWERED_FAILURES {
             return Ok(CardStep::Wait);
         }
         match self.last {

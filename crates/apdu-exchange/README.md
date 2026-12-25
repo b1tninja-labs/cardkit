@@ -369,7 +369,7 @@ repository and compared with `diff`.
 
 ### T=1 card side
 
-Ids `M145` to `M161`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the
+Ids `M145` to `M164`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the
 repository and compared with `diff`. Two further trial edits were not mutations of behaviour (a branch of `on_r` for the executing phase and a reset of the received length when idle were found to repeat what `fail` and the acknowledging arm already did) and the code that carried them was removed.
 
 | Id | Mutation | Caught by |
@@ -391,3 +391,4 @@ repository and compared with `diff`. Two further trial edits were not mutations 
 | M159 | the card's N(S) does not alternate when the next command acknowledges its last block | `t1_card::the_next_command_acknowledges_the_last_response_block` |
 | M160 | an S(WTX request) whose answer is invalid is not repeated | `t1_card::an_unanswered_wtx_request_is_repeated_when_the_reply_is_invalid` |
 | M161 | the card answers an invalid block or an R-block while the command runs | `t1_card::an_r_block_while_the_card_is_working_is_not_answered` |
+| M162 | a block that arrives while the command runs counts as a failure | `t1_card::r_blocks_while_the_card_is_working_do_not_count_against_a_later_invalid_block` |

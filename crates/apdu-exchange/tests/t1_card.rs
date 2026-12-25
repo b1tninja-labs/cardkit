@@ -510,3 +510,22 @@ fn ifsc_00_and_ff_cannot_start_a_card() {
         assert_eq!(T1Card::new(p).err(), Some(T1Error::InvalidIfs(ifsc)));
     }
 }
+
+#[test]
+fn r_blocks_while_the_card_is_working_do_not_count_against_a_later_invalid_block() {
+    // rule 7.4.3 counts failures to receive an error-free block; an error-free R-block that arrives while the card
+    // is working (the interface device's time-out R-block) is not one.
+    let mut c = Harness::new();
+    c.ev(CardEvent::Received(&blk(&[0x00, 0x00, 0x01, 0x55])), &[])
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            c.ev(CardEvent::Received(&blk(&[0x00, 0x82, 0x00])), &[])
+                .unwrap(),
+            CardStep::Wait
+        );
+    }
+    c.sent(CardEvent::Respond, &[0x90, 0x00]);
+    // rule 7.1: an invalid block after the card's I-block is answered with R(N(R)), N(R) = 1
+    assert_eq!(c.recv(&[0x00, 0x00]), blk(&[0x00, 0x92, 0x00]));
+}
