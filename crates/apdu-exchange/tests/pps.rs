@@ -3,7 +3,7 @@
 //! The standard shows no byte values for PPS, so every frame here is `constructed`: the last byte of each is the
 //! exclusive-or of the others (§9.2), written out by hand.
 
-use apdu_core::{Atr, ExchangeError, FiDi, Pps, PpsError};
+use apdu_core::{Atr, ExchangeError, FiDi, FiDiError, Pps, PpsError};
 use apdu_exchange::pps::{
     PpsEvent, PpsExchange, PpsExchangeError, PpsFailure, PpsStep, pps_waiting_time,
 };
@@ -191,8 +191,110 @@ fn a_card_in_specific_mode_gets_no_pps() {
         PpsExchange::for_atr(&specific, request()).err(),
         Some(PpsExchangeError::SpecificMode)
     );
-    let negotiable = Atr::parse(&[0x3B, 0x00]).unwrap();
+    let negotiable = Atr::parse(&T0_AND_T1).unwrap();
     assert!(PpsExchange::for_atr(&negotiable, request()).is_ok());
+}
+
+/// constructed: TS 3B, T0 90 (TA1, TD1), TA1 96 (Fi 512, Di 32), TD1 80 (T=0, TD2 follows), TD2 01 (T=1), TCK 87.
+const T0_AND_T1: [u8; 6] = [0x3B, 0x90, 0x96, 0x80, 0x01, 0x87];
+
+/// What `for_atr` says to a request for `t` with `pps1`.
+fn proposed(atr: &[u8], t: u8, pps1: Option<u8>) -> Option<PpsExchangeError> {
+    let atr = Atr::parse(atr).unwrap();
+    PpsExchange::for_atr(&atr, Pps::new(t, pps1, None, None).unwrap()).err()
+}
+
+#[test]
+fn a_protocol_the_card_does_not_offer_is_not_proposed() {
+    // §8.2.3: without TD1 the only offer is T=0. constructed: 3B 00.
+    let not_offered = |t| Some(PpsExchangeError::NotOffered { t });
+    assert_eq!(proposed(&[0x3B, 0x00], 0, None), None);
+    assert_eq!(proposed(&[0x3B, 0x00], 1, None), not_offered(1));
+    // constructed: TD1 01 offers T=1 alone; TCK = 80 ^ 01 = 81.
+    assert_eq!(proposed(&[0x3B, 0x80, 0x01, 0x81], 1, None), None);
+    assert_eq!(proposed(&[0x3B, 0x80, 0x01, 0x81], 0, None), not_offered(0));
+    assert_eq!(proposed(&T0_AND_T1, 0, None), None);
+    assert_eq!(proposed(&T0_AND_T1, 1, None), None);
+    assert_eq!(proposed(&T0_AND_T1, 2, None), not_offered(2));
+}
+
+#[test]
+fn t15_is_not_a_protocol_to_propose() {
+    // §8.2.3: T=15 only qualifies global interface bytes. constructed: TD1 80, TD2 0F, TCK 0F.
+    let atr = [0x3B, 0x80, 0x80, 0x0F, 0x0F];
+    assert_eq!(
+        proposed(&atr, 15, None),
+        Some(PpsExchangeError::NotOffered { t: 15 })
+    );
+}
+
+#[test]
+fn pps1_lies_within_the_values_of_ta1() {
+    // §9.2: F from Fd to Fi and D from Dd to Di. TA1 96 is Fi 512, Di 32.
+    let out = |pps1| {
+        Some(PpsExchangeError::Pps1OutOfRange {
+            pps1,
+            indicated: 0x96,
+        })
+    };
+    for pps1 in [0x96, 0x11, 0x94] {
+        assert_eq!(proposed(&T0_AND_T1, 1, Some(pps1)), None, "{pps1:02X}");
+    }
+    // D 64; F 1024.
+    assert_eq!(proposed(&T0_AND_T1, 1, Some(0x97)), out(0x97));
+    assert_eq!(proposed(&T0_AND_T1, 1, Some(0xB6)), out(0xB6));
+}
+
+#[test]
+fn the_pps1_range_is_over_values_not_codes() {
+    // Tables 7 and 8: code 3 is F = 744, code 9 is F = 512; code 8 is D = 12, code 6 is D = 32.
+    // F = 744 has the lower code and is above Fi = 512.
+    assert_eq!(
+        proposed(&T0_AND_T1, 1, Some(0x36)),
+        Some(PpsExchangeError::Pps1OutOfRange {
+            pps1: 0x36,
+            indicated: 0x96
+        })
+    );
+    // D = 12 has the higher code and is below Di = 32.
+    assert_eq!(proposed(&T0_AND_T1, 1, Some(0x98)), None);
+    // F = 512 is below Fi = 744 (TA1 36) although its code is higher. constructed: TCK 27.
+    let ta1_36 = [0x3B, 0x90, 0x36, 0x80, 0x01, 0x27];
+    assert_eq!(proposed(&ta1_36, 1, Some(0x96)), None);
+}
+
+#[test]
+fn without_ta1_only_fd_and_dd_can_be_proposed() {
+    // §8.3: the defaults Fi = 372, Di = 1. Codes 0 and 1 are both F = 372.
+    let atr = [0x3B, 0x00];
+    assert_eq!(proposed(&atr, 0, Some(0x11)), None);
+    assert_eq!(proposed(&atr, 0, Some(0x01)), None);
+    for pps1 in [0x12, 0x21] {
+        assert_eq!(
+            proposed(&atr, 0, Some(pps1)),
+            Some(PpsExchangeError::Pps1OutOfRange {
+                pps1,
+                indicated: 0x11
+            })
+        );
+    }
+}
+
+#[test]
+fn a_reserved_pps1_or_ta1_is_not_proposed() {
+    // §8.3: Fi code 8 is RFU. constructed: TA1 81, no TD1, so T=0 and no TCK.
+    let fi = FiDiError::ReservedFi { bits: 8 };
+    assert_eq!(
+        proposed(&T0_AND_T1, 1, Some(0x81)),
+        Some(PpsExchangeError::Pps1(fi))
+    );
+    let reserved_ta1 = [0x3B, 0x10, 0x81];
+    assert_eq!(
+        proposed(&reserved_ta1, 0, Some(0x11)),
+        Some(PpsExchangeError::Ta1(fi))
+    );
+    // Without PPS1 there is no range to check.
+    assert_eq!(proposed(&reserved_ta1, 0, None), None);
 }
 
 #[test]
