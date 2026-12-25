@@ -28,6 +28,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "piv-applet"
+version = "0.1.0"
+dependencies = [
+ "apdu-core",
+ "apdu-exchange",
+ "piv-model",
+]
+
+[[package]]
 name = "piv-model"
 version = "0.1.0"
 
