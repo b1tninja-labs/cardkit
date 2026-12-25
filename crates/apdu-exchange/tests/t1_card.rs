@@ -8,7 +8,7 @@
 
 use apdu_core::t1::{Edc, Params, crc16};
 use apdu_exchange::t1::{Event, Step, T1Engine, T1Error};
-use apdu_exchange::t1_card::{CardEvent, CardStep, T1Card};
+use apdu_exchange::t1_card::{CardEvent, CardStep, ChainTurn, T1Card};
 
 fn blk(body: &[u8]) -> Vec<u8> {
     let mut v = body.to_vec();
@@ -1091,6 +1091,7 @@ fn a_noisy_line_with_aborts_and_ifs_requests_always_ends() {
         let noise = [0, 5, 20][r.below(3)];
         let mut dev = T1Engine::new(params, 0).unwrap();
         let mut card = T1Card::new(params).unwrap();
+        card.set_chain_turns(run % 2 == 0);
         let (mut dtx, mut ctx) = ([0u8; 259], [0u8; 259]);
         let (mut cmd, mut out) = ([0u8; 700], [0u8; 700]);
         for exchange in 0..4 {
@@ -1152,6 +1153,19 @@ fn a_noisy_line_with_aborts_and_ifs_requests_always_ends() {
                         );
                     }
                 }
+                if got == Some(CardStep::Wait) && card.chain_turn().is_some() {
+                    // sometimes ask in the turn (refused while a request is out), otherwise send the held block
+                    let ask = match r.below(8) {
+                        0 => CardEvent::RequestIfs(32),
+                        1 => CardEvent::RequestWtx(2),
+                        _ => CardEvent::Respond,
+                    };
+                    match card.step(ask, &response, &mut ctx, &mut cmd) {
+                        Ok(sent) => got = Some(sent),
+                        Err(T1Error::Busy | T1Error::NoTransaction) => {}
+                        Err(e) => panic!("card turn, run {run}/{exchange}: {e:?}"),
+                    }
+                }
                 if got == Some(CardStep::Aborted) {
                     working = true;
                     got = Some(CardStep::Wait);
@@ -1182,4 +1196,223 @@ fn a_noisy_line_with_aborts_and_ifs_requests_always_ends() {
         done > 3000 && aborted > 300 && offered > 300,
         "{done} {aborted} {offered}"
     );
+}
+
+// --- the caller's turn between the blocks of a chain (rules 3 and 4) -----------------------------
+
+/// A card with turns on that has taken the first piece, `11`, of a chained command.
+fn turn_in_a_command() -> Harness {
+    let mut c = Harness::new();
+    c.card.set_chain_turns(true);
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0x20, 0x01, 0x11])), &[])
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(
+        c.card.chain_turn(),
+        Some(ChainTurn::Command { received: 1 })
+    );
+    c
+}
+
+#[test]
+fn without_opting_in_the_card_answers_inside_a_chain_at_once() {
+    let mut c = Harness::new();
+    assert_eq!(
+        c.recv(&blk(&[0x00, 0x20, 0x01, 0x11])),
+        blk(&[0x00, 0x90, 0x00])
+    );
+    assert_eq!(c.card.chain_turn(), None);
+}
+
+#[test]
+fn a_turn_in_a_chained_command_is_given_back_with_the_r_block() {
+    let mut c = turn_in_a_command();
+    assert_eq!(c.sent(CardEvent::Respond, &[]), blk(&[0x00, 0x90, 0x00]));
+    assert_eq!(c.card.chain_turn(), None);
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0x40, 0x01, 0x22])), &[])
+            .unwrap(),
+        CardStep::Command { len: 2 }
+    );
+    assert_eq!(c.cmd[..2], [0x11, 0x22]);
+}
+
+#[test]
+fn a_waiting_time_extension_between_the_blocks_of_a_chained_command() {
+    // rule 3, constructed: I(0,1), S(WTX request), S(WTX response), then the R(1) that was held.
+    let mut c = turn_in_a_command();
+    assert_eq!(
+        c.sent(CardEvent::RequestWtx(2), &[]),
+        blk(&[0x00, 0xC3, 0x01, 0x02])
+    );
+    assert_eq!(c.ev(CardEvent::Respond, &[]), Err(T1Error::Busy));
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE3, 0x01, 0x02])), &[])
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(
+        c.card.chain_turn(),
+        Some(ChainTurn::Command { received: 1 })
+    );
+    assert_eq!(c.sent(CardEvent::Respond, &[]), blk(&[0x00, 0x90, 0x00]));
+}
+
+#[test]
+fn an_ifs_request_between_the_blocks_of_a_chained_command() {
+    // rule 4, constructed: the new IFSC holds for the next piece of the same chain.
+    let mut c = turn_in_a_command();
+    assert_eq!(
+        c.sent(CardEvent::RequestIfs(0x40), &[]),
+        blk(&[0x00, 0xC1, 0x01, 0x40])
+    );
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE1, 0x01, 0x40])), &[])
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(c.sent(CardEvent::Respond, &[]), blk(&[0x00, 0x90, 0x00]));
+    let mut big = vec![0x00, 0x40, 0x40];
+    big.extend(payload(0x40, 0));
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&big)), &[]).unwrap(),
+        CardStep::Command { len: 0x41 }
+    );
+}
+
+#[test]
+fn a_turn_in_a_chained_response_takes_an_ifs_request_but_no_wtx() {
+    // rule 4. Rule 3 speaks of processing a received I-block, and what was received here is an R-block.
+    let long = payload(70, 0);
+    let mut c = working();
+    c.card.set_chain_turns(true);
+    let first = c.sent(CardEvent::Respond, &long);
+    assert_eq!(first[1..3], [0x20, 32]);
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0x90, 0x00])), &long)
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(c.card.chain_turn(), Some(ChainTurn::Response { sent: 32 }));
+    assert_eq!(
+        c.ev(CardEvent::RequestWtx(2), &long),
+        Err(T1Error::NoTransaction)
+    );
+    assert_eq!(
+        c.sent(CardEvent::RequestIfs(0x40), &long),
+        blk(&[0x00, 0xC1, 0x01, 0x40])
+    );
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE1, 0x01, 0x40])), &long)
+            .unwrap(),
+        CardStep::Wait
+    );
+    let second = c.sent(CardEvent::Respond, &long);
+    assert_eq!(second[1..3], [0x60, 32]);
+    assert_eq!(second[3..35], long[32..64]);
+}
+
+#[test]
+fn a_time_out_r_block_during_a_turn_is_not_answered() {
+    let mut c = turn_in_a_command();
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0x82, 0x00])), &[])
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(c.sent(CardEvent::Respond, &[]), blk(&[0x00, 0x90, 0x00]));
+}
+
+#[test]
+fn an_abort_can_be_asked_during_a_turn() {
+    // rule 9: the card's next transmission is S(ABORT request), in either direction.
+    let mut c = turn_in_a_command();
+    c.card.request_abort().unwrap();
+    assert_eq!(c.sent(CardEvent::Respond, &[]), blk(&[0x00, 0xC2, 0x00]));
+
+    let long = payload(40, 0);
+    let mut c = working();
+    c.card.set_chain_turns(true);
+    c.sent(CardEvent::Respond, &long);
+    c.ev(CardEvent::Received(&blk(&[0x00, 0x90, 0x00])), &long)
+        .unwrap();
+    c.card.request_abort().unwrap();
+    assert_eq!(c.sent(CardEvent::Respond, &long), blk(&[0x00, 0xC2, 0x00]));
+}
+
+#[test]
+fn an_abort_asked_before_the_block_arrives_is_sent_without_a_turn() {
+    let mut c = turn_in_a_command();
+    c.sent(CardEvent::Respond, &[]);
+    c.card.request_abort().unwrap();
+    assert_eq!(
+        c.recv(&blk(&[0x00, 0x60, 0x01, 0x22])),
+        blk(&[0x00, 0xC2, 0x00])
+    );
+}
+
+#[test]
+fn a_resynchronisation_or_an_abort_of_the_engine_ends_the_turn() {
+    for (request, reply) in [(0xC0, 0xE0), (0xC2, 0xE2)] {
+        let mut c = turn_in_a_command();
+        assert_eq!(
+            c.recv(&blk(&[0x00, request, 0x00])),
+            blk(&[0x00, reply, 0x00])
+        );
+        assert_eq!(c.card.chain_turn(), None);
+        assert_eq!(c.ev(CardEvent::Respond, &[]), Err(T1Error::NoTransaction));
+    }
+}
+
+#[test]
+fn the_engine_and_a_card_with_turns_exchange_chains_with_requests_between_blocks() {
+    let (command, response) = (payload(100, 1), payload(200, 2));
+    let mut p = Pair::new();
+    p.card.card.set_chain_turns(true);
+    let mut step = p.dev(&command, Event::Start).unwrap();
+    let (mut turns, mut waits, mut asked, mut blocks) = (0, 0, None, 0);
+    let got = loop {
+        blocks += 1;
+        assert!(blocks < 100, "does not end");
+        let (len, mult) = match step {
+            Step::Send {
+                len,
+                bwt_multiplier,
+            } => (len, bwt_multiplier),
+            Step::Done { len } => break p.dout[..len].to_vec(),
+            other @ Step::WarmReset => panic!("unexpected {other:?}"),
+        };
+        waits += u32::from(mult > 1);
+        let block = p.dtx[..len].to_vec();
+        let mut c = p.card.ev(CardEvent::Received(&block), &response).unwrap();
+        if let CardStep::Command { len } = c {
+            assert_eq!(p.card.cmd[..len], command[..]);
+            c = p.card.ev(CardEvent::Respond, &response).unwrap();
+        } else if c == CardStep::Wait {
+            // one request per turn; the S(response) to it leaves the turn with the card, which then sends
+            let turn = p.card.card.chain_turn();
+            let ask = match turn {
+                Some(t) if asked != Some(t) => {
+                    (asked, turns) = (turn, turns + 1);
+                    if matches!(t, ChainTurn::Command { .. }) && turns == 1 {
+                        CardEvent::RequestWtx(3)
+                    } else {
+                        CardEvent::RequestIfs(32)
+                    }
+                }
+                _ => CardEvent::Respond,
+            };
+            c = p.card.ev(ask, &response).unwrap();
+        }
+        let CardStep::Send { len, .. } = c else {
+            panic!("card: {c:?}")
+        };
+        let reply = p.card.tx[..len].to_vec();
+        step = p.dev(&command, Event::Received(&reply)).unwrap();
+    };
+    assert_eq!(got, response);
+    // 100 bytes at 32 per block are three acknowledged pieces, 200 bytes six
+    assert_eq!((turns, waits), (9, 1));
 }

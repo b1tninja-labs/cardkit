@@ -644,6 +644,30 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         }
     }
 
+    /// One T=1 block out in a `PC_to_RDR_XfrBlock` (`wLevelParameter` 0000h, RFU at TPDU
+    /// level) and the card's block back: its length, the bytes being [`data`](Self::data).
+    /// `bwi` is `bBWI`. CCID 1.1 §3.2.1, §6.1.4, §7.4.
+    pub(crate) fn xfr_tpdu(&mut self, bwi: u8, block: &[u8]) -> Result<usize, Error<U::Error>> {
+        let max = self.block_room();
+        if block.len() > max {
+            return Err(Error::CommandTooLarge {
+                needed: block.len(),
+                max,
+            });
+        }
+        let reply = self.command(CommandBody::XfrBlock {
+            bwi,
+            level_parameter: LEVEL_BEGINS_AND_ENDS,
+            data: block,
+        })?;
+        Ok(reply.data_len)
+    }
+
+    /// The first `len` data bytes of the message in the scratch buffer.
+    pub(crate) fn data(&self, len: usize) -> &[u8] {
+        &self.scratch[HEADER_LEN..HEADER_LEN + len]
+    }
+
     /// Copies `len` data bytes of the message in the scratch buffer to `out[at..]`; returns the
     /// new end.
     fn copy_out(&self, len: usize, out: &mut [u8], at: usize) -> Result<usize, Error<U::Error>> {
@@ -660,7 +684,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
 
     /// The most data one `XfrBlock` can carry here: the reader's message size, or the scratch
     /// buffer if that is smaller, minus the header.
-    fn block_room(&self) -> usize {
+    pub(crate) fn block_room(&self) -> usize {
         let message = usize::try_from(self.info.max_message_length)
             .unwrap_or(usize::MAX)
             .min(self.scratch.len());
@@ -797,6 +821,9 @@ impl<U: UsbBulk> Reader<'_, U> {
         command: &[u8],
         response: &mut [u8],
     ) -> Result<usize, Error<U::Error>> {
+        if self.info.level == ApduLevel::Tpdu {
+            return Err(Error::TpduLevel);
+        }
         let limit = self.info.max_data_per_message();
         let extended = self.info.level == ApduLevel::Extended;
         if !extended && command.len() > limit {
@@ -908,6 +935,9 @@ impl<U: UsbBulk> Reader<'_, U> {
         slot: u8,
         command: &[u8],
     ) -> Result<u8, Error<U::Error>> {
+        if self.info.level == ApduLevel::Tpdu {
+            return Err(Error::TpduLevel);
+        }
         if slot > self.info.max_slot_index {
             return Err(Error::SlotOutOfRange {
                 slot,

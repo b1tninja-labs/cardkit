@@ -31,6 +31,9 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
   `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side; it sits below `Transmit` and is not wired to it.
 - T=1 card side, in the module `t1_card` (`apdu_exchange::t1_card`): `T1Card` (`new`, `step`, `request_abort`, `ifsc`, `ifsd`), `CardEvent` (`Received`, `Corrupt`, `Respond`,
   `RequestWtx`, `RequestIfs`), `CardStep` (`Send`, `Command`, `Wait`, `Aborted`), `MAX_ANSWERED_FAILURES`, `MAX_IFS_RETRANSMISSIONS`.
+  For a turn between the blocks of a chain: `set_chain_turns` (off by default), `chain_turn`, `ChainTurn` (`Command`, `Response`).
+- PPS, in the module `pps`: `PpsExchange` (`new`, `for_atr`, `step`), `PpsEvent`, `PpsStep` (`Send`, `Receive`, `Proceed`, `Deactivate`), `PpsFailure`, `PpsExchangeError`, `pps_waiting_time`, `PPS_WAITING_TIME_ETU`. The frame type is `apdu_core::Pps`.
+- Warm reset, in the module `reset`: `warm_reset_allowed`, `judge_reset_answer`, `ResetAnswer`, `RESET_LOW_CYCLES`, `RESET_IO_HIGH_CYCLES`, `RESET_ANSWER_MAX_CYCLES`, `WARM_RESET_MIN_CYCLES_AFTER_T0`.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`, not wired to it.
 - T=0 APDU driver, in the module `t0_driver` (`apdu_exchange::t0_driver`): `T0Driver` (`new(command, options, scratch)`, `step`), `T0Options` (`policy`, `get_response_le`; `DEFAULT`, `with_*`), `GetResponseLe` (`Sw2`, `MinNeNx`), `DriverError`. Sans-IO, below `Transmit`, not wired to it; it reads `Policy::chaining`, `wrong_le`, `max_get_response` and `get_response_cla` and ignores `chain_chunk_len` and `oversize`.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
@@ -450,3 +453,39 @@ run, the file restored from a copy outside the repository.
 | M221 | the last command of a chain is not cut further to fit | `traffic::the_last_chain_command_is_cut_short_enough_to_carry_the_le`, `split::limits_around_the_short_maximum_refuse_nothing_a_split_could_send` |
 | M222 | the pieces keep room for an Le even when that leaves no data byte | `split::small_limits_refuse_nothing_a_split_could_send` |
 | M223 | the ENVELOPE segments keep room for an Le even when that leaves no data byte | `split::small_limits_refuse_nothing_a_split_could_send` |
+
+### PPS, warm reset and turns inside a chain
+
+`M240` to `M266`, applied once each to `src/pps.rs` (`M240` to `M251`), `src/reset.rs` (`M252` to `M255`) or
+`src/t1_card.rs`, by a script that checked the edited text occurs once, ran `cargo test -p apdu-exchange --test` with
+the file's test (`pps`, `reset`, `t1_card`), saw it fail, and wrote the original bytes back.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M240 | the request is sent with a zero PCK | `pps::start_sends_the_request_frame` |
+| M241 | a `PPSS` other than `FF` is let pass | `pps::an_erroneous_response_deactivates_as_soon_as_it_is_known` |
+| M242 | bit 8 of `PPS0` is let pass | `pps::an_erroneous_response_deactivates_as_soon_as_it_is_known` |
+| M243 | bit 7 of `PPS0` does not count towards the length | `pps::the_length_of_the_response_is_taken_from_its_pps0` |
+| M244 | the response is judged against itself | `pps::an_unsuccessful_exchange_deactivates` |
+| M245 | a time-out is reported as a bad character | `pps::silence_past_the_waiting_time_deactivates` |
+| M246 | a bad character is waited past | `pps::a_character_that_cannot_be_read_deactivates` |
+| M247 | the exchange stays open after it failed | `pps::an_ended_exchange_takes_nothing_more` |
+| M248 | `for_atr` ignores `TA2` | `pps::a_card_in_specific_mode_gets_no_pps` |
+| M249 | WT is 960 etu | `pps::the_waiting_time_is_9600_etu_at_the_default_parameters` |
+| M250 | a second `Start` gets the wrong error | `pps::events_out_of_order_are_refused` |
+| M251 | a refused `Start` leaves the exchange running | `pps::a_short_transmit_buffer_is_refused_and_the_exchange_can_still_start` |
+| M252 | a warm reset is allowed at 4 463 cycles | `reset::a_warm_reset_waits_for_ts_and_t0_and_4464_cycles_after_t0` |
+| M253 | an answer at 40 000 cycles is late | `reset::an_answer_that_has_not_begun_after_40000_cycles_deactivates` |
+| M254 | no answer proceeds | `reset::an_answer_that_has_not_begun_after_40000_cycles_deactivates` |
+| M255 | `RST` is held for 40 cycles | `reset::the_figures_of_a_warm_reset` |
+| M256 | no turn in a chained command | `t1_card::a_turn_in_a_chained_command_is_given_back_with_the_r_block` and others |
+| M257 | no turn in a chained response | `t1_card::a_turn_in_a_chained_response_takes_an_ifs_request_but_no_wtx` and others |
+| M258 | turns are on by default | `t1_card::a_chained_command_is_acknowledged_with_r_n_r_and_concatenated` and others |
+| M259 | S(WTX request) is taken in a chained response | `t1_card::a_turn_in_a_chained_response_takes_an_ifs_request_but_no_wtx` |
+| M260 | `Respond` does not send the held block | `t1_card::an_ifs_request_between_the_blocks_of_a_chained_command` and others |
+| M261 | a dropped chain keeps the turn | `t1_card::a_resynchronisation_or_an_abort_of_the_engine_ends_the_turn` |
+| M262 | an abort cannot be asked in a turn | `t1_card::an_abort_can_be_asked_during_a_turn` |
+| M263 | with turns on, a command piece is acknowledged despite an abort | `t1_card::an_abort_asked_before_the_block_arrives_is_sent_without_a_turn` |
+| M264 | a turn is given although an abort is waiting | `t1_card::an_abort_asked_before_the_block_arrives_is_sent_without_a_turn` |
+| M265 | the turn is not used up | `t1_card::a_turn_in_a_chained_command_is_given_back_with_the_r_block` and others |
+| M266 | with turns on, the next response piece is sent despite an abort | `t1_card::an_abort_can_be_asked_during_a_turn` |
