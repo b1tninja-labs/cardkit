@@ -173,10 +173,6 @@ fn a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02() {
     assert!(df.iter().all(|c| c[2] == 0x01));
     assert_eq!(df.len(), 3);
     assert_eq!(
-        select_path(&[0x3F, 0x00], PathTarget::Ef).err(),
-        Some(PathError::TooShort)
-    );
-    assert_eq!(
         select_path(&[], PathTarget::Df).err(),
         Some(PathError::TooShort)
     );
@@ -263,5 +259,22 @@ fn an_application_identifier_has_one_to_sixteen_bytes() {
         // the same value as a bare object in EF.DIR
         let got: Vec<_> = EfDir::new(&v).entries().collect();
         assert!(matches!(got[..], [Err(_)]), "{got:?}");
+    }
+}
+
+/// §8.2.2.3 says a file reference of two or more bytes is selected by path "according to 8.3", so whatever
+/// `selection()` calls a path `select_path` takes. Constructed.
+#[test]
+fn a_two_byte_file_reference_classed_as_a_path_can_be_selected() {
+    let template = ApplicationTemplate::from_value(&[0x4F, 0x01, 0xA0, 0x51, 0x02, 0x7F, 0x01]);
+    let Ok(AppSelection::Path(path)) = template.unwrap().selection() else {
+        panic!("a two-byte file reference selects by path");
+    };
+    for (target, p1) in [(PathTarget::Df, 0x01), (PathTarget::Ef, 0x02)] {
+        let commands: Vec<_> = select_path(path, target)
+            .unwrap()
+            .map(|c| encode(&c))
+            .collect();
+        assert_eq!(commands, [vec![0x00, 0xA4, p1, 0x00, 0x02, 0x7F, 0x01]]);
     }
 }

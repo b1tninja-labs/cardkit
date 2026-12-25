@@ -334,7 +334,7 @@ Ids `M137` to `M147`. Each applied once to `src/dir.rs` by a script, `cargo test
 | M143 | READ RECORD(S) for EF.DIR P2 `04`, not `05` | `ef_dir::the_access_method_of_the_card_service_data_byte_picks_the_read_command` |
 | M144 | GET DATA INS `CB` | the same test as `M143` |
 | M145 | a reserved access value reads as READ BINARY | the same test as `M143` |
-| M146 | a path of two bytes accepted | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
+| M146 | a path of two bytes accepted (retired: two bytes are now accepted, see `M157`) | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
 | M147 | a bare `4F` object in EF.DIR returned as `Other` | `ef_dir::ef_dir_is_templates_and_bare_aids_in_any_order` |
 
 ### Table 5
@@ -366,3 +366,9 @@ Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-cor
 | M154 | an empty identifier is accepted | `ef_dir::an_application_identifier_has_one_to_sixteen_bytes` |
 | M155 | a 17-byte identifier is accepted | the same test |
 | M156 | a bare `4F` object in EF.DIR is not checked | the same test |
+
+`M157`, applied once to `src/dir.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M157 | `select_path` refuses a path of two bytes (`path.len() < 4`) | `ef_dir::a_two_byte_file_reference_classed_as_a_path_can_be_selected` |
