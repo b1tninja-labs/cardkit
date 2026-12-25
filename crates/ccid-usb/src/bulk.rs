@@ -107,3 +107,37 @@ pub trait UsbControlIn: UsbBulk {
     /// Whatever the backend reports (a stalled request included).
     fn control_in(&mut self, setup: [u8; 8], buf: &mut [u8]) -> Result<usize, Self::Error>;
 }
+
+/// The default control pipe of an ICCD that does its data transfer there (ICCD 1.0 §6.2, versions
+/// A and B).
+///
+/// It is not a subtrait of [`UsbBulk`]: such a device has no bulk pipes (ICCD 1.0 §5.2, Table
+/// 5.2-1). [`UsbControl`] and [`UsbControlIn`] cannot carry it, because `XFR_BLOCK` has a data
+/// stage toward the device.
+///
+/// `setup` is `bmRequestType`, `bRequest`, `wValue`, `wIndex`, `wLength`, the last three little
+/// endian. A STALL, which ICCD 1.0 uses for an invalid request or one not allowed in the current
+/// state (§6.2.1.2, §6.2.1.3), is the implementor's `Err`.
+pub trait UsbClassControl {
+    /// The backend's own error type.
+    type Error;
+
+    /// Control-OUT: sends `setup` and then exactly `data` (`wLength` is `data.len()`).
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports.
+    fn class_out(&mut self, setup: [u8; 8], data: &[u8]) -> Result<(), Self::Error>;
+
+    /// Control-IN: sends `setup`, reads the data stage into `buf` (`wLength` is `buf.len()`) and
+    /// returns how many bytes the device sent. It may send fewer.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports.
+    fn class_in(&mut self, setup: [u8; 8], buf: &mut [u8]) -> Result<usize, Self::Error>;
+
+    /// Waits about `milliseconds` before the next poll. The crate does no I/O and has no clock;
+    /// ICCD 1.0 §6.2.1.3 (Table 6.2-7) and Table 6.2-14 ask the host to pace its polls.
+    fn wait_ms(&mut self, milliseconds: u32);
+}
