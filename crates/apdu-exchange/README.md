@@ -367,6 +367,12 @@ repository and compared with `diff`.
 | M143 | the last segment is never shortened to fit the transport | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
 | M144 | the cut ignores the shortened last segment and cuts at the segment length | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
 
+`M162`, applied once the same way: the ENVELOPE split is taken only when the data is too long without the Le.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M162 | `exchange` does not split a command whose data fits one APDU only without its Le | `traffic::data_that_fits_one_apdu_only_without_its_le_still_goes_by_envelope` |
+
 ### T=1 card side
 
 Ids `M145` to `M161`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the

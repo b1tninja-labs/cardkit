@@ -1108,6 +1108,40 @@ fn a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit() {
 }
 
 #[test]
+fn data_that_fits_one_apdu_only_without_its_le_still_goes_by_envelope() {
+    // constructed: 261 bytes, extended taken, 253 data bytes and Le 512. Without the Le the command is a
+    // 258-byte short APDU; with it, the extended form needs 262. The command does not fit one APDU, so it is
+    // split: the encapsulated APDU is 7 + 253 + 2 = 262 bytes, 255 in the first ENVELOPE and 7 in the last.
+    let data = payload(253);
+    let cmd = put(&data).with_le(512);
+    let apdu = cat(&[&h("00 DB 3F FF 00 00 FD"), &data, &h("02 00")]);
+    let steps = vec![
+        (cat(&[&h("00 C2 00 00 FF"), &apdu[..255]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 C2 00 00 00 00 07"), &apdu[255..], &h("02 00")]),
+            ok(h("90 00")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT.with_extended(true), steps);
+    assert_eq!(run(&mut m, &cmd, &ENVELOPE, 16).unwrap(), (vec![], 0x9000));
+
+    // constructed: the same in the short form on a 100-byte transport: 95 data bytes and Le 1 make 101
+    // bytes, so segments of 94 and 10 (7 + 95 + 2 = 104).
+    let data = payload(95);
+    let cmd = put(&data).with_le(1);
+    let apdu = cat(&[&h("00 DB 3F FF 00 00 5F"), &data, &h("00 01")]);
+    let steps = vec![
+        (cat(&[&h("00 C2 00 00 5E"), &apdu[..94]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 C2 00 00 0A"), &apdu[94..], &h("01")]),
+            ok(h("90 00")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT.with_max_command(100), steps);
+    assert_eq!(run(&mut m, &cmd, &ENVELOPE, 16).unwrap(), (vec![], 0x9000));
+}
+
+#[test]
 fn the_last_envelope_carries_the_le_and_its_response_is_the_response() {
     // constructed: Le 10 (`00 0A` in the encapsulated APDU, `0A` on the last ENVELOPE only).
     let data = payload(300);
