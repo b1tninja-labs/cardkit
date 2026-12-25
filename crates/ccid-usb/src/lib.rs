@@ -24,8 +24,11 @@
 //!
 //! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
 //! T=0 and T=1 engine (ISO/IEC 7816-3:2006 clauses 10 and 11) and is refused with
-//! [`SetupError::UnsupportedExchangeLevel`]. ICCD readers are refused with
-//! [`SetupError::IccdInterface`].
+//! [`SetupError::UnsupportedExchangeLevel`].
+//!
+//! [`Reader`] refuses ICCD devices with [`SetupError::IccdInterface`]; they have their own types
+//! (USB-ICC ICCD Rev 1.0, cited `ICCD 1.0 §x`): [`IccdReader`] over the bulk pipes and
+//! [`IccdControl`] over the default control pipe ([`UsbClassControl`], versions A and B).
 #![no_std]
 
 #[cfg(test)]
@@ -34,14 +37,20 @@ extern crate std;
 mod atr_params;
 mod bulk;
 mod error;
+mod iccd;
+mod iccd_control;
 mod info;
 mod queue;
 mod reader;
 mod slots;
 
 pub use atr_params::{AtrParametersError, FiDiChoice, parameters_from_atr, select_protocol};
-pub use bulk::{UsbBulk, UsbControl, UsbControlIn, UsbInterrupt};
+pub use bulk::{UsbBulk, UsbClassControl, UsbControl, UsbControlIn, UsbInterrupt};
 pub use error::{Error, SetupError};
+pub use iccd::IccdReader;
+pub use iccd_control::{
+    DEFAULT_MAX_POLLS, IccdControl, IccdControlInfo, IccdError, IccdSlotStatus, IccdVersion,
+};
 pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
 pub use reader::{
     AtrParametersOutcome, Completed, DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader,

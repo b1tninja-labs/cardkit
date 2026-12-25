@@ -19,6 +19,8 @@ pub enum SetupError {
     /// The smart card interface is ICCD, not CCID. This crate speaks CCID; the carried kind says
     /// which ICCD variant was found. ICCD 1.0 §4.3.
     IccdInterface(SmartCardKind),
+    /// No ICCD interface of the kind the ICCD constructor was asked for. ICCD 1.0 §4.3.
+    NoIccdInterface,
     /// The CCID interface has no Smart Card class descriptor (type 21h). CCID 1.1 §5.1.
     NoClassDescriptor,
     /// `bNumEndpoints` is neither 2 nor 3. CCID 1.1 §4.3.
@@ -51,6 +53,7 @@ impl fmt::Display for SetupError {
             Self::Descriptor(e) => write!(f, "descriptor framing: {e}"),
             Self::NoCcidInterface => f.write_str("no CCID interface in the configuration"),
             Self::IccdInterface(k) => write!(f, "the interface is ICCD ({k:?}), not CCID"),
+            Self::NoIccdInterface => f.write_str("no ICCD interface of the wanted kind"),
             Self::NoClassDescriptor => f.write_str("the CCID interface has no class descriptor"),
             Self::EndpointCount(n) => write!(f, "bNumEndpoints is {n}, CCID needs 2 or 3"),
             Self::MissingBulkOut => f.write_str("no Bulk-OUT endpoint"),
