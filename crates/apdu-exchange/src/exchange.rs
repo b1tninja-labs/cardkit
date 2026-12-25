@@ -493,7 +493,12 @@ pub fn exchange<'o, T: Transmit>(
             };
             let data_is_the_problem =
                 !command.data.is_empty() && single_form(&without_le, &caps).is_err();
-            if !data_is_the_problem {
+            // ENVELOPE can also end on a shorter segment than the command's data, so it helps whenever the Le
+            // fits beside some data, not only when the data is too long without it.
+            let envelope_helps = policy.oversize == Oversize::Envelope
+                && !command.data.is_empty()
+                && single_form(&command.with_data(&command.data[..1]), &caps).is_ok();
+            if !data_is_the_problem && !envelope_helps {
                 return Err(error.into());
             }
             if policy.chaining == Chaining::Never {
