@@ -204,3 +204,40 @@ fn the_access_method_of_the_card_service_data_byte_picks_the_read_command() {
         assert_eq!(read(csd), None, "{csd:08b}");
     }
 }
+
+#[test]
+fn ff_padding_between_entries_is_skipped_by_default() {
+    // constructed: two entries with erased bytes left as FF before, between and after them (§5.2.2.1: FF is
+    // invalid as a first tag byte and used for padding unless the data coding byte says otherwise)
+    let ef = [
+        0xFF, 0x4F, 0x01, 0xA0, 0xFF, 0xFF, 0x00, 0xFF, 0x4F, 0x01, 0xA1, 0xFF, 0xFF, 0xFF,
+    ];
+    let got: Vec<_> = EfDir::new(&ef).entries().collect();
+    assert_eq!(
+        got,
+        [Ok(DirEntry::Aid(&[0xA0])), Ok(DirEntry::Aid(&[0xA1]))]
+    );
+}
+
+#[test]
+fn ff_starts_a_tag_only_when_the_data_coding_byte_declares_it() {
+    // constructed: FF 20 00 is an empty long private constructed object for a card that declares FF valid
+    // (Table 87, bit 5), and padding before the tag 20 otherwise
+    let bytes = [0xFF, 0x20, 0x00];
+    let declared: Vec<_> = apdu_core::tlv_objects(&bytes).with_ff_tags().collect();
+    assert_eq!(
+        declared,
+        [Ok(Tlv {
+            tag: 0xFF20,
+            value: &[]
+        })]
+    );
+    let default: Vec<_> = apdu_core::tlv_objects(&bytes).collect();
+    assert_eq!(
+        default,
+        [Ok(Tlv {
+            tag: 0x20,
+            value: &[]
+        })]
+    );
+}

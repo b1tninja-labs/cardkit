@@ -91,6 +91,7 @@ fn exercise(bytes: &[u8]) {
     if let Ok(h) = Historical::parse(bytes) {
         historical(&h);
     }
+    let _ = tlv_objects(bytes).with_ff_tags().count();
     for t in tlv_objects(bytes).flatten() {
         let _ = t.is_constructed();
         let _ = t.to_compact();
