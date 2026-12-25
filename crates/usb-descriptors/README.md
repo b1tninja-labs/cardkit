@@ -132,3 +132,4 @@ the ICCD checks recorded first; 6 onwards were made on 2026-12-15 against the fi
 | 40 | `src/build.rs` | string limit `>` -> `>=` | `a_string_of_126_units_fits_and_127_does_not`, `a_langid_list_is_limited_like_a_string` and 1 more |
 | 41 | `src/build.rs` | `build_vec` does not truncate to the written length (run with `--features alloc`) | `build_vec_returns_exactly_the_bytes_the_slice_builder_writes`, `build_vec_with_nothing_pushed_is_the_header` |
 | 42 | `src/build.rs` | string encoded per `char` as one unit, not UTF-16 | `a_string_is_written_as_length_type_three_and_little_endian_units_without_a_terminator`, `the_limit_counts_units_not_characters` and 1 more |
+| 43 | `src/iccd.rs` | ICCD `bLength` compared with itself instead of 36h | `iccd_fixes_b_length_at_36h` |
