@@ -296,6 +296,41 @@ impl<'a> PinModify<'a> {
     }
 }
 
+/// INS of VERIFY, which CCID 1.1 §6.1.11.7 allows in `abPINApdu`.
+pub const INS_VERIFY: u8 = 0x20;
+/// INS of the PIN change/unblock command, which CCID 1.1 §6.1.11.7 allows in `abPINApdu`.
+pub const INS_CHANGE_UNBLOCK: u8 = 0x24;
+
+/// Why [`check_pin_apdu_ins`] refused an `abPINApdu`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinApduError {
+    /// The APDU has no INS byte.
+    TooShort {
+        /// Length of the APDU.
+        have: usize,
+    },
+    /// INS is neither 20h nor 24h.
+    InsNotAllowed(u8),
+}
+
+/// Check the INS (second byte) of an `abPINApdu`.
+///
+/// Source: CCID 1.1 §6.1.11.7: the CCID should reject any INS other than 20h (Verify) or 24h
+/// (PIN change/unblock) in `PC_to_RDR_Secure`. This is optional and device side; no parser
+/// calls it. The specification names no `bError` for the rejection, and does not tie either
+/// value to one of the two PIN operations, so neither does this.
+///
+/// # Errors
+///
+/// [`PinApduError`].
+pub fn check_pin_apdu_ins(apdu: &[u8]) -> Result<(), PinApduError> {
+    match apdu.get(1) {
+        None => Err(PinApduError::TooShort { have: apdu.len() }),
+        Some(&(INS_VERIFY | INS_CHANGE_UNBLOCK)) => Ok(()),
+        Some(&other) => Err(PinApduError::InsNotAllowed(other)),
+    }
+}
+
 /// The `abPINOperationDataStructure`: `bPINOperation` and what follows it.
 ///
 /// Source: CCID 1.1 §6.1.11.1. `dwLength` of the `Secure` message is 1 plus the size of the
@@ -413,6 +448,20 @@ impl<'a> PinOperation<'a> {
                 value: u32::from(other),
             }),
         }
+    }
+
+    /// [`check_pin_apdu_ins`] on the APDU this operation carries.
+    ///
+    /// `None` when there is no APDU to check: the operations other than 00h and 01h, and a
+    /// modification whose [`PinModify::tail_layout`] is `None` (ambiguity A6).
+    #[must_use]
+    pub fn check_ins(&self) -> Option<Result<(), PinApduError>> {
+        let apdu = match self {
+            PinOperation::Verify(v) => v.apdu,
+            PinOperation::Modify(m) => m.tail_layout()?.apdu,
+            _ => return None,
+        };
+        Some(check_pin_apdu_ins(apdu))
     }
 
     /// The `bPINOperation` byte of this operation.
