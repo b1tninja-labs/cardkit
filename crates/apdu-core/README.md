@@ -372,3 +372,10 @@ Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-cor
 | Id | Mutation | Caught by |
 |---|---|---|
 | M157 | `select_path` refuses a path of two bytes (`path.len() < 4`) | `ef_dir::a_two_byte_file_reference_classed_as_a_path_can_be_selected` |
+
+`M158` and `M159`, applied once each, `cargo test -p apdu-core --test timing_clock` run, the file restored from a copy.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M158 | `FiDi::etus` multiplies without saturating | `timing_clock::an_etu_count_or_a_cwi_too_large_for_the_result_saturates` |
+| M159 | `Params::cwt_etu` shifts without the check (`11 + (1u32 << cwi)`) | the same test |
