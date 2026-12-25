@@ -355,6 +355,11 @@ impl T1Card {
             }
             SKind::Abort => {
                 self.failures = 0;
+                // The I-block of an aborted response was transmitted, so its N(S) is used up (§11.6.2.1: the
+                // value alternates after transmitting each I-block; Annex A scenarios 27 and 28).
+                if self.phase == Phase::Sending {
+                    self.ns = !self.ns;
+                }
                 self.reset_transaction();
                 self.send_s_response(SKind::Abort, &[], true, tx)
             }
@@ -426,24 +431,25 @@ impl T1Card {
         if ns != self.dev_ns || inf.len() > usize::from(self.ifsc) {
             return self.fail(Failure::Other, tx);
         }
-        match (self.phase, self.in_flight) {
-            (Phase::Idle | Phase::Receiving, _) => {}
-            // The last block of our response is acknowledged by the next command.
-            (Phase::Sending, (len, false)) => {
-                self.sent += len;
-                self.ns = !self.ns;
-                self.received = 0;
-            }
+        // The last block of our response is acknowledged by the next command; nothing is changed until that
+        // command's block is known to fit.
+        let (acknowledges, start) = match (self.phase, self.in_flight) {
+            (Phase::Idle | Phase::Receiving, _) => (false, self.received),
+            (Phase::Sending, (_, false)) => (true, 0),
             _ => return self.fail(Failure::Other, tx),
-        }
-        let needed = self.received + inf.len();
+        };
+        let needed = start + inf.len();
         if needed > command.len() {
             return Err(T1Error::CommandBufferTooSmall {
                 needed,
                 available: command.len(),
             });
         }
-        command[self.received..needed].copy_from_slice(inf);
+        command[start..needed].copy_from_slice(inf);
+        if acknowledges {
+            self.sent += self.in_flight.0;
+            self.ns = !self.ns;
+        }
         self.received = needed;
         self.failures = 0;
         self.dev_ns = !self.dev_ns;
@@ -465,10 +471,13 @@ impl T1Card {
     /// R-block), 7.4.3 (after the second attempt in succession the card remains in reception mode), 7.5 (an
     /// invalid first block is answered with R(0): N(R) is 0 before any I-block was accepted).
     fn fail(&mut self, why: Failure, tx: &mut [u8]) -> Result<CardStep, T1Error> {
-        self.failures = self.failures.saturating_add(1);
         // While the command runs the card has nothing to answer with: the interface device's time-out R-block
-        // (rule 7.1 from its side) is waited out.
-        if self.failures > MAX_ANSWERED_FAILURES || self.phase == Phase::Executing {
+        // (rule 7.1 from its side) is waited out, and is not counted against the blocks that follow.
+        if self.phase == Phase::Executing {
+            return Ok(CardStep::Wait);
+        }
+        self.failures = self.failures.saturating_add(1);
+        if self.failures > MAX_ANSWERED_FAILURES {
             return Ok(CardStep::Wait);
         }
         match self.last {
