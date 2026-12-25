@@ -369,7 +369,7 @@ repository and compared with `diff`.
 
 ### T=1 card side
 
-Ids `M145` to `M164`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the
+Ids `M145` to `M169`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the
 repository and compared with `diff`. Two further trial edits were not mutations of behaviour (a branch of `on_r` for the executing phase and a reset of the received length when idle were found to repeat what `fail` and the acknowledging arm already did) and the code that carried them was removed.
 
 | Id | Mutation | Caught by |
@@ -394,3 +394,8 @@ repository and compared with `diff`. Two further trial edits were not mutations 
 | M162 | a block that arrives while the command runs counts as a failure | `t1_card::r_blocks_while_the_card_is_working_do_not_count_against_a_later_invalid_block` |
 | M163 | the last response block is taken as acknowledged before the next command is known to fit | `t1_card::a_next_command_that_does_not_fit_leaves_the_last_response_block_unacknowledged` |
 | M164 | S(ABORT request) does not use up the N(S) of the dropped I-block | `t1_card::the_cards_n_s_alternates_past_an_i_block_dropped_by_an_abort` |
+| M165 | S(RESYNCH request) does not restart the interface device's expected N(S) | `t1_card::s_resynch_request_restores_the_expected_n_s_and_ifsd` |
+| M166 | S(RESYNCH request) keeps the negotiated IFSD | `t1_card::s_resynch_request_restores_the_expected_n_s_and_ifsd` |
+| M167 | an IFS of `FF` is taken | `t1_card::only_the_card_asks_for_more_time_and_ifs_00_and_ff_are_not_taken` |
+| M168 | a command block that does not fit the buffer is copied anyway (panics) | `t1_card::arbitrary_events_never_panic_and_never_overrun` |
+| M169 | a repeated response block loses its more-data bit | `t1_card::a_noisy_line_never_delivers_wrong_bytes_and_always_ends` |
