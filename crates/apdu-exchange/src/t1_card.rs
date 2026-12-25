@@ -7,10 +7,10 @@
 //!
 //! # Not built
 //!
-//! * The card's S(IFS request) (rule 4, rule 8): only the interface device's is answered.
+//! * The card's S(IFS request) and S(WTX request) other than while a command is being processed: between the
+//!   blocks of a chain the card answers at once and gives the caller no turn.
 //! * Timing: BWT is the interface device's wait, and the card has none to measure. [`CardEvent::RequestWtx`] is
 //!   the caller's decision that processing takes longer than BWT.
-//! * The card's S(ABORT request): only the interface device's is answered.
 //!
 //! Source for every rule: ISO/IEC 7816-3:2006 §11.6 (rule numbers are those of §11.6.2.3 and §11.6.3.2).
 
@@ -28,6 +28,11 @@ use crate::t1::T1Error;
 /// failure and the second attempt are both answered.
 pub const MAX_ANSWERED_FAILURES: u8 = 2;
 
+/// Times the card repeats its S(IFS request) after an invalid block.
+///
+/// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 8 ("it retransmits a maximum of one more S(IFS request)").
+pub const MAX_IFS_RETRANSMISSIONS: u8 = 1;
+
 /// What happened, reported by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardEvent<'a> {
@@ -43,6 +48,12 @@ pub enum CardEvent<'a> {
     /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rule 3. The standard gives no range for the multiplier and it is
     /// sent as given.
     RequestWtx(u8),
+    /// Offer a new IFSC (1 to 254): send S(IFS request) while a command is being processed. The card takes the
+    /// new IFSC when S(IFS response) with the same INF arrives. After an invalid reply the request is sent once
+    /// more, and after a second the card only listens.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rule 4, §11.6.3.2 rule 8, §11.4.2.
+    RequestIfs(u8),
 }
 
 /// What the caller does next.
@@ -63,6 +74,12 @@ pub enum CardStep {
     },
     /// Nothing to send: wait for the next block, or for the caller's response.
     Wait,
+    /// The interface device answered the card's S(ABORT request) for a chained response
+    /// ([`T1Card::request_abort`]): the rest of that response is dropped and the card has the right to transmit.
+    /// Report [`CardEvent::Respond`] with what to send in its place (the engine of this crate discards it).
+    ///
+    /// Source: ISO/IEC 7816-3:2006 Annex A scenario 26 (informative).
+    Aborted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +92,12 @@ enum Phase {
     Executing,
     /// S(WTX request) is outstanding.
     WtxWait,
+    /// S(IFS request) is outstanding.
+    IfsWait,
+    /// S(ABORT request) is outstanding for a chained response of ours.
+    AbortSend,
+    /// S(ABORT request) is outstanding for a chain of the interface device's.
+    AbortReceive,
     /// The response APDU is going out; the block in flight is `Last::I`.
     Sending,
 }
@@ -84,6 +107,8 @@ enum Last {
     I,
     R { code: RCode },
     SWtxRequest { mult: u8 },
+    SIfsRequest { ifs: u8 },
+    SAbortRequest,
     SResponse,
 }
 
@@ -115,6 +140,8 @@ pub struct T1Card {
     /// Length of the information field of the I-block in flight, and whether it is chained.
     in_flight: (usize, bool),
     failures: u8,
+    /// [`T1Card::request_abort`] was called: the next transmission inside a chain is S(ABORT request).
+    abort_pending: bool,
 }
 
 impl T1Card {
@@ -144,6 +171,7 @@ impl T1Card {
             sent: 0,
             in_flight: (0, false),
             failures: 0,
+            abort_pending: false,
         })
     }
 
@@ -159,6 +187,27 @@ impl T1Card {
         self.ifsd
     }
 
+    /// Asks the card to abandon the chain in progress: the next time it would transmit inside a chain (the R-block
+    /// that acknowledges a chained command, or the next piece of a chained response) it sends S(ABORT request)
+    /// instead. Once S(ABORT response) arrives, a receiving card sends R(N(R)) to give back the right to transmit
+    /// and drops the command; a transmitting card reports [`CardStep::Aborted`] and sends what the caller gives it.
+    /// The request lapses when the chain ends before the card's next turn inside it.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 9, Annex A scenarios 26 and 27 (informative).
+    ///
+    /// # Errors
+    ///
+    /// [`T1Error::NoTransaction`] when no command is being received and no response sent.
+    pub fn request_abort(&mut self) -> Result<(), T1Error> {
+        match self.phase {
+            Phase::Receiving | Phase::Sending => {
+                self.abort_pending = true;
+                Ok(())
+            }
+            _ => Err(T1Error::NoTransaction),
+        }
+    }
+
     /// Advances the machine by one event.
     ///
     /// `command` receives the command APDU as I-blocks arrive; `response` is the response APDU (read only after
@@ -168,8 +217,9 @@ impl T1Card {
     /// # Errors
     ///
     /// [`T1Error::CommandBufferTooSmall`] when the command outgrows `command`; [`T1Error::NoTransaction`] for
-    /// [`CardEvent::Respond`] or [`CardEvent::RequestWtx`] when no command is being processed;
-    /// [`T1Error::Busy`] for [`CardEvent::Respond`] while S(WTX request) is outstanding;
+    /// [`CardEvent::Respond`], [`CardEvent::RequestWtx`] or [`CardEvent::RequestIfs`] when no command is being
+    /// processed; [`T1Error::InvalidIfs`] for [`CardEvent::RequestIfs`] with `00` or `FF`;
+    /// [`T1Error::Busy`] for [`CardEvent::Respond`] while a request of the card is outstanding;
     /// [`T1Error::CommandChanged`] when `response` is shorter than what was already sent; [`T1Error::Block`]
     /// when `tx` is too small.
     pub fn step(
@@ -194,11 +244,12 @@ impl T1Card {
             CardEvent::Corrupt => self.fail(Failure::Edc, tx),
             CardEvent::Respond => match self.phase {
                 Phase::Executing => {
+                    self.abort_pending = false;
                     self.sent = 0;
                     self.phase = Phase::Sending;
                     self.send_chunk(response, tx)
                 }
-                Phase::WtxWait => Err(T1Error::Busy),
+                Phase::WtxWait | Phase::IfsWait | Phase::AbortSend => Err(T1Error::Busy),
                 _ => Err(T1Error::NoTransaction),
             },
             CardEvent::RequestWtx(mult) => {
@@ -207,6 +258,17 @@ impl T1Card {
                 }
                 self.phase = Phase::WtxWait;
                 self.send_wtx_request(mult, tx)
+            }
+            CardEvent::RequestIfs(ifs) => {
+                if self.phase != Phase::Executing {
+                    return Err(T1Error::NoTransaction);
+                }
+                if ifs == 0x00 || ifs == 0xFF {
+                    return Err(T1Error::InvalidIfs(ifs));
+                }
+                self.phase = Phase::IfsWait;
+                self.failures = 0;
+                self.send_ifs_request(ifs, tx)
             }
         }
     }
@@ -281,6 +343,36 @@ impl T1Card {
         )
     }
 
+    fn send_ifs_request(&mut self, ifs: u8, tx: &mut [u8]) -> Result<CardStep, T1Error> {
+        self.last = Last::SIfsRequest { ifs };
+        self.emit(
+            Pcb::S {
+                kind: SKind::Ifs,
+                response: false,
+            },
+            &[ifs],
+            tx,
+            false,
+        )
+    }
+
+    /// Sends S(ABORT request), which has no INF (§11.3.3), in place of the transmission the chain called for.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 9.
+    fn send_abort_request(&mut self, tx: &mut [u8]) -> Result<CardStep, T1Error> {
+        self.abort_pending = false;
+        self.last = Last::SAbortRequest;
+        self.emit(
+            Pcb::S {
+                kind: SKind::Abort,
+                response: false,
+            },
+            &[],
+            tx,
+            false,
+        )
+    }
+
     fn send_s_response(
         &mut self,
         kind: SKind,
@@ -337,7 +429,11 @@ impl T1Card {
         match kind {
             SKind::Ifs => {
                 let ifs = inf[0];
-                if ifs == 0x00 || ifs == 0xFF || self.phase == Phase::WtxWait {
+                let requesting = matches!(
+                    self.phase,
+                    Phase::WtxWait | Phase::IfsWait | Phase::AbortSend | Phase::AbortReceive
+                );
+                if ifs == 0x00 || ifs == 0xFF || requesting {
                     return self.fail(Failure::Other, tx);
                 }
                 self.failures = 0;
@@ -373,9 +469,11 @@ impl T1Card {
         self.received = 0;
         self.sent = 0;
         self.in_flight = (0, false);
+        self.abort_pending = false;
     }
 
-    /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rule 3 (the interface device acknowledges S(WTX request) with the
+    /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rule 4 (the card's S(IFS request) is acknowledged with the same INF),
+    /// §11.6.3.2 rule 9 and Annex A scenarios 26 and 27 (what follows S(ABORT response)), §11.6.2.3 rule 3 (the interface device acknowledges S(WTX request) with the
     /// same INF), §11.6.3.2 rule 7.3.
     fn on_s_response(
         &mut self,
@@ -388,6 +486,32 @@ impl T1Card {
                 self.failures = 0;
                 self.phase = Phase::Executing;
                 Ok(CardStep::Wait)
+            }
+            (Phase::IfsWait, Last::SIfsRequest { ifs }, SKind::Ifs) if inf[0] == ifs => {
+                self.failures = 0;
+                self.ifsc = ifs;
+                self.phase = Phase::Executing;
+                Ok(CardStep::Wait)
+            }
+            (Phase::AbortSend, Last::SAbortRequest, SKind::Abort) => {
+                // The card was transmitting the chain, and carries on with its next I-block (scenario 26).
+                self.failures = 0;
+                self.sent = 0;
+                self.in_flight = (0, false);
+                self.phase = Phase::Executing;
+                Ok(CardStep::Aborted)
+            }
+            (Phase::AbortReceive, Last::SAbortRequest, SKind::Abort) => {
+                // The card was receiving the chain: R(N(R)) gives back the right to transmit (scenario 27).
+                self.failures = 0;
+                self.reset_transaction();
+                Ok(match self.send_r(RCode::Ack, tx)? {
+                    CardStep::Send { len, .. } => CardStep::Send {
+                        len,
+                        drops_command: true,
+                    },
+                    other => other,
+                })
             }
             _ => self.fail(Failure::Other, tx),
         }
@@ -410,6 +534,10 @@ impl T1Card {
                 }
                 self.sent += len;
                 self.ns = !self.ns;
+                if self.abort_pending {
+                    self.phase = Phase::AbortSend;
+                    return self.send_abort_request(tx);
+                }
                 self.send_chunk(response, tx)
             }
             _ => self.fail(Failure::Other, tx),
@@ -447,13 +575,18 @@ impl T1Card {
         }
         command[start..needed].copy_from_slice(inf);
         if acknowledges {
+            // A request to abort the response lapses with its chain.
+            self.abort_pending = false;
             self.sent += self.in_flight.0;
             self.ns = !self.ns;
         }
         self.received = needed;
         self.failures = 0;
         self.dev_ns = !self.dev_ns;
-        if more {
+        if more && self.abort_pending {
+            self.phase = Phase::AbortReceive;
+            self.send_abort_request(tx)
+        } else if more {
             self.phase = Phase::Receiving;
             self.send_r(RCode::Ack, tx)
         } else {
@@ -469,7 +602,8 @@ impl T1Card {
     /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 7.1 (after an I-block: send R(N(R)) for the expected I-block),
     /// 7.2 (after an R-block: send it again), 7.3 (after S request: send it again; after S response: send an
     /// R-block), 7.4.3 (after the second attempt in succession the card remains in reception mode), 7.5 (an
-    /// invalid first block is answered with R(0): N(R) is 0 before any I-block was accepted).
+    /// invalid first block is answered with R(0): N(R) is 0 before any I-block was accepted), rule 8 (S(IFS
+    /// request) is retransmitted once, and after the second failure the card remains in reception mode).
     fn fail(&mut self, why: Failure, tx: &mut [u8]) -> Result<CardStep, T1Error> {
         // While the command runs the card has nothing to answer with: the interface device's time-out R-block
         // (rule 7.1 from its side) is waited out, and is not counted against the blocks that follow.
@@ -483,6 +617,11 @@ impl T1Card {
         match self.last {
             Last::R { code } => self.send_r(code, tx),
             Last::SWtxRequest { mult } => self.send_wtx_request(mult, tx),
+            Last::SIfsRequest { .. } if self.failures > MAX_IFS_RETRANSMISSIONS => {
+                Ok(CardStep::Wait)
+            }
+            Last::SIfsRequest { ifs } => self.send_ifs_request(ifs, tx),
+            Last::SAbortRequest => self.send_abort_request(tx),
             Last::I | Last::SResponse => {
                 let code = match why {
                     Failure::Edc => RCode::EdcOrParity,

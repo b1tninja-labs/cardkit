@@ -610,6 +610,266 @@ fn s_resynch_request_restores_the_expected_n_s_and_ifsd() {
     );
 }
 
+// --- the card's own requests (rules 4, 8, 9) ----------------------------------------------------
+
+/// A card that has taken the command `55` in I(0, 0) and is working on it.
+fn working() -> Harness {
+    let mut c = Harness::new();
+    c.ev(CardEvent::Received(&blk(&[0x00, 0x00, 0x01, 0x55])), &[])
+        .unwrap();
+    c
+}
+
+#[test]
+fn the_card_aborts_its_own_chained_response() {
+    // Annex A scenario 26, constructed bytes: I(0,1), R(1), S(ABORT request), S(ABORT response), I(1,0), I(1,0).
+    let mut c = working();
+    let long = payload(40, 0);
+    assert_eq!(c.sent(CardEvent::Respond, &long)[1], 0x20);
+    c.card.request_abort().unwrap();
+    assert_eq!(
+        c.sent(CardEvent::Received(&blk(&[0x00, 0x90, 0x00])), &long),
+        blk(&[0x00, 0xC2, 0x00])
+    );
+    assert_eq!(c.ev(CardEvent::Respond, &long), Err(T1Error::Busy));
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE2, 0x00])), &long)
+            .unwrap(),
+        CardStep::Aborted
+    );
+    assert_eq!(
+        c.sent(CardEvent::Respond, &[0x6F, 0x00]),
+        blk(&[0x00, 0x40, 0x02, 0x6F, 0x00])
+    );
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0x40, 0x01, 0x66])), &[])
+            .unwrap(),
+        CardStep::Command { len: 1 }
+    );
+}
+
+#[test]
+fn the_card_aborts_a_chained_command_and_gives_back_the_right_to_transmit() {
+    // Annex A scenario 27, constructed bytes: I(0,1), R(1), I(1,1), S(ABORT request), S(ABORT response), R(0),
+    // I(0,0).
+    let mut c = Harness::new();
+    assert_eq!(
+        c.recv(&blk(&[0x00, 0x20, 0x01, 0x11])),
+        blk(&[0x00, 0x90, 0x00])
+    );
+    c.card.request_abort().unwrap();
+    assert_eq!(
+        c.recv(&blk(&[0x00, 0x60, 0x01, 0x22])),
+        blk(&[0x00, 0xC2, 0x00])
+    );
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE2, 0x00])), &[])
+            .unwrap(),
+        CardStep::Send {
+            len: 4,
+            drops_command: true
+        }
+    );
+    assert_eq!(c.tx[..4], blk(&[0x00, 0x80, 0x00])[..]);
+    // the partial command is gone
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0x00, 0x01, 0x33])), &[])
+            .unwrap(),
+        CardStep::Command { len: 1 }
+    );
+    assert_eq!(c.cmd[0], 0x33);
+}
+
+#[test]
+fn an_abort_of_the_card_needs_a_chain_and_does_not_outlive_it() {
+    let mut c = Harness::new();
+    assert_eq!(c.card.request_abort(), Err(T1Error::NoTransaction));
+    c.recv(&blk(&[0x00, 0x20, 0x01, 0x11]));
+    c.card.request_abort().unwrap();
+    // the chain ends before the card's next turn inside it
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0x40, 0x01, 0x22])), &[])
+            .unwrap(),
+        CardStep::Command { len: 2 }
+    );
+    assert_eq!(c.card.request_abort(), Err(T1Error::NoTransaction));
+    // so the chained response that follows is not aborted
+    let long = payload(40, 0);
+    c.sent(CardEvent::Respond, &long);
+    assert_eq!(
+        c.sent(CardEvent::Received(&blk(&[0x00, 0x90, 0x00])), &long)[1],
+        0x40
+    );
+}
+
+#[test]
+fn an_abort_request_of_the_card_lapses_with_the_response_or_a_resynchronisation() {
+    // Constructed. The last block of a response is out when the card asks: the next command is not aborted.
+    let mut c = working();
+    c.sent(CardEvent::Respond, &[0x90, 0x00]);
+    c.card.request_abort().unwrap();
+    assert_eq!(
+        c.recv(&blk(&[0x00, 0x60, 0x01, 0x22])),
+        blk(&[0x00, 0x80, 0x00])
+    );
+    // the same after S(RESYNCH request) drops the chain that was to be aborted
+    c.card.request_abort().unwrap();
+    c.recv(&blk(&[0x00, 0xC0, 0x00]));
+    assert_eq!(
+        c.recv(&blk(&[0x00, 0x20, 0x01, 0x11])),
+        blk(&[0x00, 0x90, 0x00])
+    );
+}
+
+#[test]
+fn an_unanswered_s_abort_request_of_the_card_is_sent_again() {
+    // rule 7.3, rule 7.4.3; an S(IFS request) is not its answer.
+    let mut c = Harness::new();
+    c.recv(&blk(&[0x00, 0x20, 0x01, 0x11]));
+    c.card.request_abort().unwrap();
+    let abort = blk(&[0x00, 0xC2, 0x00]);
+    assert_eq!(c.recv(&blk(&[0x00, 0x60, 0x01, 0x22])), abort);
+    assert_eq!(c.recv(&blk(&[0x00, 0xC1, 0x01, 0x20])), abort);
+    assert_eq!(c.recv(&blk(&[0x00, 0x90, 0x00])), abort);
+    assert_eq!(c.ev(CardEvent::Corrupt, &[]).unwrap(), CardStep::Wait);
+}
+
+#[test]
+fn the_card_offers_a_new_ifsc_while_it_works() {
+    // rule 4, Annex A scenario 3, constructed bytes: I(0,0), S(IFS request), S(IFS response), I(0,0).
+    let mut c = Harness::new();
+    assert_eq!(
+        c.ev(CardEvent::RequestIfs(0x40), &[]),
+        Err(T1Error::NoTransaction)
+    );
+    let mut c = working();
+    for bad in [0x00, 0xFF] {
+        assert_eq!(
+            c.ev(CardEvent::RequestIfs(bad), &[]),
+            Err(T1Error::InvalidIfs(bad))
+        );
+    }
+    assert_eq!(
+        c.sent(CardEvent::RequestIfs(0x40), &[]),
+        blk(&[0x00, 0xC1, 0x01, 0x40])
+    );
+    assert_eq!(c.ev(CardEvent::Respond, &[0x90, 0x00]), Err(T1Error::Busy));
+    assert_eq!(c.card.ifsc(), 32);
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE1, 0x01, 0x40])), &[])
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(c.card.ifsc(), 0x40);
+    assert_eq!(
+        c.sent(CardEvent::Respond, &[0x90, 0x00]),
+        blk(&[0x00, 0x00, 0x02, 0x90, 0x00])
+    );
+    // and an I-block of the new size is taken
+    let mut big = vec![0x00, 0x40, 0x40];
+    big.extend(payload(0x40, 0));
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&big)), &[0x90, 0x00])
+            .unwrap(),
+        CardStep::Command { len: 0x40 }
+    );
+}
+
+#[test]
+fn the_card_repeats_its_s_ifs_request_once_and_then_only_listens() {
+    // rule 8: "a maximum of one more S(IFS request) ... After the second failure, it remains in reception mode".
+    // Annex A scenario 16 shows the R(0) of the interface device answered by the request again.
+    let mut c = working();
+    let request = blk(&[0x00, 0xC1, 0x01, 0x40]);
+    assert_eq!(c.sent(CardEvent::RequestIfs(0x40), &[]), request);
+    assert_eq!(c.recv(&blk(&[0x00, 0x82, 0x00])), request);
+    assert_eq!(c.ev(CardEvent::Corrupt, &[]).unwrap(), CardStep::Wait);
+    // a response with another INF does not answer it
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE1, 0x01, 0x41])), &[])
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(c.card.ifsc(), 32);
+    // in reception mode a good answer is still taken
+    assert_eq!(
+        c.ev(CardEvent::Received(&blk(&[0x00, 0xE1, 0x01, 0x40])), &[])
+            .unwrap(),
+        CardStep::Wait
+    );
+    assert_eq!(c.card.ifsc(), 0x40);
+}
+
+#[test]
+fn an_s_ifs_request_of_the_engine_does_not_answer_the_cards() {
+    let mut c = working();
+    let request = blk(&[0x00, 0xC1, 0x01, 0x40]);
+    c.sent(CardEvent::RequestIfs(0x40), &[]);
+    assert_eq!(c.recv(&blk(&[0x00, 0xC1, 0x01, 0x10])), request);
+    assert_eq!(c.card.ifsd(), 32);
+}
+
+#[test]
+fn the_card_s_s_ifs_request_reaches_the_engine() {
+    let mut p = Pair::new();
+    let Step::Send { len, .. } = p.dev(&[1], Event::Start).unwrap() else {
+        panic!()
+    };
+    let first = p.dtx[..len].to_vec();
+    p.card.ev(CardEvent::Received(&first), &[]).unwrap();
+    let req = p.card.sent(CardEvent::RequestIfs(100), &[]);
+    let Step::Send { len, .. } = p.dev(&[1], Event::Received(&req)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(p.dev.ifsc(), 100);
+    let ack = p.dtx[..len].to_vec();
+    p.card.ev(CardEvent::Received(&ack), &[]).unwrap();
+    assert_eq!(p.card.card.ifsc(), 100);
+    let reply = p.card.sent(CardEvent::Respond, &[0x90, 0x00]);
+    assert_eq!(
+        p.dev(&[1], Event::Received(&reply)),
+        Ok(Step::Done { len: 2 })
+    );
+}
+
+#[test]
+fn the_engine_and_the_card_go_on_after_an_abort_of_the_card() {
+    // Scenarios 26 and 27 between the two sides of this crate: the next command needs no resynchronisation.
+    for chained_command in [true, false] {
+        let mut p = Pair::new();
+        let command = payload(if chained_command { 100 } else { 3 }, 1);
+        let response = payload(if chained_command { 2 } else { 100 }, 2);
+        let mut step = p.dev(&command, Event::Start).unwrap();
+        let ended = loop {
+            let Step::Send { len, .. } = step else {
+                panic!("{step:?}")
+            };
+            let block = p.dtx[..len].to_vec();
+            let mut got = p.card.ev(CardEvent::Received(&block), &response).unwrap();
+            if let CardStep::Command { .. } = got {
+                got = p.card.ev(CardEvent::Respond, &response).unwrap();
+            }
+            if got == CardStep::Aborted {
+                got = p.card.ev(CardEvent::Respond, &[0x6F, 0x00]).unwrap();
+            }
+            let CardStep::Send { len, .. } = got else {
+                panic!("{got:?}")
+            };
+            let reply = p.card.tx[..len].to_vec();
+            // ask as soon as the card is inside the chain; asking again is harmless
+            let _ = p.card.card.request_abort();
+            match p.dev(&command, Event::Received(&reply)) {
+                Ok(next) => step = next,
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(ended, T1Error::Aborted, "{chained_command}");
+        let short = payload(5, 9);
+        let (seen, got, _) = p.exchange(&short, &[0x90, 0x00]);
+        assert_eq!((seen, got), (short, vec![0x90, 0x00]));
+    }
+}
+
 // --- deterministic pseudo-random runs ---------------------------------------------------------
 
 /// xorshift64*: no dependency, the same sequence on every run.
@@ -810,8 +1070,116 @@ fn arbitrary_events_never_panic_and_never_overrun() {
             match card.step(event, resp, &mut tx, &mut cmd) {
                 Ok(CardStep::Send { len, .. }) => assert!(len <= tx.len()),
                 Ok(CardStep::Command { len }) => assert!(len <= cmd.len()),
-                Ok(CardStep::Wait) | Err(_) => {}
+                Ok(CardStep::Wait | CardStep::Aborted) | Err(_) => {}
             }
         }
     }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one driver loop: card, channel and engine in turn
+fn a_noisy_line_with_aborts_and_ifs_requests_always_ends() {
+    // Not vectors: as above, with either side aborting chains and the card offering a new IFSC. Every transaction
+    // ends within a bound; what is delivered is what was sent.
+    let mut r = Rng(0x7816_3000_0003);
+    let (mut done, mut aborted, mut offered) = (0, 0, 0);
+    for run in 0..3000 {
+        let params = Params {
+            ifsc: [4, 32, 254][r.below(3)],
+            ..Params::DEFAULT
+        };
+        let noise = [0, 5, 20][r.below(3)];
+        let mut dev = T1Engine::new(params, 0).unwrap();
+        let mut card = T1Card::new(params).unwrap();
+        let (mut dtx, mut ctx) = ([0u8; 259], [0u8; 259]);
+        let (mut cmd, mut out) = ([0u8; 700], [0u8; 700]);
+        for exchange in 0..4 {
+            let command = payload(1 + r.below(100), r.byte());
+            let response = payload(r.below(200), r.byte());
+            let mut step = dev.step(&command, Event::Start, &mut dtx, &mut out);
+            let mut working = false;
+            let mut turns = 0;
+            loop {
+                turns += 1;
+                assert!(turns < 4000, "run {run}/{exchange} does not end");
+                if r.below(30) == 0 {
+                    let _ = dev.request_abort();
+                }
+                let len = match step {
+                    Ok(Step::Send { len, .. }) => len,
+                    Ok(Step::Done { len }) => {
+                        assert_eq!(&out[..len], response, "run {run}/{exchange}");
+                        done += 1;
+                        break;
+                    }
+                    Ok(Step::WarmReset) => break,
+                    Err(T1Error::Aborted) => {
+                        aborted += 1;
+                        break;
+                    }
+                    Err(T1Error::Resynchronised) => {
+                        working = false;
+                        step = dev.step(&command, Event::Start, &mut dtx, &mut out);
+                        continue;
+                    }
+                    Err(e) => panic!("engine, run {run}/{exchange}: {e:?}"),
+                };
+                if r.below(30) == 0 {
+                    let _ = card.request_abort();
+                }
+                let mut got = None;
+                if let Some(block) = channel(&mut r, noise, dtx[..len].to_vec()) {
+                    got = Some(
+                        card.step(CardEvent::Received(&block), &response, &mut ctx, &mut cmd)
+                            .unwrap(),
+                    );
+                }
+                if let Some(CardStep::Send { drops_command, .. }) = got {
+                    if drops_command {
+                        working = false;
+                    }
+                }
+                if let Some(CardStep::Command { len }) = got {
+                    assert_eq!(&cmd[..len], command, "run {run}/{exchange}");
+                    working = true;
+                    got = Some(CardStep::Wait);
+                    if r.below(4) == 0 {
+                        let ifs = u8::try_from(1 + r.below(254)).unwrap();
+                        offered += 1;
+                        got = Some(
+                            card.step(CardEvent::RequestIfs(ifs), &[], &mut ctx, &mut cmd)
+                                .unwrap(),
+                        );
+                    }
+                }
+                if got == Some(CardStep::Aborted) {
+                    working = true;
+                    got = Some(CardStep::Wait);
+                }
+                if working && matches!(got, Some(CardStep::Wait)) {
+                    match card.step(CardEvent::Respond, &response, &mut ctx, &mut cmd) {
+                        Ok(sent) => {
+                            got = Some(sent);
+                            working = false;
+                        }
+                        Err(T1Error::Busy) => {}
+                        Err(e) => panic!("card, run {run}/{exchange}: {e:?}"),
+                    }
+                }
+                let reply = match got {
+                    Some(CardStep::Send { len, .. }) => channel(&mut r, noise, ctx[..len].to_vec()),
+                    _ => None,
+                };
+                let event = reply.as_deref().map_or(Event::Timeout, Event::Received);
+                step = dev.step(&command, event, &mut dtx, &mut out);
+            }
+            if matches!(step, Ok(Step::WarmReset)) {
+                break;
+            }
+        }
+    }
+    assert!(
+        done > 3000 && aborted > 300 && offered > 300,
+        "{done} {aborted} {offered}"
+    );
 }
