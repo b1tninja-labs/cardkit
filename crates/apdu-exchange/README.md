@@ -28,7 +28,9 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
   `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
 - T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
   `StartResynch`, `Received`, `Corrupt`, `Timeout`), `Step` (`Send`, `Done`, `WarmReset`), `T1Error`, `MAX_CONSECUTIVE_FAILURES`,
-  `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side only, LRC only; it sits below `Transmit` and is not wired to it.
+  `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side; it sits below `Transmit` and is not wired to it.
+- T=1 card side, in the module `t1_card` (`apdu_exchange::t1_card`): `T1Card` (`new`, `step`, `request_abort`, `ifsc`, `ifsd`), `CardEvent` (`Received`, `Corrupt`, `Respond`,
+  `RequestWtx`, `RequestIfs`), `CardStep` (`Send`, `Command`, `Wait`, `Aborted`), `MAX_ANSWERED_FAILURES`, `MAX_IFS_RETRANSMISSIONS`.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`, not wired to it.
 - T=0 APDU driver, in the module `t0_driver` (`apdu_exchange::t0_driver`): `T0Driver` (`new(command, options, scratch)`, `step`), `T0Options` (`policy`, `get_response_le`; `DEFAULT`, `with_*`), `GetResponseLe` (`Sw2`, `MinNeNx`), `DriverError`. Sans-IO, below `Transmit`, not wired to it; it reads `Policy::chaining`, `wrong_le`, `max_get_response` and `get_response_cla` and ignores `chain_chunk_len` and `oversize`.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
@@ -408,6 +410,36 @@ repository and compared with `diff`. Two further trial edits were not mutations 
 | M168 | an IFS of `FF` is taken | `t1_card::only_the_card_asks_for_more_time_and_ifs_00_and_ff_are_not_taken` |
 | M169 | a command block that does not fit the buffer is copied anyway (panics) | `t1_card::arbitrary_events_never_panic_and_never_overrun` |
 | M170 | a repeated response block loses its more-data bit | `t1_card::a_noisy_line_never_delivers_wrong_bytes_and_always_ends` |
+
+### T=1 chain abortion and the card's requests
+
+Ids `M200` to `M219`, applied once each to `src/t1.rs` (`M200` to `M207`) or `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_engine --test t1_card` run, by a script that
+checked the edited text occurs once and wrote the file back afterwards, compared with `cmp`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M200 | `T1Error::Aborted` leaves the engine needing a resynchronisation | `t1_engine::an_abort_request_from_the_card_is_answered_and_ends_the_transaction` and others |
+| M201 | the card's abort of our chain does not use up our N(S) | `t1_engine::the_card_s_abort_of_our_chain_ends_with_its_r_block` |
+| M202 | an R-block with an error code ends the open abort | `t1_engine::an_r_block_after_the_card_aborted_its_own_chain_ends_the_transaction` |
+| M203 | an R-block with any N(R) ends the open abort | `t1_engine::the_card_s_abort_of_our_chain_ends_with_its_r_block` |
+| M204 | the I-block after the card's abort does not alternate the card's N(S) | `t1_engine::an_abort_request_from_the_card_is_answered_and_ends_the_transaction` |
+| M205 | the I-block after the card's abort is taken with any N(S) | `t1_engine::a_chain_sent_after_the_card_s_abort_is_acknowledged_and_discarded` |
+| M206 | a chained I-block after the card's abort ends the transaction at once | `t1_engine::a_chain_sent_after_the_card_s_abort_is_acknowledged_and_discarded` |
+| M207 | a repeated S(ABORT request) uses up another N(S) | `t1_engine::a_repeated_s_abort_request_is_answered_again_without_using_another_n_s` |
+| M208 | the card's abort is not honoured in place of the R-block of a chained command | `t1_card::the_card_aborts_a_chained_command_and_gives_back_the_right_to_transmit` |
+| M209 | the card's abort is not honoured in place of the next piece of its response | `t1_card::the_card_aborts_its_own_chained_response` |
+| M210 | the card sends no R-block after S(ABORT response) | `t1_card::the_card_aborts_a_chained_command_and_gives_back_the_right_to_transmit` |
+| M211 | the card does not report `CardStep::Aborted` | `t1_card::the_card_aborts_its_own_chained_response` |
+| M212 | `Respond` does not clear the card's abort request | `t1_card::an_abort_of_the_card_needs_a_chain_and_does_not_outlive_it` |
+| M213 | the card's abort request outlives the response it was made in | `t1_card::an_abort_request_of_the_card_lapses_with_the_response_or_a_resynchronisation` |
+| M214 | a resynchronisation or abort of the interface device keeps the card's abort request | `t1_card::an_abort_request_of_the_card_lapses_with_the_response_or_a_resynchronisation` |
+| M215 | an unanswered S(ABORT request) of the card is followed by an R-block | `t1_card::an_unanswered_s_abort_request_of_the_card_is_sent_again` |
+| M216 | the card offers an IFS of `FF` | `t1_card::the_card_offers_a_new_ifsc_while_it_works` |
+| M217 | S(IFS response) does not change the card's IFSC | `t1_card::the_card_offers_a_new_ifsc_while_it_works` |
+| M218 | `MAX_IFS_RETRANSMISSIONS` 2 | `t1_card::the_card_repeats_its_s_ifs_request_once_and_then_only_listens` |
+| M219 | any S(IFS response) answers the card's request, whatever its INF | `t1_card::the_card_repeats_its_s_ifs_request_once_and_then_only_listens` |
+
+### Cutting a split short
 
 `M220` to `M223`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test split --test traffic`
 run, the file restored from a copy outside the repository.

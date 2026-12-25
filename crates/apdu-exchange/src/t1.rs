@@ -15,8 +15,9 @@
 //! * The card side: see [`t1_card`](crate::t1_card). This engine implements only the interface device's rules.
 //! * Timing. The caller measures BWT, CWT and BGT and reports a time-out; [`Step::Send`] carries the BWT
 //!   multiplier of a waiting time extension, and [`timing::T1Timing`](crate::timing::T1Timing) computes the waits.
-//! * What follows an ABORT response from the card (see [`Event::Received`]). The interface device's own
-//!   S(ABORT request) is [`T1Engine::request_abort`].
+//! * Handing the caller what the card sends after it aborted its own chain: Annex A scenario 26 shows an I-block,
+//!   and the text does not say what it carries, so it is acknowledged in the sequence numbers and discarded (see
+//!   [`Event::Received`]).
 //!
 //! Source for every rule: ISO/IEC 7816-3:2006 §11.6 (rule numbers below are those of §11.6.2.3 and §11.6.3.2).
 
@@ -55,9 +56,13 @@ pub enum Event<'a> {
     StartResynch,
     /// A block arrived: every byte from NAD to the epilogue, as received.
     ///
-    /// After the engine has answered an S(ABORT request) the next event of any kind ends the transaction with
-    /// [`T1Error::Aborted`]: rule 9 allows the aborting side to follow with an R-block "depending on whether it
-    /// is necessary to give back the right to transmit", and the text does not say which case holds.
+    /// After the engine has answered an S(ABORT request) the transaction stays open until the card has finished
+    /// (rule 9, Annex A scenarios 26 and 27). When the card aborted the chain it was receiving, it gives back the
+    /// right to transmit with R(N(R)), N(R) the N(S) of the engine's next I-block. When it aborted its own chain,
+    /// it sends its next I-block (or a chain of them, which is acknowledged and discarded); an R-block with that
+    /// N(R) is taken too, since rule 9 allows one. An R-block that reports an error is not taken. Either ends the transaction with [`T1Error::Aborted`], with no
+    /// resynchronisation. A repeated S(ABORT request) is answered again, and an invalid block or a time-out is
+    /// answered with an R-block (rule 7.3), under the usual limit of failures.
     Received(&'a [u8]),
     /// Characters arrived but cannot form a block: a character parity error, or a framing failure the caller
     /// could not turn into a byte string. Answered with an R-block carrying the error code `0001`.
@@ -141,8 +146,10 @@ pub enum T1Error {
     /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 6, rule 6.3, rule 6.5 (the previously transmitted block is
     /// assumed not to have been received).
     Resynchronised,
-    /// The card aborted the chain (S(ABORT request)); the engine answered. The sequence numbers are no longer
-    /// known to be in step: resynchronise before the next command.
+    /// The chain was aborted, by the card or by [`T1Engine::request_abort`], and the S(ABORT) exchange is over:
+    /// the command has failed, the sequence numbers are in step and the engine takes the next command.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 9, Annex A scenarios 25 to 28.
     Aborted,
 }
 
@@ -189,8 +196,10 @@ enum Phase {
     Ifs,
     /// S(RESYNCH request) outstanding.
     Resync,
-    /// S(ABORT response) was sent.
-    Aborting,
+    /// S(ABORT response) was sent for a chain of ours the card was receiving: its R-block is due.
+    AbortedSend,
+    /// S(ABORT response) was sent for a chain of the card's: its next I-block (or an R-block) is due.
+    AbortedReceive,
     /// Our own S(ABORT request) is outstanding.
     AbortReq,
     /// A transaction ended in a way that needs a resynchronisation.
@@ -304,16 +313,16 @@ impl T1Engine {
     /// Asks the engine to abandon the chain in progress: the next time this side would transmit inside a chain
     /// (the next piece of a command that is being chained out, or the R-block that acknowledges a chained
     /// response) it transmits S(ABORT request) instead. The card answers S(ABORT response), after which
-    /// [`step`](Self::step) returns [`T1Error::Aborted`] and the engine needs [`Event::StartResynch`], as after
-    /// an abort the card started. The request is not retained across commands: [`Event::Start`] clears it, and
+    /// [`step`](Self::step) returns [`T1Error::Aborted`] and the engine takes the next command; the next I-block
+    /// carries the next N(S) (Annex A scenarios 25 and 28). The request is not retained across commands: [`Event::Start`] clears it, and
     /// it has no effect on a command or a response that is not chained.
     ///
     /// The standard lets "either the transmitter or receiver of a chain" start the abortion, and says an R-block
     /// "may be transmitted depending on whether it is necessary to give back the right to transmit". The
     /// interface device sent the request and the card answered, so the right to transmit is already the
-    /// interface device's and the engine sends no R-block; that reading is the crate's.
+    /// interface device's and the engine sends no R-block, as in Annex A scenarios 25 and 28.
     ///
-    /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 9.
+    /// Source: ISO/IEC 7816-3:2006 §11.6.3.2 rule 9, Annex A scenarios 25 and 28 (informative).
     ///
     /// # Errors
     ///
@@ -339,7 +348,7 @@ impl T1Engine {
     ///
     /// A [`T1Error`]. Any error other than [`T1Error::Busy`], [`T1Error::NoTransaction`] and the argument
     /// checks of a start event ends the transaction and leaves the engine needing [`Event::StartResynch`]
-    /// (or, after [`T1Error::Resynchronised`], ready for a new command).
+    /// (or, after [`T1Error::Resynchronised`] and [`T1Error::Aborted`], ready for a new command).
     pub fn step(
         &mut self,
         command: &[u8],
@@ -356,7 +365,7 @@ impl T1Engine {
                 | T1Error::NeedsWarmReset
                 | T1Error::EmptyCommand
                 | T1Error::InvalidIfs(_) => {}
-                T1Error::Resynchronised => self.phase = Phase::Idle,
+                T1Error::Resynchronised | T1Error::Aborted => self.phase = Phase::Idle,
                 _ => self.phase = Phase::Failed,
             }
         }
@@ -370,10 +379,6 @@ impl T1Engine {
         tx: &mut [u8],
         out: &mut [u8],
     ) -> Result<Step, T1Error> {
-        if self.phase == Phase::Aborting {
-            // The next event of any kind ends the transaction, a start event included.
-            return Err(T1Error::Aborted);
-        }
         match event {
             Event::Start => {
                 self.can_start()?;
@@ -561,9 +566,6 @@ impl T1Engine {
         if sad(block.nad) != dad(self.nad) || dad(block.nad) != sad(self.nad) {
             return self.fail(Failure::Other, tx);
         }
-        if self.phase == Phase::Aborting {
-            return Err(T1Error::Aborted);
-        }
         match block.pcb {
             Pcb::S {
                 kind,
@@ -573,7 +575,7 @@ impl T1Engine {
                 kind,
                 response: true,
             } => self.on_s_response(kind, block.inf, tx),
-            Pcb::R { nr, .. } => self.on_r(nr, command, tx),
+            Pcb::R { nr, code } => self.on_r(nr, code, command, tx),
             Pcb::I { ns, more } => self.on_i(ns, more, block.inf, tx, out),
         }
     }
@@ -605,7 +607,17 @@ impl T1Engine {
             SKind::Abort => {
                 self.failures = 0;
                 self.started = true;
-                self.phase = Phase::Aborting;
+                self.abort_pending = AbortAsk::No;
+                match self.phase {
+                    Phase::Sending => {
+                        // Our I-block was transmitted, so its N(S) is used up (§11.6.2.1; scenario 27).
+                        self.ns = !self.ns;
+                        self.phase = Phase::AbortedSend;
+                    }
+                    Phase::Receiving => self.phase = Phase::AbortedReceive,
+                    // The card repeats its request: our response did not reach it (rule 7.3).
+                    _ => {}
+                }
                 self.send_s_response(SKind::Abort, &[], 1, tx)
             }
         }
@@ -637,8 +649,8 @@ impl T1Engine {
             }
             (Phase::AbortReq, SKind::Abort) => {
                 // The chain is abandoned. The interface device sent the request and the card answered, so the
-                // right to transmit is ours again and no R-block is needed to give it back; the sequence numbers
-                // are in doubt, as after the card's own abort.
+                // right to transmit is ours again and no R-block is needed to give it back; N(S) of both sides
+                // carries on (Annex A scenarios 25 and 28).
                 Err(T1Error::Aborted)
             }
             (Phase::Ifs, SKind::Ifs) => {
@@ -652,7 +664,21 @@ impl T1Engine {
 
     /// Source: ISO/IEC 7816-3:2006 §11.6.2.1 ("an R-block where N(R) is different from N(S) of the transmitted
     /// I-block" acknowledges it), rule 2.2, rule 5.
-    fn on_r(&mut self, nr: bool, command: &[u8], tx: &mut [u8]) -> Result<Step, T1Error> {
+    fn on_r(
+        &mut self,
+        nr: bool,
+        code: RCode,
+        command: &[u8],
+        tx: &mut [u8],
+    ) -> Result<Step, T1Error> {
+        if matches!(self.phase, Phase::AbortedSend | Phase::AbortedReceive)
+            && nr == self.ns
+            && code == RCode::Ack
+        {
+            // The card gives back the right to transmit (rule 9; scenario 27). An R-block that reports an error
+            // is the card's answer to an invalid block (rule 7.1), not that.
+            return Err(T1Error::Aborted);
+        }
         if self.phase != Phase::Sending {
             return self.fail(Failure::Other, tx);
         }
@@ -692,6 +718,7 @@ impl T1Engine {
         out: &mut [u8],
     ) -> Result<Step, T1Error> {
         match (self.phase, self.in_flight) {
+            (Phase::AbortedReceive, _) => return self.after_abort(ns, more, inf, tx),
             (Phase::Sending, (len, false)) => {
                 if ns != self.card_ns || inf.len() > usize::from(self.ifsd) {
                     return self.fail(Failure::Other, tx);
@@ -732,6 +759,29 @@ impl T1Engine {
         }
     }
 
+    /// The I-block the card sends after it aborted its own chain: counted, acknowledged while it chains, and not
+    /// delivered.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 Annex A scenario 26 (informative), §11.6.2.2.
+    fn after_abort(
+        &mut self,
+        ns: bool,
+        more: bool,
+        inf: &[u8],
+        tx: &mut [u8],
+    ) -> Result<Step, T1Error> {
+        if ns != self.card_ns || inf.len() > usize::from(self.ifsd) {
+            return self.fail(Failure::Other, tx);
+        }
+        self.failures = 0;
+        self.card_ns = !self.card_ns;
+        if more {
+            self.send_r(RCode::Ack, tx)
+        } else {
+            Err(T1Error::Aborted)
+        }
+    }
+
     // --- error handling -----------------------------------------------------------------------
 
     /// An invalid block, a timeout or an unexpected block.
@@ -741,9 +791,6 @@ impl T1Engine {
     /// (two further attempts, then a warm reset at the start of the protocol or S(RESYNCH request) after it),
     /// 6.4 (three failed S(RESYNCH request) then a warm reset), 7.6 (no answer to the first block: R(0)).
     fn fail(&mut self, why: Failure, tx: &mut [u8]) -> Result<Step, T1Error> {
-        if self.phase == Phase::Aborting {
-            return Err(T1Error::Aborted);
-        }
         if self.phase == Phase::Resync {
             if self.resync_tries >= MAX_RESYNCH_ATTEMPTS {
                 self.phase = Phase::Dead;
