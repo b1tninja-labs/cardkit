@@ -44,7 +44,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - Guard time, clock, `TA2`, `TC2`, SPU (`atr.rs`): `FiDi::{guard_time, t1_character_guard_time, t0_waiting_time, t0_command_delay_at_d64}`,
   `Atr::{guard_time, t1_character_guard_time, starting_parameters, waiting_integer, spu_use}`, `StartingParameters`, `SpuUse`,
   `Fi::check_clock`, `ClockPhase`, `ClockError`, `CLOCK_MIN_HZ`, `CLOCK_ACTIVATION_MAX_HZ`.
-- BER-TLV and file control parameters (`tlv.rs`, `fcp.rs`): `tlv_objects`, `Tlv`, `TlvError`, `FileControlParameters` (`new`, `from_template`, `object`,
+- BER-TLV and file control parameters (`tlv.rs`, `fcp.rs`): `tlv_objects`, `TlvObjects::with_ff_tags`, `Tlv`, `TlvError`, `FileControlParameters` (`new`, `from_template`, `object`,
   `file_descriptor`, `life_cycle`), `FileDescriptor` (tag `82` with its data coding byte), `FileDescriptorByte`, `FileType`, `EfCategory`, `EfStructure`,
   `LifeCycle` (Table 13), `FcpError`.
 - Initial data string and EF.ATR (`initial.rs`, `ef_atr.rs`): `InitialAccess` (`from_value`, `command`), `InitialAccessError`, `EfAtr`, `Tlv::to_compact`,
@@ -347,3 +347,22 @@ Ids `M148` to `M151`. Applied once each to `src/status.rs` or `src/specific.rs` 
 | M149 | `6B00` no longer interindustry in `validity` | the same test |
 | M150 | `response_data_allowed` forbids data from SW1 `65`, not `64` | the same test |
 | M151 | `68XX` no longer interindustry in `validity` | the same test |
+
+### `FF` padding
+
+Ids `M152` and `M153`, applied once each to `src/tlv.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy. The defect: `FF` was read as the start of a tag, though §5.2.2.1 makes it padding by default, so `FF 4F 01 A0` in EF.DIR gave an object with tag `FF4F` instead of the AID.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M152 | `FF` is never skipped | `ef_dir::ff_padding_between_entries_is_skipped_by_default`, `ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
+| M153 | `FF` is skipped even with `with_ff_tags` | `ef_dir::ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
+
+### Application identifier length
+
+Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy. The defect: a 17-byte or empty `4F` was accepted as an application identifier; §8.2.1.2 says "up to sixteen bytes", and an empty one would give a SELECT with no data field.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M154 | an empty identifier is accepted | `ef_dir::an_application_identifier_has_one_to_sixteen_bytes` |
+| M155 | a 17-byte identifier is accepted | the same test |
+| M156 | a bare `4F` object in EF.DIR is not checked | the same test |

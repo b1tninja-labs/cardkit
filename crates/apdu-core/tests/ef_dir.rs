@@ -204,3 +204,64 @@ fn the_access_method_of_the_card_service_data_byte_picks_the_read_command() {
         assert_eq!(read(csd), None, "{csd:08b}");
     }
 }
+
+#[test]
+fn ff_padding_between_entries_is_skipped_by_default() {
+    // constructed: two entries with erased bytes left as FF before, between and after them (§5.2.2.1: FF is
+    // invalid as a first tag byte and used for padding unless the data coding byte says otherwise)
+    let ef = [
+        0xFF, 0x4F, 0x01, 0xA0, 0xFF, 0xFF, 0x00, 0xFF, 0x4F, 0x01, 0xA1, 0xFF, 0xFF, 0xFF,
+    ];
+    let got: Vec<_> = EfDir::new(&ef).entries().collect();
+    assert_eq!(
+        got,
+        [Ok(DirEntry::Aid(&[0xA0])), Ok(DirEntry::Aid(&[0xA1]))]
+    );
+}
+
+#[test]
+fn ff_starts_a_tag_only_when_the_data_coding_byte_declares_it() {
+    // constructed: FF 20 00 is an empty long private constructed object for a card that declares FF valid
+    // (Table 87, bit 5), and padding before the tag 20 otherwise
+    let bytes = [0xFF, 0x20, 0x00];
+    let declared: Vec<_> = apdu_core::tlv_objects(&bytes).with_ff_tags().collect();
+    assert_eq!(
+        declared,
+        [Ok(Tlv {
+            tag: 0xFF20,
+            value: &[]
+        })]
+    );
+    let default: Vec<_> = apdu_core::tlv_objects(&bytes).collect();
+    assert_eq!(
+        default,
+        [Ok(Tlv {
+            tag: 0x20,
+            value: &[]
+        })]
+    );
+}
+
+#[test]
+fn an_application_identifier_has_one_to_sixteen_bytes() {
+    // constructed: §8.2.1.2 "consists of up to sixteen bytes", with a category in bits 8 to 5 of the first byte
+    let longest = [0xF0; 16];
+    let too_long = [0xF0; 17];
+    let template = |aid: &[u8]| {
+        let mut v = vec![0x4F, u8::try_from(aid.len()).unwrap()];
+        v.extend_from_slice(aid);
+        v
+    };
+    assert!(ApplicationTemplate::from_value(&template(&longest)).is_ok());
+    for aid in [&too_long[..], &[]] {
+        let v = template(aid);
+        assert!(
+            ApplicationTemplate::from_value(&v).is_err(),
+            "{}",
+            aid.len()
+        );
+        // the same value as a bare object in EF.DIR
+        let got: Vec<_> = EfDir::new(&v).entries().collect();
+        assert!(matches!(got[..], [Err(_)]), "{got:?}");
+    }
+}
