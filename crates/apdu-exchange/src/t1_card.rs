@@ -355,6 +355,11 @@ impl T1Card {
             }
             SKind::Abort => {
                 self.failures = 0;
+                // The I-block of an aborted response was transmitted, so its N(S) is used up (§11.6.2.1: the
+                // value alternates after transmitting each I-block; Annex A scenarios 27 and 28).
+                if self.phase == Phase::Sending {
+                    self.ns = !self.ns;
+                }
                 self.reset_transaction();
                 self.send_s_response(SKind::Abort, &[], true, tx)
             }

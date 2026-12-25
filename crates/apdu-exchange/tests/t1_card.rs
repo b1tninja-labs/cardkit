@@ -568,3 +568,22 @@ fn a_next_command_that_does_not_fit_leaves_the_last_response_block_unacknowledge
         .unwrap();
     assert_eq!(&tx[..6], blk(&[0x00, 0x40, 0x02, 0x90, 0x00]));
 }
+
+#[test]
+fn the_cards_n_s_alternates_past_an_i_block_dropped_by_an_abort() {
+    // §11.6.2.1 ("the value alternates after transmitting each I-block"), Annex A scenarios 27 and 28: an abort
+    // does not take a number back. Constructed: the card sends I(0, 1), the interface device aborts the chain,
+    // and the card's next I-block is I(1, _).
+    let mut c = Harness::new();
+    let long = payload(40, 0);
+    c.ev(CardEvent::Received(&blk(&[0x00, 0x00, 0x01, 0x55])), &[])
+        .unwrap();
+    assert_eq!(c.sent(CardEvent::Respond, &long)[1], 0x20);
+    assert_eq!(c.recv(&blk(&[0x00, 0xC2, 0x00])), blk(&[0x00, 0xE2, 0x00]));
+    c.ev(CardEvent::Received(&blk(&[0x00, 0x40, 0x01, 0x66])), &[])
+        .unwrap();
+    assert_eq!(
+        c.sent(CardEvent::Respond, &[0x90, 0x00]),
+        blk(&[0x00, 0x40, 0x02, 0x90, 0x00])
+    );
+}
