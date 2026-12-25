@@ -35,6 +35,19 @@ pub enum SetupError {
     /// The reader is not at the short or extended APDU level, so it needs a T=0 / T=1 engine this
     /// crate does not have (ISO/IEC 7816-3:2006 clauses 10 and 11, 12.2 and 12.3). CCID 1.1 §5.1 (`dwFeatures`).
     UnsupportedExchangeLevel(ExchangeLevel),
+    /// [`T1Reader`](crate::T1Reader) was given a reader that is not at the TPDU level.
+    /// CCID 1.1 §5.1.
+    NotTpduLevel,
+    /// The TPDU level reader does not list T=1 in `dwProtocols`. CCID 1.1 §5.1.
+    T1NotSupported,
+    /// The T=1 parameters are not ones the engine takes. ISO/IEC 7816-3:2006 §11.4.
+    T1(apdu_exchange::t1::T1Error),
+    /// One message (the reader's size or the scratch buffer, less the header) cannot hold a
+    /// block of the initial IFSD of 32. ISO/IEC 7816-3:2006 §11.4.2; CCID 1.1 §6.1.4.
+    BlockTooSmall {
+        /// Bytes of block one message holds.
+        room: usize,
+    },
     /// `dwMaxCCIDMessageLength` leaves no room for any data after the 10 byte header.
     /// CCID 1.1 §5.1, §6.1.4.
     MaxMessageLengthTooSmall(u32),
@@ -62,6 +75,12 @@ impl fmt::Display for SetupError {
             Self::UnsupportedExchangeLevel(l) => {
                 write!(f, "exchange level {l:?} needs a TPDU or character engine")
             }
+            Self::NotTpduLevel => f.write_str("not a TPDU level reader"),
+            Self::T1NotSupported => f.write_str("the reader does not list T=1"),
+            Self::T1(e) => write!(f, "T=1 parameters: {e}"),
+            Self::BlockTooSmall { room } => {
+                write!(f, "a message holds {room} bytes, too few for a T=1 block")
+            }
             Self::MaxMessageLengthTooSmall(n) => {
                 write!(f, "dwMaxCCIDMessageLength {n} leaves no room for data")
             }
@@ -77,6 +96,7 @@ impl core::error::Error for SetupError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Descriptor(e) => Some(e),
+            Self::T1(e) => Some(e),
             _ => None,
         }
     }
@@ -250,6 +270,14 @@ pub enum Error<E> {
     },
     /// `poll_response` was called with no command in flight.
     NothingPending,
+    /// An APDU was given to [`Reader`](crate::Reader) for a TPDU level reader; wrap it in a
+    /// [`T1Reader`](crate::T1Reader). CCID 1.1 §3.2.1.
+    TpduLevel,
+    /// The T=1 exchange failed. ISO/IEC 7816-3:2006 §11.6.
+    T1(apdu_exchange::t1::T1Error),
+    /// T=1 recovery is exhausted: the card needs a warm reset or deactivation, and a new
+    /// [`T1Reader`](crate::T1Reader). ISO/IEC 7816-3:2006 §11.6.3.1.
+    WarmResetRequired,
     /// A Bulk-IN message arrived for a slot with no command in flight. CCID 1.1 §3.1.3, §6.2.1.
     NotPending {
         /// The `bSlot` of the message.
@@ -346,6 +374,9 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                 write!(f, "{count} queued command(s) in flight; collect them first")
             }
             Self::NothingPending => f.write_str("no command in flight"),
+            Self::TpduLevel => f.write_str("a TPDU level reader takes blocks, not APDUs"),
+            Self::T1(e) => write!(f, "T=1: {e}"),
+            Self::WarmResetRequired => f.write_str("the card needs a warm reset"),
             Self::NotPending { slot } => {
                 write!(
                     f,
@@ -361,6 +392,7 @@ impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
         match self {
             Self::Transport(e) => Some(e),
             Self::Frame(e) | Self::Encode(e) => Some(e),
+            Self::T1(e) => Some(e),
             Self::AtrNotParsed { error, .. } => Some(error),
             Self::AtrParameters(e) => Some(e),
             _ => None,

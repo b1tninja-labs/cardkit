@@ -16,7 +16,8 @@ workspace = true
 ccid-proto = { path = "../ccid-proto" }
 # The configuration descriptor walker, classify (CCID against ICCD) and CcidDescriptor::validate.
 usb-descriptors = { path = "../usb-descriptors" }
-# The Transmit trait this crate implements, and Capabilities, which it derives from dwFeatures.
+# The Transmit trait this crate implements, Capabilities, which it derives from dwFeatures, and the T=1 engine
+# T1Reader drives.
 apdu-exchange = { path = "../apdu-exchange" }
 
 # Atr, which Reader::power_on_atr parses the reader's answer with (ISO/IEC 7816-3:2006 section 8). Already
