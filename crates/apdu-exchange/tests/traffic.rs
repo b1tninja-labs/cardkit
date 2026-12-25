@@ -704,30 +704,73 @@ fn an_le_the_last_chain_command_cannot_carry_is_refused_before_the_first_command
             max: 256
         }))
     );
-    // the same where the limit is what refuses: chunks of 94 (short sizing under max_command 100), so 280 bytes
-    // end in a last command of 92 bytes whose extended form with Le 1000 is 4 + 3 + 92 + 2 = 101.
+    // the same where the limit is what refuses: under max_command 9 not even one data byte fits beside an
+    // extended Le (4 + 3 + 1 + 2 = 10).
     let data = payload(280);
     let cmd = Command::new(0x00, 0xCB, 0x3F, 0xFF)
         .with_data(&data)
         .with_le(1000);
-    let mut small = Mock::new(Capabilities::EXTENDED_APDU.with_max_command(100), vec![]);
-    assert_eq!(
+    let mut small = Mock::new(Capabilities::EXTENDED_APDU.with_max_command(9), vec![]);
+    assert!(matches!(
         run(&mut small, &cmd, &D, 16),
-        Err(Error::CommandTooLarge {
-            needed: 101,
-            max: 100
-        })
+        Err(Error::CommandTooLarge { max: 9, .. })
+    ));
+}
+
+#[test]
+fn the_last_chain_command_is_cut_short_enough_to_carry_the_le() {
+    // constructed: max_command 100 gives pieces of 94; 280 data bytes leave 92, and with Le 1000 the extended
+    // last command would be 101 bytes. One byte moves to the piece before: 94, 94, 1, 91.
+    let data = payload(280);
+    let cmd = Command::new(0x00, 0xCB, 0x3F, 0xFF)
+        .with_data(&data)
+        .with_le(1000);
+    let steps = vec![
+        (cat(&[&h("10 CB 3F FF 5E"), &data[..94]]), ok(h("90 00"))),
+        (cat(&[&h("10 CB 3F FF 5E"), &data[94..188]]), ok(h("90 00"))),
+        (
+            cat(&[&h("10 CB 3F FF 01"), &data[188..189]]),
+            ok(h("90 00")),
+        ),
+        (
+            cat(&[&h("00 CB 3F FF 00 00 5B"), &data[189..], &h("03 E8")]),
+            ok(h("90 00")),
+        ),
+    ];
+    let mut m = Mock::new(Capabilities::EXTENDED_APDU.with_max_command(100), steps);
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (vec![], 0x9000));
+}
+
+#[test]
+fn data_that_fits_one_apdu_only_without_its_le_is_chained() {
+    // constructed: 261 bytes, extended taken, 253 data bytes and Le 512. Without the Le the command is a
+    // 258-byte short APDU; with it, the extended form needs 262. A last command of 252 bytes is 261.
+    let data = payload(253);
+    let cmd = put(&data).with_le(512);
+    let steps = vec![
+        (cat(&[&h("10 DB 3F FF 01"), &data[..1]]), ok(h("90 00"))),
+        (
+            cat(&[&h("00 DB 3F FF 00 00 FC"), &data[1..], &h("02 00")]),
+            ok(h("90 00")),
+        ),
+    ];
+    let mut m = Mock::new(SHORT.with_extended(true), steps);
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (vec![], 0x9000));
+    let mut m = Mock::new(SHORT.with_extended(true), vec![]);
+    assert_eq!(
+        run(&mut m, &cmd, &D.with_chaining(Chaining::Never), 16),
+        Err(Error::ChainingNotAllowed { data_len: 253 })
     );
 }
 
 #[test]
 fn a_command_larger_than_the_transport_limit_with_no_room_for_a_chunk_is_too_large() {
-    // constructed: max_command 6 leaves no byte of data per command.
+    // constructed: max_command 5 leaves no byte of data per command (header and Lc take 5).
     let data = payload(10);
-    let mut m = Mock::new(SHORT.with_max_command(6), vec![]);
+    let mut m = Mock::new(SHORT.with_max_command(5), vec![]);
     assert!(matches!(
         run(&mut m, &ga(&data), &D, 16),
-        Err(Error::CommandTooLarge { max: 6, .. })
+        Err(Error::CommandTooLarge { max: 5, .. })
     ));
 }
 
@@ -1291,7 +1334,7 @@ fn the_envelope_uses_the_command_cla_and_keeps_it_in_the_encapsulated_apdu() {
 #[test]
 fn an_envelope_refusal_happens_before_anything_is_sent() {
     // constructed: empty scripts. Le 1000 cannot be carried by a short ENVELOPE; 65536 data
-    // bytes do not fit even the extended encoding; max_command 6 leaves no room for a segment.
+    // bytes do not fit even the extended encoding; max_command 5 leaves no room for a segment.
     let data = payload(300);
     let mut m = Mock::new(SHORT, vec![]);
     assert_eq!(
@@ -1310,10 +1353,10 @@ fn an_envelope_refusal_happens_before_anything_is_sent() {
             ..
         }))
     ));
-    let mut m = Mock::new(SHORT.with_max_command(6), vec![]);
+    let mut m = Mock::new(SHORT.with_max_command(5), vec![]);
     assert!(matches!(
         run(&mut m, &put(&data), &ENVELOPE, 16),
-        Err(Error::CommandTooLarge { max: 6, .. })
+        Err(Error::CommandTooLarge { max: 5, .. })
     ));
 }
 

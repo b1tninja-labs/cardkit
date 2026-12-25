@@ -287,7 +287,7 @@ pub const fn select_by_df_name(aid: &[u8], first: bool) -> Command<'_> {
 /// Source: ISO/IEC 7816-4:2005 §8.3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathError {
-    /// Fewer than four bytes: §8.3 is for "three or more bytes".
+    /// No bytes at all.
     TooShort,
     /// An odd length is a qualified path ending in a P1 byte; not built here.
     Qualified,
@@ -313,18 +313,22 @@ pub struct PathSelects<'a> {
     target: PathTarget,
 }
 
-/// The SELECT commands for a path of four or more bytes and even length.
+/// The SELECT commands for a path of even length, two bytes or more.
+///
+/// Two bytes are a file identifier by §5.3.1.2, and §8.3 speaks of "three or more bytes", but §8.2.2.3 selects a
+/// file reference "of two or more bytes" by path "according to 8.3". This crate follows §8.2.2.3, so what
+/// [`ApplicationTemplate::selection`] calls a path is accepted: one SELECT, with the P1 of the last step of §8.3.
 ///
 /// # Errors
 ///
 /// [`PathError`].
 ///
-/// Source: ISO/IEC 7816-4:2005 §8.3.
+/// Source: ISO/IEC 7816-4:2005 §8.2.2.3, §8.3, §5.3.1.2.
 pub const fn select_path(path: &[u8], target: PathTarget) -> Result<PathSelects<'_>, PathError> {
     if path.len() % 2 == 1 {
         return Err(PathError::Qualified);
     }
-    if path.len() < 4 {
+    if path.is_empty() {
         return Err(PathError::TooShort);
     }
     Ok(PathSelects { rest: path, target })
