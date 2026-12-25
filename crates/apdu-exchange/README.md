@@ -57,10 +57,13 @@ assert_eq!(reply.data, [1, 2]);
 ## Behaviour
 
 1. **Form.** The command goes out as ONE APDU if it can: short if data is 0..=255 bytes, Le is at most 256 and the
-   whole APDU is within `max_command`; else extended if `extended` is set and it fits. Otherwise the data is the
-   problem and the command is CHAINED (`Policy::chaining` permitting): CLA chaining bit set on every command but
-   the last, data in chunks of at most `Policy::chain_chunk_len` bytes (255 by default; more only on an extended
-   transport; fewer when `max_command` leaves no room for Lc and Le), Le only on the last. A command that no form can carry because of its Le (above 256 on a short-only
+   whole APDU is within `max_command`; else extended if `extended` is set and it fits. Otherwise, if the data is too
+   long, or there are two or more bytes of it and the Le fits beside one of them but not beside all, the command is
+   CHAINED (`Policy::chaining` permitting): CLA chaining bit set on every command but the last, data in chunks of at most `Policy::chain_chunk_len` bytes (255 by default; more only on an extended
+   transport; fewer when `max_command` leaves no room for Lc and Le), Le only on the last. The last command is cut as
+   short as it takes to carry the Le, down to one byte (253 data bytes with Le 512 on a 261-byte extended transport
+   go as 1 + 252). On a `max_command` of 6, where keeping room for an Le would leave no data byte, the pieces take
+   that byte. A command that no form can carry because of its Le (above 256 on a short-only
    transport) is `Error::Apdu(LeOutOfRange)`, never clamped and never chained. With `Policy::oversize` set to
    `Oversize::Envelope` the command is not chained but carried in ENVELOPE commands (see Deviations).
 2. **Chain failure.** If a command of the chain other than the last does not answer `9000`, nothing more is sent
@@ -405,3 +408,13 @@ repository and compared with `diff`. Two further trial edits were not mutations 
 | M168 | an IFS of `FF` is taken | `t1_card::only_the_card_asks_for_more_time_and_ifs_00_and_ff_are_not_taken` |
 | M169 | a command block that does not fit the buffer is copied anyway (panics) | `t1_card::arbitrary_events_never_panic_and_never_overrun` |
 | M170 | a repeated response block loses its more-data bit | `t1_card::a_noisy_line_never_delivers_wrong_bytes_and_always_ends` |
+
+`M220` to `M223`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test split --test traffic`
+run, the file restored from a copy outside the repository.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M220 | the chain is not taken when the data fits one APDU only without its Le | `traffic::data_that_fits_one_apdu_only_without_its_le_is_chained`, `split::small_limits_refuse_nothing_a_split_could_send` |
+| M221 | the last command of a chain is not cut further to fit | `traffic::the_last_chain_command_is_cut_short_enough_to_carry_the_le`, `split::limits_around_the_short_maximum_refuse_nothing_a_split_could_send` |
+| M222 | the pieces keep room for an Le even when that leaves no data byte | `split::small_limits_refuse_nothing_a_split_could_send` |
+| M223 | the ENVELOPE segments keep room for an Le even when that leaves no data byte | `split::small_limits_refuse_nothing_a_split_could_send` |
