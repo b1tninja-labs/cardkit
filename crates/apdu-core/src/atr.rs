@@ -14,8 +14,8 @@ use core::fmt;
 /// Longest Answer-to-Reset this module accepts, in bytes, counting the initial character `TS`.
 ///
 /// Source: ISO/IEC 7816-3:2006 §8.1 ("The initial character TS is followed by a sequence of at most 32
-/// characters") and §8.2.1 (Table 6: "a string of at most 32 bytes"). The two sentences can be read as 32
-/// including `TS` or 32 after it; this crate takes the wider reading, so 33.
+/// characters") and §8.2.1 (Table 6: "a string of at most 32 bytes"). Table 6 shows the string from `T0` and
+/// §8.2.5 leaves `TS` out of the check sum, so the 32 bytes exclude `TS`; with it the longest string is 33.
 pub const MAX_ATR_LEN: usize = 33;
 
 /// `TS` of the direct convention, as a decoded byte.

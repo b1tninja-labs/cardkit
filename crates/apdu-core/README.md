@@ -317,3 +317,15 @@ repository and compared with `diff`; every mutation compiled.
 | M134 | `parse` reads the CRC high byte first | `t1_blocks::a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `the_largest_crc_block_is_259_bytes` |
 | M135 | `parse` leaves NAD out of the CRC | `t1_blocks::a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `the_largest_crc_block_is_259_bytes` |
 | M136 | the table is built with the unreflected polynomial | the same five tests as `M130` |
+
+### Re-reading of 2026-12-25
+
+Ids `M140` to `M143`. Applied once each with a scripted replacement, the changed line printed, `cargo clean -p apdu-core` and `cargo test -p apdu-core --test <file>` run, the file restored from a copy outside the repository and compared with `diff`; every mutation compiled.
+The tables of ISO/IEC 7816-3 (Tables 7 and 8) and ISO/IEC 7816-4 (Tables 4, 6, 85 to 88) were read from positioned text runs of the PDF, because the extracted text of Tables 7 and 8 lists the cells out of order.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M140 | a header-only command parsed as `Form::Extended` | `command_forms::parse_every_short_case`, `encode_then_parse_agrees_on_every_form_and_case` |
+| M141 | `MAX_ATR_LEN` 32 | `atr::the_longest_atr_parses_with_all_thirty_one_groups` |
+| M142 | `Block::parse` checks NAD and PCB before the LRC | `t1_blocks::a_corrupted_pcb_reads_as_an_lrc_error_not_an_unknown_encoding` |
+| M143 | `Pps::parse` does not refuse bit 8 of `PPS0` | `fidi_pps::parse_refuses_each_broken_frame_with_its_own_error` |
