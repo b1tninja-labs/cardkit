@@ -27,6 +27,8 @@
 //! * [`t0_driver`] carries one command APDU over the T=0 engine: cases 1, 2S, 3S, 4S and the extended cases by
 //!   ENVELOPE (ISO/IEC 7816-3:2006 §12.2), with GET RESPONSE and the `6Cxx` re-issue. It is sans-IO too, sits below
 //!   [`Transmit`], and is not wired to a reader.
+//! * [`pps`] is the sans-IO PPS exchange of the interface device (ISO/IEC 7816-3:2006 §9), and [`reset`] what
+//!   the standard says about a warm reset (§6.2.3).
 //! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
 //!   bound.
 //!
@@ -70,6 +72,8 @@ mod capabilities;
 mod error;
 mod exchange;
 mod policy;
+pub mod pps;
+pub mod reset;
 pub mod t0;
 pub mod t0_driver;
 pub mod t1;

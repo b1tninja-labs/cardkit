@@ -5,10 +5,16 @@
 //! field, or the concatenation of chained information fields, unchanged). It does no I/O and keeps no clock. The
 //! interface-device side is [`T1Engine`](crate::t1::T1Engine); the two are tested against each other.
 //!
+//! # Turns inside a chain
+//!
+//! By default the card answers at once inside a chain: a chained I-block is acknowledged, and an R-block releases
+//! the next piece of the response. [`T1Card::set_chain_turns`] makes it stop first: the step is
+//! [`CardStep::Wait`] with [`T1Card::chain_turn`] set, the caller may ask for [`CardEvent::RequestIfs`] or (inside a
+//! chained command only) [`CardEvent::RequestWtx`], and [`CardEvent::Respond`] sends the block that was held.
+//!
 //! # Not built
 //!
-//! * The card's S(IFS request) and S(WTX request) other than while a command is being processed: between the
-//!   blocks of a chain the card answers at once and gives the caller no turn.
+//! * S(WTX request) while the card sends a chain: rule 3 gives it for processing a received I-block.
 //! * Timing: BWT is the interface device's wait, and the card has none to measure. [`CardEvent::RequestWtx`] is
 //!   the caller's decision that processing takes longer than BWT.
 //!
@@ -42,13 +48,18 @@ pub enum CardEvent<'a> {
     Corrupt,
     /// The response APDU to the command [`CardStep::Command`] reported; it is the `response` argument of
     /// [`T1Card::step`] and must be the same slice on every later call until the response is acknowledged.
+    ///
+    /// In a turn inside a chain ([`T1Card::chain_turn`]) it sends the block that was held: the R-block of a chained
+    /// command (`response` is not read), or the next piece of the response already given.
     Respond,
-    /// The command needs more than BWT: send S(WTX request) with this multiplier of BWT.
+    /// The command needs more than BWT: send S(WTX request) with this multiplier of BWT. Also taken in a turn
+    /// inside a chained command, for the piece just received; not in a turn inside a chained response.
     ///
     /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rule 3. The standard gives no range for the multiplier and it is
     /// sent as given.
     RequestWtx(u8),
-    /// Offer a new IFSC (1 to 254): send S(IFS request) while a command is being processed. The card takes the
+    /// Offer a new IFSC (1 to 254): send S(IFS request) while a command is being processed, or in a turn inside a
+    /// chain. The card takes the
     /// new IFSC when S(IFS response) with the same INF arrives. After an invalid reply the request is sent once
     /// more, and after a second the card only listens.
     ///
@@ -72,7 +83,8 @@ pub enum CardStep {
         /// Bytes of the command APDU.
         len: usize,
     },
-    /// Nothing to send: wait for the next block, or for the caller's response.
+    /// Nothing to send: wait for the next block, or for the caller's response (also when the caller has a turn
+    /// inside a chain, [`T1Card::chain_turn`]).
     Wait,
     /// The interface device answered the card's S(ABORT request) for a chained response
     /// ([`T1Card::request_abort`]): the rest of that response is dropped and the card has the right to transmit.
@@ -80,6 +92,23 @@ pub enum CardStep {
     ///
     /// Source: ISO/IEC 7816-3:2006 Annex A scenario 26 (informative).
     Aborted,
+}
+
+/// Where in a chain the card has stopped for the caller ([`T1Card::set_chain_turns`]).
+///
+/// Source: ISO/IEC 7816-3:2006 §11.6.2.2, §11.6.2.3 rules 3, 4 and 5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainTurn {
+    /// A chained I-block of the command arrived and its R-block is held.
+    Command {
+        /// Bytes of the command APDU so far, in `command[..received]`.
+        received: usize,
+    },
+    /// The R-block for a piece of the response arrived and the next I-block is held.
+    Response {
+        /// Bytes of the response APDU the interface device has acknowledged.
+        sent: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +147,13 @@ enum Failure {
     Other,
 }
 
+/// Whether the card stops for its caller inside a chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turns {
+    Never,
+    Offered,
+}
+
 /// The card side of T=1. See the [module documentation](self).
 #[derive(Clone, Debug)]
 pub struct T1Card {
@@ -142,6 +178,10 @@ pub struct T1Card {
     failures: u8,
     /// [`T1Card::request_abort`] was called: the next transmission inside a chain is S(ABORT request).
     abort_pending: bool,
+    /// [`T1Card::set_chain_turns`].
+    chain_turns: Turns,
+    /// The turn the caller has inside a chain; the phase is `Executing` (or a request's) while it lasts.
+    turn: Option<ChainTurn>,
 }
 
 impl T1Card {
@@ -172,6 +212,8 @@ impl T1Card {
             in_flight: (0, false),
             failures: 0,
             abort_pending: false,
+            chain_turns: Turns::Never,
+            turn: None,
         })
     }
 
@@ -199,13 +241,31 @@ impl T1Card {
     ///
     /// [`T1Error::NoTransaction`] when no command is being received and no response sent.
     pub fn request_abort(&mut self) -> Result<(), T1Error> {
-        match self.phase {
-            Phase::Receiving | Phase::Sending => {
+        match (self.phase, self.turn) {
+            (Phase::Receiving | Phase::Sending, _) | (Phase::Executing, Some(_)) => {
                 self.abort_pending = true;
                 Ok(())
             }
             _ => Err(T1Error::NoTransaction),
         }
+    }
+
+    /// Makes the card stop inside a chain before it transmits, so the caller can send S(WTX request) or
+    /// S(IFS request) first. Off by default. The setting is the caller's and survives a resynchronisation.
+    ///
+    /// A card stopped like this still owes its block within BWT (§11.4.3): the caller answers at once, or asks
+    /// for more time where it may.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rules 3 and 4.
+    pub const fn set_chain_turns(&mut self, on: bool) {
+        self.chain_turns = if on { Turns::Offered } else { Turns::Never };
+    }
+
+    /// The turn the caller has inside a chain, if any: set from the step that stopped until the held block goes
+    /// out ([`CardEvent::Respond`]) or the chain is dropped.
+    #[must_use]
+    pub const fn chain_turn(&self) -> Option<ChainTurn> {
+        self.turn
     }
 
     /// Advances the machine by one event.
@@ -243,6 +303,7 @@ impl T1Card {
             },
             CardEvent::Corrupt => self.fail(Failure::Edc, tx),
             CardEvent::Respond => match self.phase {
+                Phase::Executing if self.turn.is_some() => self.end_turn(response, tx),
                 Phase::Executing => {
                     self.abort_pending = false;
                     self.sent = 0;
@@ -253,7 +314,9 @@ impl T1Card {
                 _ => Err(T1Error::NoTransaction),
             },
             CardEvent::RequestWtx(mult) => {
-                if self.phase != Phase::Executing {
+                if self.phase != Phase::Executing
+                    || matches!(self.turn, Some(ChainTurn::Response { .. }))
+                {
                     return Err(T1Error::NoTransaction);
                 }
                 self.phase = Phase::WtxWait;
@@ -270,6 +333,36 @@ impl T1Card {
                 self.failures = 0;
                 self.send_ifs_request(ifs, tx)
             }
+        }
+    }
+
+    /// Sends the block held for the caller's turn, or the S(ABORT request) asked for in its place.
+    fn end_turn(&mut self, response: &[u8], tx: &mut [u8]) -> Result<CardStep, T1Error> {
+        match self.turn.take() {
+            Some(ChainTurn::Command { .. }) => self.acknowledge_piece(tx),
+            _ => self.next_piece(response, tx),
+        }
+    }
+
+    /// What follows a chained I-block of the command: R(N(R)), or S(ABORT request).
+    fn acknowledge_piece(&mut self, tx: &mut [u8]) -> Result<CardStep, T1Error> {
+        if self.abort_pending {
+            self.phase = Phase::AbortReceive;
+            self.send_abort_request(tx)
+        } else {
+            self.phase = Phase::Receiving;
+            self.send_r(RCode::Ack, tx)
+        }
+    }
+
+    /// What follows the R-block that acknowledged a piece of the response: the next piece, or S(ABORT request).
+    fn next_piece(&mut self, response: &[u8], tx: &mut [u8]) -> Result<CardStep, T1Error> {
+        if self.abort_pending {
+            self.phase = Phase::AbortSend;
+            self.send_abort_request(tx)
+        } else {
+            self.phase = Phase::Sending;
+            self.send_chunk(response, tx)
         }
     }
 
@@ -470,6 +563,7 @@ impl T1Card {
         self.sent = 0;
         self.in_flight = (0, false);
         self.abort_pending = false;
+        self.turn = None;
     }
 
     /// Source: ISO/IEC 7816-3:2006 §11.6.2.3 rule 4 (the card's S(IFS request) is acknowledged with the same INF),
@@ -534,11 +628,12 @@ impl T1Card {
                 }
                 self.sent += len;
                 self.ns = !self.ns;
-                if self.abort_pending {
-                    self.phase = Phase::AbortSend;
-                    return self.send_abort_request(tx);
+                if self.chain_turns == Turns::Offered && !self.abort_pending {
+                    self.phase = Phase::Executing;
+                    self.turn = Some(ChainTurn::Response { sent: self.sent });
+                    return Ok(CardStep::Wait);
                 }
-                self.send_chunk(response, tx)
+                self.next_piece(response, tx)
             }
             _ => self.fail(Failure::Other, tx),
         }
@@ -583,12 +678,12 @@ impl T1Card {
         self.received = needed;
         self.failures = 0;
         self.dev_ns = !self.dev_ns;
-        if more && self.abort_pending {
-            self.phase = Phase::AbortReceive;
-            self.send_abort_request(tx)
+        if more && self.chain_turns == Turns::Offered && !self.abort_pending {
+            self.phase = Phase::Executing;
+            self.turn = Some(ChainTurn::Command { received: needed });
+            Ok(CardStep::Wait)
         } else if more {
-            self.phase = Phase::Receiving;
-            self.send_r(RCode::Ack, tx)
+            self.acknowledge_piece(tx)
         } else {
             self.phase = Phase::Executing;
             Ok(CardStep::Command { len: needed })
