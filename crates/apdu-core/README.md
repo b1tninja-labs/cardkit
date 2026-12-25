@@ -356,3 +356,13 @@ Ids `M152` and `M153`, applied once each to `src/tlv.rs`, `cargo test -p apdu-co
 |---|---|---|
 | M152 | `FF` is never skipped | `ef_dir::ff_padding_between_entries_is_skipped_by_default`, `ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
 | M153 | `FF` is skipped even with `with_ff_tags` | `ef_dir::ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
+
+### Application identifier length
+
+Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy. The defect: a 17-byte or empty `4F` was accepted as an application identifier; §8.2.1.2 says "up to sixteen bytes", and an empty one would give a SELECT with no data field.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M154 | an empty identifier is accepted | `ef_dir::an_application_identifier_has_one_to_sixteen_bytes` |
+| M155 | a 17-byte identifier is accepted | the same test |
+| M156 | a bare `4F` object in EF.DIR is not checked | the same test |

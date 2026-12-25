@@ -241,3 +241,27 @@ fn ff_starts_a_tag_only_when_the_data_coding_byte_declares_it() {
         })]
     );
 }
+
+#[test]
+fn an_application_identifier_has_one_to_sixteen_bytes() {
+    // constructed: §8.2.1.2 "consists of up to sixteen bytes", with a category in bits 8 to 5 of the first byte
+    let longest = [0xF0; 16];
+    let too_long = [0xF0; 17];
+    let template = |aid: &[u8]| {
+        let mut v = vec![0x4F, u8::try_from(aid.len()).unwrap()];
+        v.extend_from_slice(aid);
+        v
+    };
+    assert!(ApplicationTemplate::from_value(&template(&longest)).is_ok());
+    for aid in [&too_long[..], &[]] {
+        let v = template(aid);
+        assert!(
+            ApplicationTemplate::from_value(&v).is_err(),
+            "{}",
+            aid.len()
+        );
+        // the same value as a bare object in EF.DIR
+        let got: Vec<_> = EfDir::new(&v).entries().collect();
+        assert!(matches!(got[..], [Err(_)]), "{got:?}");
+    }
+}

@@ -26,9 +26,21 @@ pub const TAG_COMMAND_APDU: u32 = 0x52;
 /// Tag `5F50`, the uniform resource locator (Table 91, §8.2.1.4).
 pub const TAG_URL: u32 = 0x5F50;
 
-/// Why an application template did not read.
+/// An application identifier "consists of up to sixteen bytes", the first of which names its category.
 ///
-/// Source: ISO/IEC 7816-4:2005 §8.2.1.3 ("shall contain one and only one application identifier").
+/// Source: ISO/IEC 7816-4:2005 §8.2.1.2.
+const AID_MAX_LEN: usize = 16;
+
+fn checked_aid(value: &[u8]) -> Result<&[u8], DirError> {
+    if value.is_empty() || value.len() > AID_MAX_LEN {
+        return Err(DirError::AidLength(value.len()));
+    }
+    Ok(value)
+}
+
+/// Why an application template or a bare application identifier did not read.
+///
+/// Source: ISO/IEC 7816-4:2005 §8.2.1.2, §8.2.1.3 ("shall contain one and only one application identifier").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirError {
     /// The BER-TLV inside is malformed.
@@ -39,6 +51,8 @@ pub enum DirError {
     NoApplicationIdentifier,
     /// More than one application identifier at the template's top level.
     SeveralApplicationIdentifiers,
+    /// An application identifier of this many bytes, not 1 to 16.
+    AidLength(usize),
 }
 
 impl fmt::Display for DirError {
@@ -52,6 +66,7 @@ impl fmt::Display for DirError {
             Self::SeveralApplicationIdentifiers => {
                 f.write_str("application template with more than one application identifier")
             }
+            Self::AidLength(n) => write!(f, "application identifier of {n} bytes, not 1 to 16"),
         }
     }
 }
@@ -102,9 +117,10 @@ impl<'a> ApplicationTemplate<'a> {
     ///
     /// # Errors
     ///
-    /// [`DirError`] for malformed BER-TLV or for a number of application identifiers other than one.
+    /// [`DirError`] for malformed BER-TLV, for a number of application identifiers other than one, or for one
+    /// that is not 1 to 16 bytes.
     ///
-    /// Source: ISO/IEC 7816-4:2005 §8.2.1.3.
+    /// Source: ISO/IEC 7816-4:2005 §8.2.1.2, §8.2.1.3.
     pub fn from_value(content: &'a [u8]) -> Result<Self, DirError> {
         let mut aid = None;
         for object in tlv_objects(content) {
@@ -113,7 +129,7 @@ impl<'a> ApplicationTemplate<'a> {
                 if aid.is_some() {
                     return Err(DirError::SeveralApplicationIdentifiers);
                 }
-                aid = Some(object.value);
+                aid = Some(checked_aid(object.value)?);
             }
         }
         Ok(Self {
@@ -241,8 +257,8 @@ impl<'a> EfDir<'a> {
         Self { content }
     }
 
-    /// The entries in order. A malformed object ends the iteration after one error; a template that does not
-    /// read is an error item and the next entry is still returned.
+    /// The entries in order. A malformed object ends the iteration after one error; a template or a bare
+    /// identifier that does not read is an error item and the next entry is still returned.
     pub fn entries(&self) -> impl Iterator<Item = Result<DirEntry<'a>, DirError>> {
         tlv_objects(self.content).map(|t| {
             let t = t?;
@@ -250,7 +266,7 @@ impl<'a> EfDir<'a> {
                 TAG_APPLICATION_TEMPLATE => {
                     ApplicationTemplate::from_tlv(t).map(DirEntry::Template)
                 }
-                TAG_APPLICATION_IDENTIFIER => Ok(DirEntry::Aid(t.value)),
+                TAG_APPLICATION_IDENTIFIER => checked_aid(t.value).map(DirEntry::Aid),
                 _ => Ok(DirEntry::Other(t)),
             }
         })
