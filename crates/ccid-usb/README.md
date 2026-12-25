@@ -18,7 +18,8 @@ Path dependencies on cardkit crates only, and nothing else:
   `abort_request_setup`. This crate adds the protocol around the codec (sequence numbers, echo checks, time
   extension, chaining), not another codec.
 - `usb-descriptors`: `Configuration`, `classify` (CCID against ICCD), `CcidDescriptor` and its `validate`.
-- `apdu-exchange`: the `Transmit` trait and `Capabilities`, which this crate implements and derives.
+- `apdu-exchange`: the `Transmit` trait and `Capabilities`, which this crate implements and derives, and the T=1 engine
+  `T1Reader` drives.
 - `apdu-core`: `Atr`, which `power_on_atr` parses the answer to `IccPowerOn` with (ISO/IEC 7816-3:2006 §8). It was
   a dev dependency (the `Command` the end-to-end tests give to `exchange`) and is already in the graph through
   `apdu-exchange`.
@@ -43,6 +44,9 @@ Path dependencies on cardkit crates only, and nothing else:
   `power_off`; `Transmit`); `UsbClassControl` (`class_out`, `class_in`, `wait_ms`), `IccdControlInfo`, `IccdVersion`,
   `IccdControl` (`new`, `info`, `usb`, `set_max_polls`, `power_on`, `power_off`, `slot_status`; `Transmit`), `IccdSlotStatus`,
   `IccdError<E>`, `DEFAULT_MAX_POLLS`. `Reader` itself still refuses ICCD.
+- TPDU T=1: `ReaderInfo::from_tpdu_configuration` (and the field `max_ifsd`), `ApduLevel::Tpdu`, `T1Reader` (`new`,
+  `ifsd_offer`, `info`, `into_reader`; `Transmit`); errors `TpduLevel`, `T1`, `WarmResetRequired`, and in `SetupError`
+  `NotTpduLevel`, `T1NotSupported`, `T1`, `BlockTooSmall`.
 - Errors: `SetupError` (`Descriptor`, `NoCcidInterface`, `IccdInterface`, `NoIccdInterface`, `NoClassDescriptor`, `EndpointCount`,
   `MissingBulkOut`, `MissingBulkIn`, `InvalidDescriptor`, `UnsupportedExchangeLevel`, `MaxMessageLengthTooSmall`,
   `SlotOutOfRange`), `Error<E>` (`Transport`, `TransportLength`, `ZeroLengthTransfer`, `Interrupted`, `Frame`,
@@ -85,9 +89,13 @@ through `Error::Transport` unchanged.
 - **Time extension.** Not an error and not an answer: the next Bulk-IN message for the same command is read
   (CCID 1.1 §3.1.3). At most `max_time_extensions` (default 32; this crate's bound) per command, then
   `TimeExtensionLimit`.
-- **Exchange level.** Short and extended APDU only. `ReaderInfo` refuses a TPDU or character level reader with
-  `UnsupportedExchangeLevel`, and an ICCD interface with `IccdInterface`. At both APDU levels `reader_resolves` is
+- **Exchange level.** `Reader` exchanges APDUs at the short and extended APDU levels. `from_configuration` refuses a
+  TPDU or character level reader with `UnsupportedExchangeLevel`, and an ICCD interface with `IccdInterface`. At both APDU levels `reader_resolves` is
   true: the reader performs GET RESPONSE and answers `6Cxx` itself (CCID 1.1 §7.3).
+- **TPDU level, T=1.** `ReaderInfo::from_tpdu_configuration` reads such a reader; power the card on with `Reader`, then
+  wrap it in `T1Reader::new(reader, params)` (`Params::from_atr`), which implements `Transmit` with
+  `apdu_exchange::t1::T1Engine` (CCID 1.1 §3.2.1, §7.4). `reader_resolves` is false there. No PPS is performed, T=0 TPDU
+  is not supported, and `Reader::transmit` / `secure` / `submit` answer `TpduLevel`.
 - **Chaining (extended level).** A command larger than one message (`dwMaxCCIDMessageLength` minus 10, or the scratch
   buffer minus 10 if that is smaller) is sent as `XfrBlock`s with `wLevelParameter` 0001h, 0003h, ..., 0002h; the
   reader answers each but the last with `bChainParameter` 10h. A response in several `DataBlock`s (01h, 03h, ..., 02h)
@@ -214,3 +222,14 @@ test fail. The ids appear in `ROADMAP.md`.
 | M111-M130 | `Reader::set_parameters_from_atr` and `parameters_from_atr`: `TA1` ignored / `TC1` dropped / `BWI` and `CWI` swapped / CRC bit dropped / `dwFeatures` 40h not honoured / clock stop sent to a reader that lacks 100h / `dwProtocols` not checked / implicit parameters accepted / `IFSC` 00h not refused / `Default` ignored / specific mode obeys `Default` / state L sent as H / `TA2` ignored by `select_protocol` / `WI` default 11 / `TC2` 00h accepted / `BWI` bound 10 / `BWI` and `CWI` defaults wrong / answer taken from `GetParameters` / `IFSC` FFh not refused / `bNadValue` 01h | `a_t0_atr_gives_the_five_fields_from_ta1_tc1_and_tc2` (M111, M112), `a_t1_atr_gives_the_seven_fields_from_the_first_bytes_for_t1` (M113, M114, M130), `a_reader_that_negotiates_by_itself_is_sent_nothing` (M115), `clock_stop_is_requested_only_of_a_reader_that_declares_it` (M116, M122), `a_protocol_the_reader_does_not_list_is_not_sent` (M117), `reserved_and_implicit_values_are_refused_not_guessed` (M118, M119, M125, M126, M129), `a_card_in_negotiable_mode_may_be_asked_for_the_defaults_a_card_in_specific_mode_may_not` (M120, M121), `the_protocol_is_the_one_ta2_names_else_the_first_offered` (M123), `the_defaults_fill_what_the_atr_leaves_out` (M124), `a_t1_atr_without_bytes_for_t1_has_ifsc_32_bwi_4_cwi_13_and_the_lrc` (M127), `a_reader_without_automatic_negotiation_gets_the_structure_and_reports_back` (M128); all in `tests/atr_parameters.rs` |
 | M131, M132 | `submit_secure` sends `wLevelParameter` 0002h instead of 0000h / queues the structure as an `XfrBlock` | `a_queued_pin_operation_is_a_secure_message_and_does_not_hold_up_another_slot` (M131, M132), `a_queued_pin_operation_obeys_the_same_limits_as_a_queued_apdu` (M131, M132); in `tests/queue.rs` |
 | M133-M167 | ICCD: `IccPowerOn` byte 0 / `reader_resolves` true / CCID accepted as ICCD / B read as A / interface number 0 / tiny or character level accepted / wrong power requests / no wait / only 40h busy / bound off by one / wrong `wLength` or length after 20h / chain acknowledgement or status checks relaxed / mute ignored / wrong `bLevelParameter` or its byte / size, buffer and length checks removed / delay zero or big endian / polls uncounted / chain `bResponseType` checks relaxed / no `XFR_BLOCK` 10h / status and error swapped / `SLOT_STATUS` request and capabilities wrong / (M167) `wLevelParameter` 0010h sent as 0000h | the tests of `tests/iccd.rs` named in the ROADMAP rows |
+| M200 | `from_tpdu_configuration` check dropped (TPDU accepted by any constructor) | the tests named beside the id in `ROADMAP.md` |
+| M201 | TPDU `reader_resolves` true | the tests named beside the id in `ROADMAP.md` |
+| M202, M203 | `Reader` sends an APDU / queues one on a TPDU reader | the tests named beside the id in `ROADMAP.md` |
+| M204, M205 | `T1Reader` level / T=1 check removed | the tests named beside the id in `ROADMAP.md` |
+| M206-M209 | block room check removed; IFSC not clamped; `dwMaxIFSD` ignored; CRC counted as one byte | the tests named beside the id in `ROADMAP.md` |
+| M210, M221 | `bBWI` always 00h | the tests named beside the id in `ROADMAP.md` |
+| M211, M212 | S request bound loosened; empty chained I-block accepted | the tests named beside the id in `ROADMAP.md` |
+| M213, M214 | `ICC_MUTE` with no card retried; parity error read as time-out | the tests named beside the id in `ROADMAP.md` |
+| M215, M219, M220 | no resynchronisation after a failure; IFS not repeated after one; IFS request repeated every command | the tests named beside the id in `ROADMAP.md` |
+| M216-M218 | warm reset forgotten; `ResponseTooLarge` sizes swapped; empty command check removed | the tests named beside the id in `ROADMAP.md` |
+| M222 | ICCD version B: 10h asked only after the first response part | the tests named beside the id in `ROADMAP.md` |

@@ -22,9 +22,10 @@
 //! * [`parameters_from_atr`] and [`Reader::set_parameters_from_atr`] derive the T=0 / T=1 `SetParameters`
 //!   structure from a parsed ATR and send it unless the reader negotiates by itself.
 //!
-//! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
-//! T=0 and T=1 engine (ISO/IEC 7816-3:2006 clauses 10 and 11) and is refused with
-//! [`SetupError::UnsupportedExchangeLevel`].
+//! [`Reader`] exchanges APDUs at the short and extended APDU levels. A TPDU level reader
+//! ([`ReaderInfo::from_tpdu_configuration`]) is driven for a T=1 card by [`T1Reader`], which runs
+//! the engine of [`apdu_exchange::t1`] over `XfrBlock`. T=0 TPDU readers and character level
+//! readers are not supported (ISO/IEC 7816-3:2006 clause 10).
 //!
 //! [`Reader`] refuses ICCD devices with [`SetupError::IccdInterface`]; they have their own types
 //! (USB-ICC ICCD Rev 1.0, cited `ICCD 1.0 §x`): [`IccdReader`] over the bulk pipes and
@@ -43,6 +44,7 @@ mod info;
 mod queue;
 mod reader;
 mod slots;
+mod t1_reader;
 
 pub use atr_params::{AtrParametersError, FiDiChoice, parameters_from_atr, select_protocol};
 pub use bulk::{UsbBulk, UsbClassControl, UsbControl, UsbControlIn, UsbInterrupt};
@@ -57,3 +59,4 @@ pub use reader::{
     SlotReport,
 };
 pub use slots::{ChangedSlots, SlotEvent, SlotTracker};
+pub use t1_reader::T1Reader;

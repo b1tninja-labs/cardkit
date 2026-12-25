@@ -538,7 +538,8 @@ impl<'b, U: UsbClassControl> IccdControl<'b, U> {
         }
     }
 
-    /// Version B: `bResponseType` chains the answer and `XFR_BLOCK` 10h asks for each next part.
+    /// Version B: `bResponseType` chains the answer and `XFR_BLOCK` 10h asks for each next part,
+    /// the last one included (Figure 6.2-4: the only way out of "response APDU partially sent").
     /// Table 6.2-14, §6.2.2.4, §6.2.2.5.
     fn receive_b(&mut self, response: &mut [u8]) -> Result<usize, IccdError<U::Error>> {
         let mut got = 0;
@@ -573,7 +574,8 @@ impl<U: UsbClassControl> Transmit for IccdControl<'_, U> {
             ApduLevel::Short => Capabilities::SHORT_APDU
                 .with_max_command(SHORT_MAX_COMMAND.min(self.info.room()))
                 .with_max_response(SHORT_MAX_RESPONSE),
-            ApduLevel::Extended => Capabilities::EXTENDED_APDU,
+            // `from_configuration` builds no TPDU level
+            ApduLevel::Extended | ApduLevel::Tpdu => Capabilities::EXTENDED_APDU,
         }
     }
 

@@ -38,14 +38,17 @@ impl EndpointInfo {
     }
 }
 
-/// The APDU exchange level of a reader this crate can drive. CCID 1.1 §5.1 (`dwFeatures`),
-/// §3.2.2.
+/// The exchange level of a reader this crate can drive. CCID 1.1 §5.1 (`dwFeatures`),
+/// §3.2.1, §3.2.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApduLevel {
     /// 00020000h: short APDUs only. CCID 1.1 §3.2.2: "only accepts short APDU".
     Short,
     /// 00040000h: short and extended APDUs. CCID 1.1 §3.2.2: "accepts both".
     Extended,
+    /// 00010000h: the host sends the card's transmission blocks itself, here T=1 ones through
+    /// [`T1Reader`](crate::T1Reader). CCID 1.1 §3.2.1.
+    Tpdu,
 }
 
 /// A CCID reader as its configuration descriptor describes it, checked to be one this crate can
@@ -77,6 +80,8 @@ pub struct ReaderInfo {
     pub protocols: Protocols,
     /// `bMaxCCIDBusySlots`. CCID 1.1 §5.1.
     pub max_busy_slots: u8,
+    /// `dwMaxIFSD`, offset 28: the largest IFSD the reader takes for T=1. CCID 1.1 §5.1.
+    pub max_ifsd: u32,
     /// `bNumClockSupported`, offset 18: how many clock frequencies `GET_CLOCK_FREQUENCIES`
     /// lists; 0 means the request need not be supported. CCID 1.1 §5.1, §5.3.2.
     pub num_clocks_supported: u8,
@@ -97,7 +102,18 @@ impl ReaderInfo {
     /// descriptor breaks, an unsupported exchange level, a `dwMaxCCIDMessageLength` that leaves
     /// no room.
     pub fn from_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
-        Self::parse(configuration, true, false)
+        Self::parse(configuration, true, false, false)
+    }
+
+    /// As [`from_configuration`](Self::from_configuration) for a TPDU level reader
+    /// (`dwFeatures` 00010000h), to be driven by [`T1Reader`](crate::T1Reader). CCID 1.1 §3.2.1.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_configuration`](Self::from_configuration); any other level is
+    /// [`SetupError::UnsupportedExchangeLevel`].
+    pub fn from_tpdu_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
+        Self::parse(configuration, true, false, true)
     }
 
     /// As [`from_configuration`](Self::from_configuration) but the findings of
@@ -110,7 +126,7 @@ impl ReaderInfo {
     /// As [`from_configuration`](Self::from_configuration), except
     /// [`SetupError::InvalidDescriptor`] is never returned.
     pub fn from_configuration_lenient(configuration: &[u8]) -> Result<Self, SetupError> {
-        Self::parse(configuration, false, false)
+        Self::parse(configuration, false, false, false)
     }
 
     /// Reads the first ICCD **bulk** interface (protocol 00h carrying the values ICCD 1.0 §5.1
@@ -125,10 +141,15 @@ impl ReaderInfo {
     /// [`from_configuration_lenient`](Self::from_configuration_lenient). A character level ICCD
     /// is [`SetupError::UnsupportedExchangeLevel`].
     pub fn from_iccd_bulk_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
-        Self::parse(configuration, false, true)
+        Self::parse(configuration, false, true, false)
     }
 
-    fn parse(configuration: &[u8], strict: bool, iccd_bulk: bool) -> Result<Self, SetupError> {
+    fn parse(
+        configuration: &[u8],
+        strict: bool,
+        iccd_bulk: bool,
+        tpdu: bool,
+    ) -> Result<Self, SetupError> {
         let cfg = Configuration::parse(configuration).map_err(SetupError::Descriptor)?;
 
         let view = choose_interface(&cfg, iccd_bulk)?;
@@ -169,8 +190,9 @@ impl ReaderInfo {
 
         let features = descriptor.features();
         let level = match features.exchange_level() {
-            ExchangeLevel::ShortApdu => ApduLevel::Short,
-            ExchangeLevel::ShortAndExtendedApdu => ApduLevel::Extended,
+            ExchangeLevel::ShortApdu if !tpdu => ApduLevel::Short,
+            ExchangeLevel::ShortAndExtendedApdu if !tpdu => ApduLevel::Extended,
+            ExchangeLevel::Tpdu if tpdu => ApduLevel::Tpdu,
             other => return Err(SetupError::UnsupportedExchangeLevel(other)),
         };
 
@@ -203,6 +225,7 @@ impl ReaderInfo {
             max_message_length,
             protocols: descriptor.protocols(),
             max_busy_slots: descriptor.max_busy_slots(),
+            max_ifsd: descriptor.max_ifsd(),
             num_clocks_supported: descriptor.num_clocks_supported(),
             num_data_rates_supported: descriptor.num_data_rates_supported(),
         })
@@ -233,6 +256,9 @@ impl ReaderInfo {
     ///   `dwMaxCCIDMessageLength` is, because a command larger than one message goes out in
     ///   several `XfrBlock`s with the `wLevelParameter` values of CCID 1.1 §6.1.4 (the response
     ///   comes back the same way, §6.2.1), so `max_response` is 65 538.
+    /// * TPDU level: the extended limits, because T=1 carries the APDU unchanged in chained
+    ///   blocks (ISO/IEC 7816-3:2006 §12.3), and `reader_resolves` is false: the reader only
+    ///   transports blocks (CCID 1.1 §3.2.1), so `61xx` and `6Cxx` reach the host.
     #[must_use]
     pub fn capabilities(&self) -> Capabilities {
         let room = self.max_data_per_message();
@@ -242,6 +268,7 @@ impl ReaderInfo {
                 .with_max_response(SHORT_MAX_RESPONSE.min(room))
                 .with_reader_resolves(true),
             ApduLevel::Extended => Capabilities::EXTENDED_APDU.with_reader_resolves(true),
+            ApduLevel::Tpdu => Capabilities::EXTENDED_APDU,
         }
     }
 }
