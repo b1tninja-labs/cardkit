@@ -3,8 +3,8 @@
 use apdu_exchange::Capabilities;
 use ccid_proto::HEADER_LEN;
 use usb_descriptors::{
-    CcidContext, Configuration, Direction, EndpointDescriptor, ExchangeLevel, Features, Profile,
-    Protocols, SmartCardKind, TransferType, classify,
+    CcidContext, Configuration, Direction, EndpointDescriptor, ExchangeLevel, Features,
+    InterfaceView, Profile, Protocols, SmartCardKind, TransferType, classify,
 };
 
 use crate::SetupError;
@@ -97,7 +97,7 @@ impl ReaderInfo {
     /// descriptor breaks, an unsupported exchange level, a `dwMaxCCIDMessageLength` that leaves
     /// no room.
     pub fn from_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
-        Self::parse(configuration, true)
+        Self::parse(configuration, true, false)
     }
 
     /// As [`from_configuration`](Self::from_configuration) but the findings of
@@ -110,37 +110,28 @@ impl ReaderInfo {
     /// As [`from_configuration`](Self::from_configuration), except
     /// [`SetupError::InvalidDescriptor`] is never returned.
     pub fn from_configuration_lenient(configuration: &[u8]) -> Result<Self, SetupError> {
-        Self::parse(configuration, false)
+        Self::parse(configuration, false, false)
     }
 
-    fn parse(configuration: &[u8], strict: bool) -> Result<Self, SetupError> {
+    /// Reads the first ICCD **bulk** interface (protocol 00h carrying the values ICCD 1.0 §5.1
+    /// fixes) for [`IccdReader`](crate::IccdReader). Only the structural checks of
+    /// [`from_configuration_lenient`](Self::from_configuration_lenient) apply: the CCID 1.1 rules
+    /// of `CcidDescriptor::validate` are not ICCD's. Telling ICCD bulk from CCID is
+    /// `usb_descriptors::classify`'s fingerprint, a heuristic.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::NoIccdInterface`] without such an interface; otherwise as
+    /// [`from_configuration_lenient`](Self::from_configuration_lenient). A character level ICCD
+    /// is [`SetupError::UnsupportedExchangeLevel`].
+    pub fn from_iccd_bulk_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
+        Self::parse(configuration, false, true)
+    }
+
+    fn parse(configuration: &[u8], strict: bool, iccd_bulk: bool) -> Result<Self, SetupError> {
         let cfg = Configuration::parse(configuration).map_err(SetupError::Descriptor)?;
 
-        let mut iccd: Option<SmartCardKind> = None;
-        let mut chosen = None;
-        for view in cfg.interfaces() {
-            let view = view.map_err(SetupError::Descriptor)?;
-            let Some(class) = classify(&view) else {
-                continue;
-            };
-            match class.kind {
-                SmartCardKind::Ccid => {
-                    chosen = Some(view);
-                    break;
-                }
-                // Protocol 00h with fewer than two endpoints: CCID by intent, and the endpoint
-                // check below says what is wrong with it.
-                SmartCardKind::Unknown if view.interface.protocol() == 0 => {
-                    chosen = Some(view);
-                    break;
-                }
-                SmartCardKind::Unknown => {}
-                other => iccd = iccd.or(Some(other)),
-            }
-        }
-        let Some(view) = chosen else {
-            return Err(iccd.map_or(SetupError::NoCcidInterface, SetupError::IccdInterface));
-        };
+        let view = choose_interface(&cfg, iccd_bulk)?;
 
         let interface = view.interface;
         let declared = interface.num_endpoints();
@@ -253,4 +244,37 @@ impl ReaderInfo {
             ApduLevel::Extended => Capabilities::EXTENDED_APDU.with_reader_resolves(true),
         }
     }
+}
+
+/// The interface [`ReaderInfo`] reads: the first CCID one, or with `iccd_bulk` the first ICCD
+/// bulk one.
+fn choose_interface<'a>(
+    cfg: &Configuration<'a>,
+    iccd_bulk: bool,
+) -> Result<InterfaceView<'a>, SetupError> {
+    let mut iccd: Option<SmartCardKind> = None;
+    for view in cfg.interfaces() {
+        let view = view.map_err(SetupError::Descriptor)?;
+        let Some(class) = classify(&view) else {
+            continue;
+        };
+        if iccd_bulk {
+            if class.kind == SmartCardKind::IccdBulk {
+                return Ok(view);
+            }
+            continue;
+        }
+        match class.kind {
+            SmartCardKind::Ccid => return Ok(view),
+            // Protocol 00h with fewer than two endpoints: CCID by intent, and the endpoint check
+            // says what is wrong with it.
+            SmartCardKind::Unknown if view.interface.protocol() == 0 => return Ok(view),
+            SmartCardKind::Unknown => {}
+            other => iccd = iccd.or(Some(other)),
+        }
+    }
+    if iccd_bulk {
+        return Err(SetupError::NoIccdInterface);
+    }
+    Err(iccd.map_or(SetupError::NoCcidInterface, SetupError::IccdInterface))
 }

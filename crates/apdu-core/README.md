@@ -22,6 +22,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - Chaining: `CHAINING_BIT`, `set_chaining`, `clear_chaining`, `is_chaining`, `Fragmenter` (`new`,
   `with_chunk_len`), `DEFAULT_CHUNK_LEN`, `MAX_CHUNK_LEN`.
 - GET RESPONSE and re-issue after `6Cxx`: `GET_RESPONSE_INS`, `get_response`, `get_response_for`, `reissue_with_exact_le`.
+- EF.DIR: `EfDir`, `DirEntry`, `ApplicationTemplate`, `AppSelection`, `SelectionError`, `DirError`, `select_by_df_name`, `select_path` (`PathSelects`, `PathTarget`, `PathError`), `read_dir_atr`, the `TAG_APPLICATION_*`, `TAG_FILE_REFERENCE`, `TAG_COMMAND_APDU` and `TAG_URL` constants.
 - ENVELOPE: `ENVELOPE_INS_APDU`, `ENVELOPE_INS_BER_TLV`, `EnvelopeKind`, `envelope`, `EnvelopeSplitter`, `MAX_SEGMENT_LEN`.
 - Class byte and INS: `Class` (`decode`, `encode`, `chaining`, `channel`, `is_interindustry`), `SecureMessaging`,
   `try_set_chaining`, `try_clear_chaining`, `ins_is_valid`.
@@ -43,7 +44,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - Guard time, clock, `TA2`, `TC2`, SPU (`atr.rs`): `FiDi::{guard_time, t1_character_guard_time, t0_waiting_time, t0_command_delay_at_d64}`,
   `Atr::{guard_time, t1_character_guard_time, starting_parameters, waiting_integer, spu_use}`, `StartingParameters`, `SpuUse`,
   `Fi::check_clock`, `ClockPhase`, `ClockError`, `CLOCK_MIN_HZ`, `CLOCK_ACTIVATION_MAX_HZ`.
-- BER-TLV and file control parameters (`tlv.rs`, `fcp.rs`): `tlv_objects`, `Tlv`, `TlvError`, `FileControlParameters` (`new`, `from_template`, `object`,
+- BER-TLV and file control parameters (`tlv.rs`, `fcp.rs`): `tlv_objects`, `TlvObjects::with_ff_tags`, `Tlv`, `TlvError`, `FileControlParameters` (`new`, `from_template`, `object`,
   `file_descriptor`, `life_cycle`), `FileDescriptor` (tag `82` with its data coding byte), `FileDescriptorByte`, `FileType`, `EfCategory`, `EfStructure`,
   `LifeCycle` (Table 13), `FcpError`.
 - Initial data string and EF.ATR (`initial.rs`, `ef_atr.rs`): `InitialAccess` (`from_value`, `command`), `InitialAccessError`, `EfAtr`, `Tlv::to_compact`,
@@ -317,3 +318,64 @@ repository and compared with `diff`; every mutation compiled.
 | M134 | `parse` reads the CRC high byte first | `t1_blocks::a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `the_largest_crc_block_is_259_bytes` |
 | M135 | `parse` leaves NAD out of the CRC | `t1_blocks::a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `the_largest_crc_block_is_259_bytes` |
 | M136 | the table is built with the unreflected polynomial | the same five tests as `M130` |
+
+### EF.DIR
+
+Ids `M137` to `M147`. Each applied once to `src/dir.rs` by a script, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy and compared; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M137 | `ApplicationTemplate::from_value` accepts a second AID | `ef_dir::a_template_has_one_and_only_one_application_identifier` |
+| M138 | a file reference of two bytes no longer selects by path (`>= 3`) | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M139 | a one-byte file reference taken as DF name selection | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M140 | path and commands together no longer an error | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M141 | first and next SELECT by AID swap P2 (`02` first) | `ef_dir::select_by_aid_is_00a4_0400_first_and_0402_after` |
+| M142 | every pair of an EF path selected with P1 `02` | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
+| M143 | READ RECORD(S) for EF.DIR P2 `04`, not `05` | `ef_dir::the_access_method_of_the_card_service_data_byte_picks_the_read_command` |
+| M144 | GET DATA INS `CB` | the same test as `M143` |
+| M145 | a reserved access value reads as READ BINARY | the same test as `M143` |
+| M146 | a path of two bytes accepted (retired: two bytes are now accepted, see `M157`) | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
+| M147 | a bare `4F` object in EF.DIR returned as `Other` | `ef_dir::ef_dir_is_templates_and_bare_aids_in_any_order` |
+
+### Table 5
+
+Ids `M148` to `M151`. Applied once each to `src/status.rs` or `src/specific.rs` by a script, `cargo test -p apdu-core --test iso7816_4_tables table_5` run, the file restored; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M148 | `StatusWord::class` ends the execution errors at `65`, not `66` | `iso7816_4_tables::table_5_rows_group_as_figure_1_and_the_raw_text` |
+| M149 | `6B00` no longer interindustry in `validity` | the same test |
+| M150 | `response_data_allowed` forbids data from SW1 `65`, not `64` | the same test |
+| M151 | `68XX` no longer interindustry in `validity` | the same test |
+
+### `FF` padding
+
+Ids `M152` and `M153`, applied once each to `src/tlv.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy. The defect: `FF` was read as the start of a tag, though §5.2.2.1 makes it padding by default, so `FF 4F 01 A0` in EF.DIR gave an object with tag `FF4F` instead of the AID.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M152 | `FF` is never skipped | `ef_dir::ff_padding_between_entries_is_skipped_by_default`, `ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
+| M153 | `FF` is skipped even with `with_ff_tags` | `ef_dir::ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
+
+### Application identifier length
+
+Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy. The defect: a 17-byte or empty `4F` was accepted as an application identifier; §8.2.1.2 says "up to sixteen bytes", and an empty one would give a SELECT with no data field.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M154 | an empty identifier is accepted | `ef_dir::an_application_identifier_has_one_to_sixteen_bytes` |
+| M155 | a 17-byte identifier is accepted | the same test |
+| M156 | a bare `4F` object in EF.DIR is not checked | the same test |
+
+`M157`, applied once to `src/dir.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M157 | `select_path` refuses a path of two bytes (`path.len() < 4`) | `ef_dir::a_two_byte_file_reference_classed_as_a_path_can_be_selected` |
+
+`M158` and `M159`, applied once each, `cargo test -p apdu-core --test timing_clock` run, the file restored from a copy.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M158 | `FiDi::etus` multiplies without saturating | `timing_clock::an_etu_count_or_a_cwi_too_large_for_the_result_saturates` |
+| M159 | `Params::cwt_etu` shifts without the check (`11 + (1u32 << cwi)`) | the same test |

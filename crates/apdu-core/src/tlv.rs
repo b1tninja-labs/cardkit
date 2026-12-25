@@ -2,10 +2,11 @@
 //! length fields of one to five bytes. It reads; it does not build.
 //!
 //! Source: ISO/IEC 7816-4:2005 §5.2.2, §5.2.2.1 (Table 7), §5.2.2.2 (Table 8), read from the PDF with
-//! `pdftotext -raw`. Bytes of `00` before, between and after data objects are padding at the top level (§5.2.2.1);
-//! the reader skips them there and nowhere else. The value `FF` as a first byte is read as the start of a long
-//! tag field, which is what its bits 5 to 1 say; the data coding byte may declare it padding instead (Table 87,
-//! bit 5) and this reader does not take that declaration.
+//! `pdftotext -raw`. Bytes of `00` before, between and after data objects are padding (§5.2.2.1), and by default so
+//! are bytes of `FF`: the value is invalid as the first byte of a tag field "unless the data coding byte says
+//! otherwise" (§5.2.2.1; Table 87, bit 5). [`TlvObjects::with_ff_tags`] takes that declaration. The reader skips
+//! padding between the objects of whatever bytes it is given; it does not refuse the padding that §5.2.2.1
+//! prohibits inside a template's value field.
 
 use core::fmt;
 
@@ -75,19 +76,36 @@ impl core::error::Error for TlvError {}
 /// Source: ISO/IEC 7816-4:2005 §5.2.2.
 #[must_use]
 pub const fn tlv_objects(bytes: &[u8]) -> TlvObjects<'_> {
-    TlvObjects { rest: bytes }
+    TlvObjects {
+        rest: bytes,
+        ff_tags: false,
+    }
 }
 
 /// The iterator [`tlv_objects`] returns.
 #[derive(Clone, Debug)]
 pub struct TlvObjects<'a> {
     rest: &'a [u8],
+    ff_tags: bool,
 }
 
 impl<'a> TlvObjects<'a> {
+    /// Reads `FF` as the first byte of a long private constructed tag field, not as padding: for a card whose
+    /// data coding byte says it is valid (`DataCodingByte::ff_is_valid_tag_start`).
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.2.2.1, Table 87 (bit 5).
+    #[must_use]
+    pub const fn with_ff_tags(mut self) -> Self {
+        self.ff_tags = true;
+        self
+    }
+
     fn read(&mut self) -> Result<Option<Tlv<'a>>, TlvError> {
-        // Padding at the top level.
-        while let [0x00, tail @ ..] = self.rest {
+        // Padding between objects.
+        while let [first, tail @ ..] = self.rest {
+            if *first != 0x00 && (*first != 0xFF || self.ff_tags) {
+                break;
+            }
             self.rest = tail;
         }
         let [first, rest @ ..] = self.rest else {

@@ -298,37 +298,250 @@ fn ifsd_also_bounds_the_later_blocks_of_a_chained_response() {
 
 #[test]
 fn an_abort_request_from_the_card_is_answered_and_ends_the_transaction() {
-    // rule 9: S(ABORT request) "shall be answered by S(ABORT response)"
+    // Annex A scenario 26 (rule 9), constructed bytes: the card aborts its own chained response and carries on
+    // with I(1,0), which ends the transaction; no resynchronisation follows.
     let mut l = Link::new();
-    l.block(&SELECT, Event::Start);
+    l.block(&SELECT, Event::Start); // I(0,0)
     l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9]))); // I(0,1), R(1) sent
     let b = l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC2, 0x00])));
     assert_eq!(b, [0x00, 0xE2, 0x00, 0xE2]);
     assert_eq!(
-        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0x80, 0x00]))),
+        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0x40, 2, 0x6F, 0x00]))),
         Err(T1Error::Aborted)
     );
-    // the sequence numbers are in doubt: the next command is refused until a resynchronisation
-    assert_eq!(l.ev(&SELECT, Event::Start), Err(T1Error::NeedsResync));
+    // N(S) of both sides carries on: our next command is I(1,0), the card's answer I(0,0)
+    assert_eq!(l.block(&SELECT, Event::Start)[..2], [0x00, 0x40]);
+    assert_eq!(
+        l.done(&SELECT, Event::Received(&blk(&[0x00, 0x00, 2, 0x90, 0x00]))),
+        [0x90, 0x00]
+    );
 }
 
 #[test]
-fn a_start_event_after_an_abort_response_also_ends_the_transaction() {
-    // The documentation of `Event::Received` says the next event of any kind ends the transaction with
-    // `Aborted`. A caller that answers the abort with `StartResynch` (the recovery the error asks for) must not
-    // be told `Busy` and left in a state only a spurious Timeout leaves.
+fn the_card_s_abort_of_our_chain_ends_with_its_r_block() {
+    // Annex A scenario 27, constructed bytes: the card aborts the chain it is receiving, then R(0) gives back the
+    // right to transmit; our next I-block is I(0,_). An R(1) does not do it (rule 7.3: after S(… response) an
+    // invalid block is answered with an R-block).
+    let cmd = payload(70);
+    let mut l = Link::new();
+    l.block(&cmd, Event::Start); // I(0,1)
+    l.block(&cmd, Event::Received(&blk(&[0x00, 0x90, 0x00]))); // R(1) -> I(1,1)
+    let b = l.block(&cmd, Event::Received(&blk(&[0x00, 0xC2, 0x00])));
+    assert_eq!(b, blk(&[0x00, 0xE2, 0x00]));
+    assert_eq!(
+        l.block(&cmd, Event::Received(&blk(&[0x00, 0x90, 0x00]))),
+        blk(&[0x00, 0x82, 0x00])
+    );
+    assert_eq!(
+        l.ev(&cmd, Event::Received(&blk(&[0x00, 0x80, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+    assert_eq!(l.block(&SELECT, Event::Start)[..2], [0x00, 0x00]);
+}
+
+#[test]
+fn an_r_block_after_the_card_aborted_its_own_chain_ends_the_transaction() {
+    // rule 9: "after what an R-block may be transmitted". N(R) is 1, the N(S) of our next I-block.
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC2, 0x00])));
+    // R(1) with an error code is the card's complaint about a block of ours, not the right to transmit
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x91, 0x00]))),
+        blk(&[0x00, 0x92, 0x00])
+    );
+    assert_eq!(
+        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0x90, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+    assert_eq!(l.block(&SELECT, Event::Start)[..2], [0x00, 0x40]);
+}
+
+#[test]
+fn a_chain_sent_after_the_card_s_abort_is_acknowledged_and_discarded() {
+    // §11.6.2.2: a chained I-block is acknowledged with R(N(R)); the transaction ends on the block with M = 0.
+    // Constructed: the card's I(1,1) and I(0,0) after it aborted.
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC2, 0x00])));
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x60, 1, 7]))),
+        blk(&[0x00, 0x80, 0x00])
+    );
+    // a repeated N(S) is not taken
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x60, 1, 7]))),
+        blk(&[0x00, 0x80, 0x00])
+    );
+    assert_eq!(
+        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0x00, 1, 8]))),
+        Err(T1Error::Aborted)
+    );
+    assert_eq!(l.block(&SELECT, Event::Start)[..2], [0x00, 0x40]);
+}
+
+#[test]
+fn a_repeated_s_abort_request_is_answered_again_without_using_another_n_s() {
+    // rule 7.3: the card did not get our response and sends the request again.
+    let cmd = payload(70);
+    let mut l = Link::new();
+    l.block(&cmd, Event::Start);
+    l.block(&cmd, Event::Received(&blk(&[0x00, 0x90, 0x00])));
+    for _ in 0..2 {
+        assert_eq!(
+            l.block(&cmd, Event::Received(&blk(&[0x00, 0xC2, 0x00]))),
+            blk(&[0x00, 0xE2, 0x00])
+        );
+    }
+    assert_eq!(
+        l.ev(&cmd, Event::Received(&blk(&[0x00, 0x80, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+}
+
+#[test]
+fn a_start_event_while_the_abort_is_open_is_refused_and_silence_ends_in_resynch() {
+    // The transaction stays open after S(ABORT response): a start event is `Busy`. A card that then says nothing
+    // meets rule 7.3 (R-block) and, after three failures, rule 7.4.2 (S(RESYNCH request)).
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC2, 0x00])));
     for start in [
         Event::Start,
         Event::StartResynch,
         Event::StartIfsRequest(0x20),
     ] {
-        let mut l = Link::new();
-        l.block(&SELECT, Event::Start);
-        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
-        l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC2, 0x00])));
-        assert_eq!(l.ev(&SELECT, start), Err(T1Error::Aborted), "{start:?}");
-        l.block(&SELECT, Event::StartResynch);
+        assert_eq!(l.ev(&SELECT, start), Err(T1Error::Busy), "{start:?}");
     }
+    let r = blk(&[0x00, 0x92, 0x00]); // R(1), "other errors"
+    assert_eq!(l.block(&SELECT, Event::Timeout), r);
+    assert_eq!(l.block(&SELECT, Event::Timeout), r);
+    assert_eq!(l.block(&SELECT, Event::Timeout), blk(&[0x00, 0xC0, 0x00]));
+}
+
+#[test]
+fn the_interface_device_aborts_a_chained_response_with_s_abort_request() {
+    // rule 9: either the transmitter or the receiver of a chain may send S(ABORT request), answered by
+    // S(ABORT response). Here we receive a chain: in place of R(1) we send S(ABORT request) (constructed).
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    let b = l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9]))); // I(0,1)
+    assert_eq!(b, [0x00, 0xC2, 0x00, 0xC2]); // S(ABORT request): no INF, §11.3.3
+    // the card answers S(ABORT response); the transaction ends and the numbers are in doubt
+    assert_eq!(
+        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0xE2, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+    // Annex A scenarios 25 and 28: no R-block and no resynchronisation; the next command is the next I-block.
+    assert_eq!(l.block(&SELECT, Event::Start)[..2], [0x00, 0x40]);
+}
+
+#[test]
+fn after_our_abort_of_our_own_chain_the_next_block_is_the_next_i_block() {
+    // Annex A scenario 25, constructed bytes: I(0,1), R(1), S(ABORT request), S(ABORT response), I(1,0), I(0,0).
+    let cmd = payload(70);
+    let mut l = Link::new();
+    l.block(&cmd, Event::Start);
+    l.eng.request_abort().unwrap();
+    l.block(&cmd, Event::Received(&blk(&[0x00, 0x90, 0x00])));
+    assert_eq!(
+        l.ev(&cmd, Event::Received(&blk(&[0x00, 0xE2, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+    assert_eq!(l.block(&SELECT, Event::Start)[..2], [0x00, 0x40]);
+    assert_eq!(
+        l.done(&SELECT, Event::Received(&blk(&[0x00, 0x00, 2, 0x90, 0x00]))),
+        [0x90, 0x00]
+    );
+}
+
+#[test]
+fn after_our_abort_of_the_card_s_chain_the_next_block_is_the_next_i_block() {
+    // Annex A scenario 28, constructed bytes: I(0,0), I(0,1), R(1), I(1,1), S(ABORT request),
+    // S(ABORT response), I(1,0).
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    l.eng.request_abort().unwrap();
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x60, 1, 8]))),
+        blk(&[0x00, 0xC2, 0x00])
+    );
+    assert_eq!(
+        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0xE2, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+    assert_eq!(l.block(&SELECT, Event::Start)[..2], [0x00, 0x40]);
+    assert_eq!(
+        l.done(&SELECT, Event::Received(&blk(&[0x00, 0x00, 2, 0x90, 0x00]))),
+        [0x90, 0x00]
+    );
+}
+
+#[test]
+fn the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece() {
+    // rule 9, transmitter side: the 70-byte command would continue with I(1,1); S(ABORT request) goes instead.
+    let cmd = payload(70);
+    let mut l = Link::new();
+    l.block(&cmd, Event::Start);
+    l.eng.request_abort().unwrap();
+    let b = l.block(&cmd, Event::Received(&blk(&[0x00, 0x90, 0x00]))); // R(1)
+    assert_eq!(b, [0x00, 0xC2, 0x00, 0xC2]);
+    assert_eq!(
+        l.ev(&cmd, Event::Received(&blk(&[0x00, 0xE2, 0x00]))),
+        Err(T1Error::Aborted)
+    );
+}
+
+#[test]
+fn an_unanswered_s_abort_request_is_sent_again() {
+    // rule 7.3: "When S(... request) was transmitted and ... a BWT time-out occurs, S(... request) is retransmitted"
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    assert_eq!(l.block(&SELECT, Event::Timeout), [0x00, 0xC2, 0x00, 0xC2]);
+    // a block that is not S(ABORT response) is the same failure
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9]))),
+        [0x00, 0xC2, 0x00, 0xC2]
+    );
+}
+
+#[test]
+fn a_card_s_request_while_our_abort_is_outstanding_is_not_its_answer() {
+    // rule 7.3: only S(ABORT response) answers S(ABORT request); an S(WTX request) is not taken, the request repeats
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    l.block(&SELECT, Event::Received(&blk(&[0x00, 0x20, 1, 9])));
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0xC3, 1, 1]))),
+        [0x00, 0xC2, 0x00, 0xC2]
+    );
+}
+
+#[test]
+fn an_abort_request_needs_a_transaction_and_does_not_outlive_it() {
+    let mut l = Link::new();
+    assert_eq!(l.eng.request_abort(), Err(T1Error::NoTransaction));
+    // an unchained exchange has no chain to abort: the request lapses and the response is delivered
+    l.block(&SELECT, Event::Start);
+    l.eng.request_abort().unwrap();
+    assert_eq!(
+        l.done(&SELECT, Event::Received(&blk(&[0x00, 0x00, 1, 0xAA]))),
+        [0xAA]
+    );
+    // and it does not carry into the next command, which chains its response normally
+    l.block(&SELECT, Event::Start);
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&blk(&[0x00, 0x60, 1, 9]))),
+        blk(&[0x00, 0x80, 0x00]) // R(0): the next expected N(S) is 0 after I(1,1)
+    );
 }
 
 // --- error handling (§11.6.3) -----------------------------------------------------------------

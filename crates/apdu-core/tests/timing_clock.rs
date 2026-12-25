@@ -265,3 +265,23 @@ fn the_first_tb_for_t15_says_how_spu_is_used() {
     let ta_only = with_tck(&[0x3B, 0x80, 0x80, 0x1F, 0x00]);
     assert_eq!(Atr::parse(&ta_only).unwrap().spu_use(), SpuUse::NotUsed);
 }
+
+/// Arguments no Answer-to-Reset can set, reachable through the public fields and parameters: the results
+/// saturate instead of panicking or wrapping. Constructed.
+#[test]
+fn an_etu_count_or_a_cwi_too_large_for_the_result_saturates() {
+    let fidi = FiDi::DEFAULT;
+    assert_eq!(fidi.etus(u64::MAX), cycles(u64::MAX));
+    assert_eq!(fidi.etus(u64::MAX / 372), cycles(u64::MAX / 372 * 372));
+    assert_eq!(fidi.etus(u64::MAX / 372 + 1), cycles(u64::MAX));
+    let mut params = apdu_core::t1::Params::DEFAULT;
+    for (cwi, etu) in [
+        (15, 11 + (1 << 15)),
+        (31, 11 + (1u32 << 31)),
+        (32, u32::MAX),
+        (255, u32::MAX),
+    ] {
+        params.cwi = cwi;
+        assert_eq!(params.cwt_etu(), etu, "CWI {cwi}");
+    }
+}

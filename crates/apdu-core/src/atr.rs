@@ -599,11 +599,12 @@ impl FiDi {
         }
     }
 
-    /// `n` etu in clock cycles.
+    /// `n` etu in clock cycles. A numerator that does not fit 64 bits (only `n` above `u64::MAX / Fi`, which no
+    /// waiting time of the standard comes near) saturates at `u64::MAX`, so the duration is then too short.
     #[must_use]
     pub const fn etus(self, n: u64) -> ClockCycles {
         ClockCycles {
-            num: n * self.fi.value as u64,
+            num: n.saturating_mul(self.fi.value as u64),
             den: self.di.0 as u64,
         }
     }

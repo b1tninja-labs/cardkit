@@ -28,7 +28,9 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
   `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
 - T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
   `StartResynch`, `Received`, `Corrupt`, `Timeout`), `Step` (`Send`, `Done`, `WarmReset`), `T1Error`, `MAX_CONSECUTIVE_FAILURES`,
-  `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side only, LRC only; it sits below `Transmit` and is not wired to it.
+  `MAX_RESYNCH_ATTEMPTS`. Sans-IO, interface-device side; it sits below `Transmit` and is not wired to it.
+- T=1 card side, in the module `t1_card` (`apdu_exchange::t1_card`): `T1Card` (`new`, `step`, `request_abort`, `ifsc`, `ifsd`), `CardEvent` (`Received`, `Corrupt`, `Respond`,
+  `RequestWtx`, `RequestIfs`), `CardStep` (`Send`, `Command`, `Wait`, `Aborted`), `MAX_ANSWERED_FAILURES`, `MAX_IFS_RETRANSMISSIONS`.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`, not wired to it.
 - T=0 APDU driver, in the module `t0_driver` (`apdu_exchange::t0_driver`): `T0Driver` (`new(command, options, scratch)`, `step`), `T0Options` (`policy`, `get_response_le`; `DEFAULT`, `with_*`), `GetResponseLe` (`Sw2`, `MinNeNx`), `DriverError`. Sans-IO, below `Transmit`, not wired to it; it reads `Policy::chaining`, `wrong_le`, `max_get_response` and `get_response_cla` and ignores `chain_chunk_len` and `oversize`.
 - `Error<E>`: `Transport`, `Apdu`, `CommandTooLarge`, `ChainingNotAllowed`, `OutputFull`, `GetResponseLimit`,
@@ -57,10 +59,13 @@ assert_eq!(reply.data, [1, 2]);
 ## Behaviour
 
 1. **Form.** The command goes out as ONE APDU if it can: short if data is 0..=255 bytes, Le is at most 256 and the
-   whole APDU is within `max_command`; else extended if `extended` is set and it fits. Otherwise the data is the
-   problem and the command is CHAINED (`Policy::chaining` permitting): CLA chaining bit set on every command but
-   the last, data in chunks of at most `Policy::chain_chunk_len` bytes (255 by default; more only on an extended
-   transport; fewer when `max_command` leaves no room for Lc and Le), Le only on the last. A command that no form can carry because of its Le (above 256 on a short-only
+   whole APDU is within `max_command`; else extended if `extended` is set and it fits. Otherwise, if the data is too
+   long, or there are two or more bytes of it and the Le fits beside one of them but not beside all, the command is
+   CHAINED (`Policy::chaining` permitting): CLA chaining bit set on every command but the last, data in chunks of at most `Policy::chain_chunk_len` bytes (255 by default; more only on an extended
+   transport; fewer when `max_command` leaves no room for Lc and Le), Le only on the last. The last command is cut as
+   short as it takes to carry the Le, down to one byte (253 data bytes with Le 512 on a 261-byte extended transport
+   go as 1 + 252). On a `max_command` of 6, where keeping room for an Le would leave no data byte, the pieces take
+   that byte. A command that no form can carry because of its Le (above 256 on a short-only
    transport) is `Error::Apdu(LeOutOfRange)`, never clamped and never chained. With `Policy::oversize` set to
    `Oversize::Envelope` the command is not chained but carried in ENVELOPE commands (see Deviations).
 2. **Chain failure.** If a command of the chain other than the last does not answer `9000`, nothing more is sent
@@ -322,3 +327,126 @@ repository and compared with `diff`.
 |---|---|---|
 | M123 | the engine encodes every block it sends with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
 | M124 | the engine parses every block it receives with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
+
+### T=1 chain abortion by the interface device
+
+Ids `M125` to `M131`, applied once each to `src/t1.rs`, `cargo test -p apdu-exchange --test t1_engine` run, the file restored from a copy outside the
+repository and compared with `diff`. Ids are the next free after `M124`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M125 | the abort request is not honoured in place of the R-block of a chained response | `t1_engine::the_interface_device_aborts_a_chained_response_with_s_abort_request` |
+| M126 | the abort request is not honoured in place of the next piece of a chained command | `t1_engine::the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece` |
+| M127 | S(ABORT response) completes the exchange instead of ending it with `Aborted` | `t1_engine::the_interface_device_aborts_a_chained_response_with_s_abort_request`, `t1_engine::the_interface_device_aborts_a_chained_command_in_place_of_the_next_piece` |
+| M128 | the request is sent as S(WTX request) | `t1_engine::an_unanswered_s_abort_request_is_sent_again` and the two tests above |
+| M129 | `Event::Start` does not clear a pending abort request | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |
+| M130 | a card S-request is answered while our S(ABORT request) is outstanding | `t1_engine::a_card_s_request_while_our_abort_is_outstanding_is_not_its_answer` |
+| M131 | `request_abort` is accepted with no transaction | `t1_engine::an_abort_request_needs_a_transaction_and_does_not_outlive_it` |
+
+### Timing helpers
+
+Ids `M132` to `M142`, applied once each to `src/timing.rs`, `cargo test -p apdu-exchange --test timing` run, the file restored from a copy outside the
+repository and compared with `diff`. (The first try at `M132` did not compile and was replaced by the edit listed.)
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M132 | `T1Timing::bwt` reads BWI plus one | `timing::bwt_is_11_etu_plus_2_to_the_bwi_times_960_times_fd_over_f` |
+| M133 | `block_wait` ignores the multiplier | `timing::a_wtx_multiplier_scales_the_whole_bwt_and_a_normal_send_waits_one_bwt` |
+| M134 | `cwt` reads BWI in place of CWI | `timing::cwt_is_11_plus_2_to_the_cwi_etu` |
+| M135 | the silence of rule 6.1 is always CWT | `timing::the_silence_of_rule_6_1_is_the_larger_of_cwt_and_bgt` |
+| M136 | the silence of rule 6.1 is always BGT | `timing::the_silence_of_rule_6_1_is_the_larger_of_cwt_and_bgt` |
+| M137 | `T0Timing::wt` uses WI plus one | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M138 | `T0Timing::gt` ignores the extra guard time | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M139 | `completion_after_sw2` is 11 etu | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M140 | `cgt` uses the T=0 guard time (N = 255 is 12 etu) | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
+| M141 | `bgt` is 21 etu | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
+| M142 | `command_delay` is always `None` | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+
+### ENVELOPE last segment
+
+Ids `M143` and `M144`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test traffic` run, the file restored from a copy outside the
+repository and compared with `diff`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M143 | the last segment is never shortened to fit the transport | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
+| M144 | the cut ignores the shortened last segment and cuts at the segment length | `traffic::a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit` |
+
+`M162`, applied once the same way: the ENVELOPE split is taken only when the data is too long without the Le.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M162 | `exchange` does not split a command whose data fits one APDU only without its Le | `traffic::data_that_fits_one_apdu_only_without_its_le_still_goes_by_envelope` |
+
+### T=1 card side
+
+Ids `M145` to `M169`, applied once each to `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_card` run, the file restored from a copy outside the
+repository and compared with `diff`. Two further trial edits were not mutations of behaviour (a branch of `on_r` for the executing phase and a reset of the received length when idle were found to repeat what `fail` and the acknowledging arm already did) and the code that carried them was removed.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M145 | the card does not alternate the interface device's expected N(S) | `t1_card::a_chained_command_is_acknowledged_with_r_n_r_and_concatenated`, `t1_card::the_card_and_the_engine_exchange_commands_and_responses_of_every_shape` |
+| M146 | the card cuts its response at IFSC instead of IFSD | `t1_card::an_ifs_request_of_the_engine_changes_the_size_of_the_cards_blocks` |
+| M147 | the card reads R(N(R)) with N(R) equal to N(S) as an acknowledgement and the other as a request to repeat | `t1_card::a_chained_response_waits_for_the_r_blocks_of_the_interface_device` |
+| M148 | the card acknowledges a chained command with the error code `0010` | `t1_card::a_chained_command_is_acknowledged_with_r_n_r_and_concatenated` |
+| M149 | the card's blocks carry the received NAD, not its swap | `t1_card::the_addresses_of_the_reply_are_the_swap_of_the_request` |
+| M150 | S(RESYNCH request) does not restart the card's N(S) | `t1_card::s_resynch_request_of_the_engine_restarts_the_card` |
+| M151 | S(IFS request) is answered but IFSD is not set | `t1_card::an_ifs_request_of_the_engine_changes_the_size_of_the_cards_blocks` |
+| M152 | the card falls silent one failure early | `t1_card::the_card_stays_silent_after_the_second_failure_in_succession` |
+| M153 | a bad LRC is answered with the code `0010` | `t1_card::an_invalid_first_block_is_answered_with_r_0` |
+| M154 | the card does not check the N(S) of the interface device's I-block | `t1_card::a_block_with_the_wrong_n_s_or_too_long_for_ifsc_is_not_taken` |
+| M155 | the card does not check LEN against IFSC | `t1_card::a_block_with_the_wrong_n_s_or_too_long_for_ifsc_is_not_taken` |
+| M156 | the S(ABORT response) does not report that the exchange was dropped | `t1_card::an_abort_of_the_engine_is_answered_and_drops_the_command` |
+| M157 | any S(WTX response) answers S(WTX request), whatever its INF | `t1_card::an_unanswered_wtx_request_is_repeated_when_the_reply_is_invalid` |
+| M158 | a response may be given while S(WTX request) is outstanding (the error is a different one) | `t1_card::respond_and_wtx_need_a_command_and_a_response_cannot_outrun_the_wtx_answer` |
+| M159 | the card's N(S) does not alternate when the next command acknowledges its last block | `t1_card::the_next_command_acknowledges_the_last_response_block` |
+| M160 | an S(WTX request) whose answer is invalid is not repeated | `t1_card::an_unanswered_wtx_request_is_repeated_when_the_reply_is_invalid` |
+| M161 | the card answers an invalid block or an R-block while the command runs | `t1_card::an_r_block_while_the_card_is_working_is_not_answered` |
+| M163 | a block that arrives while the command runs counts as a failure | `t1_card::r_blocks_while_the_card_is_working_do_not_count_against_a_later_invalid_block` |
+| M164 | the last response block is taken as acknowledged before the next command is known to fit | `t1_card::a_next_command_that_does_not_fit_leaves_the_last_response_block_unacknowledged` |
+| M165 | S(ABORT request) does not use up the N(S) of the dropped I-block | `t1_card::the_cards_n_s_alternates_past_an_i_block_dropped_by_an_abort` |
+| M166 | S(RESYNCH request) does not restart the interface device's expected N(S) | `t1_card::s_resynch_request_restores_the_expected_n_s_and_ifsd` |
+| M167 | S(RESYNCH request) keeps the negotiated IFSD | `t1_card::s_resynch_request_restores_the_expected_n_s_and_ifsd` |
+| M168 | an IFS of `FF` is taken | `t1_card::only_the_card_asks_for_more_time_and_ifs_00_and_ff_are_not_taken` |
+| M169 | a command block that does not fit the buffer is copied anyway (panics) | `t1_card::arbitrary_events_never_panic_and_never_overrun` |
+| M170 | a repeated response block loses its more-data bit | `t1_card::a_noisy_line_never_delivers_wrong_bytes_and_always_ends` |
+
+### T=1 chain abortion and the card's requests
+
+Ids `M200` to `M219`, applied once each to `src/t1.rs` (`M200` to `M207`) or `src/t1_card.rs`, `cargo test -p apdu-exchange --test t1_engine --test t1_card` run, by a script that
+checked the edited text occurs once and wrote the file back afterwards, compared with `cmp`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M200 | `T1Error::Aborted` leaves the engine needing a resynchronisation | `t1_engine::an_abort_request_from_the_card_is_answered_and_ends_the_transaction` and others |
+| M201 | the card's abort of our chain does not use up our N(S) | `t1_engine::the_card_s_abort_of_our_chain_ends_with_its_r_block` |
+| M202 | an R-block with an error code ends the open abort | `t1_engine::an_r_block_after_the_card_aborted_its_own_chain_ends_the_transaction` |
+| M203 | an R-block with any N(R) ends the open abort | `t1_engine::the_card_s_abort_of_our_chain_ends_with_its_r_block` |
+| M204 | the I-block after the card's abort does not alternate the card's N(S) | `t1_engine::an_abort_request_from_the_card_is_answered_and_ends_the_transaction` |
+| M205 | the I-block after the card's abort is taken with any N(S) | `t1_engine::a_chain_sent_after_the_card_s_abort_is_acknowledged_and_discarded` |
+| M206 | a chained I-block after the card's abort ends the transaction at once | `t1_engine::a_chain_sent_after_the_card_s_abort_is_acknowledged_and_discarded` |
+| M207 | a repeated S(ABORT request) uses up another N(S) | `t1_engine::a_repeated_s_abort_request_is_answered_again_without_using_another_n_s` |
+| M208 | the card's abort is not honoured in place of the R-block of a chained command | `t1_card::the_card_aborts_a_chained_command_and_gives_back_the_right_to_transmit` |
+| M209 | the card's abort is not honoured in place of the next piece of its response | `t1_card::the_card_aborts_its_own_chained_response` |
+| M210 | the card sends no R-block after S(ABORT response) | `t1_card::the_card_aborts_a_chained_command_and_gives_back_the_right_to_transmit` |
+| M211 | the card does not report `CardStep::Aborted` | `t1_card::the_card_aborts_its_own_chained_response` |
+| M212 | `Respond` does not clear the card's abort request | `t1_card::an_abort_of_the_card_needs_a_chain_and_does_not_outlive_it` |
+| M213 | the card's abort request outlives the response it was made in | `t1_card::an_abort_request_of_the_card_lapses_with_the_response_or_a_resynchronisation` |
+| M214 | a resynchronisation or abort of the interface device keeps the card's abort request | `t1_card::an_abort_request_of_the_card_lapses_with_the_response_or_a_resynchronisation` |
+| M215 | an unanswered S(ABORT request) of the card is followed by an R-block | `t1_card::an_unanswered_s_abort_request_of_the_card_is_sent_again` |
+| M216 | the card offers an IFS of `FF` | `t1_card::the_card_offers_a_new_ifsc_while_it_works` |
+| M217 | S(IFS response) does not change the card's IFSC | `t1_card::the_card_offers_a_new_ifsc_while_it_works` |
+| M218 | `MAX_IFS_RETRANSMISSIONS` 2 | `t1_card::the_card_repeats_its_s_ifs_request_once_and_then_only_listens` |
+| M219 | any S(IFS response) answers the card's request, whatever its INF | `t1_card::the_card_repeats_its_s_ifs_request_once_and_then_only_listens` |
+
+### Cutting a split short
+
+`M220` to `M223`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test split --test traffic`
+run, the file restored from a copy outside the repository.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M220 | the chain is not taken when the data fits one APDU only without its Le | `traffic::data_that_fits_one_apdu_only_without_its_le_is_chained`, `split::small_limits_refuse_nothing_a_split_could_send` |
+| M221 | the last command of a chain is not cut further to fit | `traffic::the_last_chain_command_is_cut_short_enough_to_carry_the_le`, `split::limits_around_the_short_maximum_refuse_nothing_a_split_could_send` |
+| M222 | the pieces keep room for an Le even when that leaves no data byte | `split::small_limits_refuse_nothing_a_split_could_send` |
+| M223 | the ENVELOPE segments keep room for an Le even when that leaves no data byte | `split::small_limits_refuse_nothing_a_split_could_send` |

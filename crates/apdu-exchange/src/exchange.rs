@@ -189,8 +189,18 @@ impl<T: Transmit> Link<'_, '_, T> {
         Ok(status)
     }
 
-    /// Sends `command` as a chain. Every command but the last must answer `9000`; the first
-    /// that does not ends the chain and its status is returned, with its data in `sink`.
+    /// Sends `command` as a chain: its data in pieces of at most `chunk` bytes, the chaining bit set in
+    /// CLA and no Le, then the last command with the chaining bit cleared and the command's Le. Every
+    /// command but the last must answer `9000`; the first that does not ends the chain and its status is
+    /// returned, with its data in `sink`.
+    ///
+    /// The last command alone carries the Le, and so is the one a transport can refuse (an Le the short
+    /// form cannot hold, an extended form over `max_command`): it is cut as short as it takes to fit,
+    /// down to one byte, the piece before it taking what remains, and the refusal is found before the
+    /// first byte is sent.
+    ///
+    /// Source: SP 800-73-5 Part 2 Table 24 and Appendix A.4.1; ISO/IEC 7816-4:2005 §5.1.1.1, which says
+    /// nothing of the length of a piece.
     fn chain(
         &mut self,
         command: &Command<'_>,
@@ -198,19 +208,27 @@ impl<T: Transmit> Link<'_, '_, T> {
         sink: &mut Sink<'_>,
     ) -> Result<StatusWord, Error<T::Error>> {
         let chunk = chain_chunk_len(&self.caps, policy)?;
-        let mut parts = Chunks::new(*command, chunk);
-        // The iterator yields at least one command, so this else branch is unreachable; it is
-        // an error rather than a panic so the library never panics.
-        let Some(mut part) = parts.next() else {
-            return Err(Error::Apdu(apdu_core::Error::CommandTooShort));
+        let data = command.data;
+        let last_of = |len: usize| Command {
+            cla: clear_chaining(command.cla),
+            data: &data[data.len() - len..],
+            ..*command
         };
-        // The last command alone carries the Le, and so is the one a transport can refuse (an Le the short
-        // form cannot hold, an extended form over `max_command`): find out before the first byte is sent.
-        let last = Chunks::new(*command, chunk).last().unwrap_or(part);
-        single_form(&last, &self.caps)?;
-        loop {
-            let Some(next) = parts.next() else {
-                return self.complete(&part, policy, sink);
+        let natural = data.len() - data.len().saturating_sub(1) / chunk * chunk;
+        let mut last_len = natural;
+        while single_form(&last_of(last_len), &self.caps).is_err() {
+            if last_len <= 1 {
+                // Nothing fits: report the refusal of the command the cut at `chunk` makes.
+                single_form(&last_of(natural), &self.caps)?;
+            }
+            last_len -= 1;
+        }
+        for piece in data[..data.len() - last_len].chunks(chunk) {
+            let part = Command {
+                cla: set_chaining(command.cla),
+                data: piece,
+                le: None,
+                ..*command
             };
             let form = single_form(&part, &self.caps)?;
             let (status, data_len) = self.send(&part, form)?;
@@ -220,8 +238,8 @@ impl<T: Transmit> Link<'_, '_, T> {
             }
             // The data of a 9000 to a non-final command is not part of the result: SP 800-73-5
             // Part 2 shows none (Appendix A.4.1 Response 1, "Absent").
-            part = next;
         }
+        self.complete(&last_of(last_len), policy, sink)
     }
 }
 
@@ -240,33 +258,47 @@ impl<T: Transmit> Link<'_, '_, T> {
     ) -> Result<StatusWord, Error<T::Error>> {
         // The whole APDU in the extended form: this validates data (at most 65535) and Le.
         let total = command.encoded_len(Form::Extended)?;
-        let piece_max = MAX_CHUNK_LEN.min(self.caps.max_command.saturating_sub(SHORT_OVERHEAD));
+        let piece_max = MAX_CHUNK_LEN.min(short_room(self.caps.max_command));
         if piece_max == 0 {
             return Err(Error::CommandTooLarge {
-                needed: SHORT_OVERHEAD + 1,
+                needed: MIN_SPLIT_COMMAND,
                 max: self.caps.max_command,
             });
         }
-        let last_len = total - (total - 1) / piece_max * piece_max;
         let mut piece = [0u8; MAX_CHUNK_LEN];
         let envelope = Command::new(command.cla, ENVELOPE_INS, 0, 0);
-        // The last ENVELOPE carries the Le, which not every transport can take: find out now.
-        let last = Command {
-            le: command.le,
-            ..envelope.with_data(&piece[..last_len])
+        // The last ENVELOPE carries the Le, which not every transport can take, and which may need the extended
+        // form (an Le above 256), nine bytes longer than the short one: find the longest last segment the
+        // transport takes, before the first byte is sent.
+        let mut last_len = total - (total - 1) / piece_max * piece_max;
+        let last_form = |len: usize, piece: &[u8]| {
+            let last = Command {
+                le: command.le,
+                ..envelope.with_data(&piece[..len])
+            };
+            single_form(&last, &self.caps)
         };
-        single_form(&last, &self.caps)?;
+        let first = last_len;
+        while last_form(last_len, &piece).is_err() {
+            if last_len == 1 {
+                // Nothing fits: report the refusal of the segment the cut at `piece_max` makes.
+                last_form(first, &piece)?;
+            }
+            last_len -= 1;
+        }
 
         let mut from = 0;
-        while total - from > piece_max {
-            let part = &mut piece[..piece_max];
+        // Segments of `piece_max`, then the rest minus the last segment, so the last is `last_len`.
+        while total - from > last_len {
+            let len = (total - from - last_len).min(piece_max);
+            let part = &mut piece[..len];
             extended_segment(command, from, part);
             let (status, data_len) = self.send(&envelope.with_data(part), Form::Short)?;
             if !status.is_success() {
                 sink.push(&self.rx[..data_len])?;
                 return Ok(status);
             }
-            from += piece_max;
+            from += len;
         }
         let part = &mut piece[..total - from];
         extended_segment(command, from, part);
@@ -326,10 +358,23 @@ const EXTENDED_OVERHEAD: usize = HEADER_LEN + 3 + 2;
 /// Header, one-byte Lc and a one-byte Le: what a short chunk needs besides its data.
 const SHORT_OVERHEAD: usize = HEADER_LEN + 2;
 
+/// Header, one-byte Lc and one data byte: the smallest command of a chain or ENVELOPE string.
+const MIN_SPLIT_COMMAND: usize = HEADER_LEN + 2;
+
+/// The data bytes a short piece of a split may carry under `max_command`: room is kept for an Le, which
+/// only the last piece has (and which that piece is cut to leave), unless keeping it would leave no byte
+/// of data at all.
+fn short_room(max_command: usize) -> usize {
+    match max_command.saturating_sub(SHORT_OVERHEAD) {
+        0 => max_command.saturating_sub(HEADER_LEN + 1),
+        room => room,
+    }
+}
+
 /// The data bytes per command of a chain on a transport with `caps` under `policy`.
 ///
 /// The policy's limit is clamped to 255 unless the transport is extended (then 65535), and then
-/// to what `max_command` leaves after the header, Lc and Le. A chunk above 255 goes extended, so
+/// to what `max_command` leaves after the header, Lc and Le (see [`short_room`]). A chunk above 255 goes extended, so
 /// it is sized with the extended overhead; if the transport leaves no room for more than 255
 /// extended, the chunk is short and sized with the short overhead.
 ///
@@ -349,65 +394,15 @@ fn chain_chunk_len<E>(caps: &Capabilities, policy: &Policy) -> Result<usize, Err
     let chunk = if want > MAX_CHUNK_LEN && extended_room > MAX_CHUNK_LEN {
         want.min(extended_room)
     } else {
-        want.min(MAX_CHUNK_LEN)
-            .min(caps.max_command.saturating_sub(SHORT_OVERHEAD))
+        want.min(MAX_CHUNK_LEN).min(short_room(caps.max_command))
     };
     if chunk == 0 {
         return Err(Error::CommandTooLarge {
-            needed: SHORT_OVERHEAD + 1,
+            needed: MIN_SPLIT_COMMAND,
             max: caps.max_command,
         });
     }
     Ok(chunk)
-}
-
-/// The commands of a chain with chunks of any length up to [`EXTENDED_MAX_LC`]: every command
-/// but the last has `chunk` data bytes, the chaining bit set and no Le; the last has the rest,
-/// the chaining bit cleared and the original Le. `apdu-core`'s [`Fragmenter`] does the same for
-/// chunks of 255 or fewer and refuses longer ones, so this serves the longer ones and the short
-/// ones alike.
-///
-/// Source: as [`Fragmenter`] (SP 800-73-5 Part 2 Table 24 and Appendix A.4.1; ISO/IEC
-/// 7816-4:2005 §5.1.1.1).
-struct Chunks<'a> {
-    template: Command<'a>,
-    chunk: usize,
-    offset: usize,
-    finished: bool,
-}
-
-impl<'a> Chunks<'a> {
-    fn new(template: Command<'a>, chunk: usize) -> Self {
-        Self {
-            template,
-            chunk,
-            offset: 0,
-            finished: false,
-        }
-    }
-}
-
-impl<'a> Iterator for Chunks<'a> {
-    type Item = Command<'a>;
-
-    fn next(&mut self) -> Option<Command<'a>> {
-        if self.finished {
-            return None;
-        }
-        let data = self.template.data;
-        let mut next = self.template;
-        if data.len() - self.offset <= self.chunk {
-            next.data = &data[self.offset..];
-            next.cla = clear_chaining(self.template.cla);
-            self.finished = true;
-        } else {
-            next.data = &data[self.offset..self.offset + self.chunk];
-            next.cla = set_chaining(self.template.cla);
-            next.le = None;
-            self.offset += self.chunk;
-        }
-        Some(next)
-    }
 }
 
 /// SW2 of `61xx` or `6Cxx` as an Le: `00` is 256.
@@ -479,7 +474,11 @@ pub fn exchange<'o, T: Transmit>(
             };
             let data_is_the_problem =
                 !command.data.is_empty() && single_form(&without_le, &caps).is_err();
-            if !data_is_the_problem {
+            // A chain and ENVELOPE can both end on less data than the command has, so splitting also helps when
+            // the Le fits beside one byte of data although not beside all of it.
+            let split_helps = command.data.len() >= 2
+                && single_form(&command.with_data(&command.data[..1]), &caps).is_ok();
+            if !data_is_the_problem && !split_helps {
                 return Err(error.into());
             }
             if policy.chaining == Chaining::Never {
