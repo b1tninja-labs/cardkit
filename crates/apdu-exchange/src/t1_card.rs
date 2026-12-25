@@ -426,24 +426,25 @@ impl T1Card {
         if ns != self.dev_ns || inf.len() > usize::from(self.ifsc) {
             return self.fail(Failure::Other, tx);
         }
-        match (self.phase, self.in_flight) {
-            (Phase::Idle | Phase::Receiving, _) => {}
-            // The last block of our response is acknowledged by the next command.
-            (Phase::Sending, (len, false)) => {
-                self.sent += len;
-                self.ns = !self.ns;
-                self.received = 0;
-            }
+        // The last block of our response is acknowledged by the next command; nothing is changed until that
+        // command's block is known to fit.
+        let (acknowledges, start) = match (self.phase, self.in_flight) {
+            (Phase::Idle | Phase::Receiving, _) => (false, self.received),
+            (Phase::Sending, (_, false)) => (true, 0),
             _ => return self.fail(Failure::Other, tx),
-        }
-        let needed = self.received + inf.len();
+        };
+        let needed = start + inf.len();
         if needed > command.len() {
             return Err(T1Error::CommandBufferTooSmall {
                 needed,
                 available: command.len(),
             });
         }
-        command[self.received..needed].copy_from_slice(inf);
+        command[start..needed].copy_from_slice(inf);
+        if acknowledges {
+            self.sent += self.in_flight.0;
+            self.ns = !self.ns;
+        }
         self.received = needed;
         self.failures = 0;
         self.dev_ns = !self.dev_ns;

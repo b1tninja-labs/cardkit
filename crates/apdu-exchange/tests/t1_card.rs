@@ -529,3 +529,42 @@ fn r_blocks_while_the_card_is_working_do_not_count_against_a_later_invalid_block
     // rule 7.1: an invalid block after the card's I-block is answered with R(N(R)), N(R) = 1
     assert_eq!(c.recv(&[0x00, 0x00]), blk(&[0x00, 0x92, 0x00]));
 }
+
+#[test]
+fn a_next_command_that_does_not_fit_leaves_the_last_response_block_unacknowledged() {
+    // §11.6.2.1: the next I-block acknowledges the card's I(0, 0) only if the card takes it. Refused for want of
+    // room, it changes nothing: the block can be given again with a larger buffer.
+    let mut c = T1Card::new(Params::DEFAULT).unwrap();
+    let (mut tx, mut cmd, mut small) = ([0u8; 259], [0u8; 16], [0u8; 1]);
+    let resp = [0x90, 0x00];
+    let first = blk(&[0x00, 0x00, 0x01, 0x55]);
+    c.step(CardEvent::Received(&first), &[], &mut tx, &mut cmd)
+        .unwrap();
+    c.step(CardEvent::Respond, &resp, &mut tx, &mut cmd)
+        .unwrap();
+    let next = blk(&[0x00, 0x40, 0x02, 0x66, 0x77]);
+    assert_eq!(
+        c.step(CardEvent::Received(&next), &resp, &mut tx, &mut small),
+        Err(T1Error::CommandBufferTooSmall {
+            needed: 2,
+            available: 1
+        })
+    );
+    // R(0): the interface device still asks for the card's I(0, 0)
+    let again = blk(&[0x00, 0x82, 0x00]);
+    assert_eq!(
+        c.step(CardEvent::Received(&again), &resp, &mut tx, &mut cmd),
+        Ok(CardStep::Send {
+            len: 6,
+            drops_command: false
+        })
+    );
+    assert_eq!(&tx[..6], blk(&[0x00, 0x00, 0x02, 0x90, 0x00]));
+    assert_eq!(
+        c.step(CardEvent::Received(&next), &resp, &mut tx, &mut cmd),
+        Ok(CardStep::Command { len: 2 })
+    );
+    c.step(CardEvent::Respond, &resp, &mut tx, &mut cmd)
+        .unwrap();
+    assert_eq!(&tx[..6], blk(&[0x00, 0x40, 0x02, 0x90, 0x00]));
+}
