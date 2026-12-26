@@ -3,7 +3,7 @@
 Small Rust crates for the layers under a USB smart-card reader, each built from a primary source and none doing
 any I/O. They parse and build bytes; the caller supplies the buffers, the USB pipe and the card.
 
-All six crates are `#![no_std]`, take no dependencies other than each other, forbid `unsafe`, and build on
+All seven crates are `#![no_std]`, take no dependencies other than each other, forbid `unsafe`, and build on
 Rust 1.85 with edition 2024. They are not published to crates.io. Repository:
 <https://github.com/b1tninja-labs/cardkit> (public since 2026-11-14).
 
@@ -15,6 +15,7 @@ Rust 1.85 with edition 2024. They are not published to crates.io. Repository:
 | `apdu-core` | Short and extended APDU framing, status-word classes, command chaining, GET RESPONSE | ISO/IEC 7816-4:2005, 7816-3:2006, NIST SP 800-73-5 Part 2, CCID 1.1 §7.3 |
 | `apdu-exchange` | The `Transmit` trait and the loop that chains a command, follows `61xx` with GET RESPONSE and retries once after `6Cxx` | the same, plus CCID 1.1 §3.2 |
 | `piv-model` | The PIV data model: objects, key references, algorithm ids, status words, command headers | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 |
+| `piv-applet` | The card side of the PIV application: command APDU in, response APDU out, keys behind a `KeyBackend` trait | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5, ISO/IEC 7816 |
 
 ## Layers
 
@@ -32,8 +33,8 @@ Rust 1.85 with edition 2024. They are not published to crates.io. Repository:
            '-- apdu-exchange      (the Transmit trait it implements)
 ```
 
-`piv-model` does not depend on any other crate here, and no crate depends on `piv-model`: PIV meaning is kept out of
-the transport layers. `ccid-proto` and `usb-descriptors` are leaves. A real USB backend (an adapter that
+`piv-model` does not depend on any other crate here, and only `piv-applet` (the card side, on `apdu-core` and
+`piv-model`, not shown above) depends on it: PIV meaning is kept out of the transport layers. `ccid-proto` and `usb-descriptors` are leaves. A real USB backend (an adapter that
 implements `UsbBulk` over a host USB stack) and a PC/SC `Transmit` are not written; `docs/design/layers.md` is the
 layering note this split comes from.
 

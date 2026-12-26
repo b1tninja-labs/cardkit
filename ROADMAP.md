@@ -1,7 +1,7 @@
 # cardkit roadmap
 
-Three dependency-free crates for the layers under a USB smart-card reader, each built from a primary source and
-specified in `docs/design/`. The rows for each crate live in that crate's own `ROADMAP.md`, in the same
+Seven crates for the layers under a USB smart-card reader and the two sides of the PIV application, each built from a
+primary source (`docs/design/`), with no dependencies outside the workspace. The rows for each crate live in that crate's own `ROADMAP.md`, in the same
 `Status | Obligation | Anchor | Test` form; this file holds only what spans crates, so no row is written twice.
 
 Status: `[ok]` the named test exists, passes, and failed when the code it covers was deliberately broken;

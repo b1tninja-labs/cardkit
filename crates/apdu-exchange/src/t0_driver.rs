@@ -40,7 +40,7 @@
 //! * Splitting a command into a *chain* of APDUs (`Policy::oversize`, `Policy::chain_chunk_len`) is the exchange
 //!   layer's: this driver carries one APDU. A command with more than 255 data bytes goes by ENVELOPE, the only
 //!   mapping §12.2.7 and §12.2.8 give, unless [`Policy::chaining`] is [`Chaining::Never`].
-//! * It is not wired to [`Transmit`](crate::Transmit) or to a reader.
+//! * It does not implement [`Transmit`](crate::Transmit) or talk to a reader: `ccid-usb`'s `T0Reader` does both.
 //!
 //! Source for every rule: ISO/IEC 7816-3:2006 §12.2, read through the `primarysource` ISO collection and in
 //! `pdftotext -raw` output of the PDF. Table 14 comes out of the extraction with its rows interleaved; the rows
