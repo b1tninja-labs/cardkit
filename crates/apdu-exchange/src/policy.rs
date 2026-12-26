@@ -1,6 +1,6 @@
 //! What the caller allows the exchange to do.
 
-use apdu_core::CardCapabilities;
+use apdu_core::{CardCapabilities, ChannelSupport, StatedCapabilities};
 
 /// Whether a command whose data does not fit one APDU may be sent as a chain.
 ///
@@ -141,13 +141,23 @@ pub struct Policy {
     /// Send only short length fields, whatever the transport takes: `exchange` then behaves as if
     /// [`Capabilities::extended`](crate::Capabilities::extended) were false. Default `false`.
     ///
-    /// Read by [`exchange`](crate::exchange) only; [`t0_driver`](crate::t0_driver) sends what the
-    /// command it is given asks for. It does not restrict [`Oversize::Envelope`], whose segments are
-    /// short APDUs that carry an extended one ([`Policy::for_card`] does).
+    /// In [`exchange`](crate::exchange) it does not restrict [`Oversize::Envelope`], whose segments are
+    /// short APDUs that carry an extended one ([`Policy::for_card`] does). [`t0_driver`](crate::t0_driver)
+    /// refuses, before anything is sent, a command of case 2E, 3E or 4E (Ne above 256 or Nc above 255),
+    /// the ENVELOPE cases 3E.2 and 4E.2 among them.
     ///
     /// Source: ISO/IEC 7816-4:2005 §5.1 (a card that does not state extended Lc and Le "handles only
-    /// short length fields").
+    /// short length fields"); ISO/IEC 7816-3:2006 §12.1.3 (cases 2E, 3E and 4E apply to cards stating
+    /// the capability).
     pub short_fields_only: bool,
+    /// The logical channels a command may refer to. A command whose class byte refers to another is
+    /// refused with nothing sent, by [`exchange`](crate::exchange) and by
+    /// [`t0_driver`](crate::t0_driver). The default,
+    /// [`ChannelSupport::FurtherInterindustry`], refuses nothing; [`Policy::for_card`] narrows it. The
+    /// class of [`GetResponseCla::Fixed`] is the caller's and is not checked.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.2.
+    pub channels: ChannelSupport,
 }
 
 impl Policy {
@@ -161,6 +171,7 @@ impl Policy {
         chain_chunk_len: DEFAULT_CHAIN_CHUNK_LEN,
         oversize: Oversize::Chain,
         short_fields_only: false,
+        channels: ChannelSupport::FurtherInterindustry,
     };
 
     /// The same policy with another chaining rule.
@@ -206,9 +217,32 @@ impl Policy {
         self
     }
 
+    /// The same policy limited to some logical channels. See [`Policy::channels`].
+    #[must_use]
+    pub const fn with_channels(mut self, channels: ChannelSupport) -> Self {
+        self.channels = channels;
+        self
+    }
+
     /// The same policy narrowed to what a card states in its third software function table, for
     /// example `Historical::parse(atr.historical_bytes())?.card_capabilities()`. Nothing is widened,
     /// and nothing applies this unless the caller does: [`Policy::DEFAULT`] does not read the card.
+    /// A card that also has a table in EF.ATR is for [`Policy::for_stated`]; this is that with no
+    /// EF.ATR.
+    ///
+    /// A card that states nothing (no such table) supports none of the three: pass `third_table: 0`
+    /// to hold it to that. Real cards may chain without saying so (SP 800-73-5 Part 2 Table 2
+    /// requires it of PIV commands without reference to the historical bytes), so what to do when the
+    /// table is absent is the caller's choice.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1, §5.1.1.1, §5.1.1.2, §8.1.1.2.7 Table 88.
+    #[must_use]
+    pub const fn for_card(self, card: CardCapabilities) -> Self {
+        self.for_stated(StatedCapabilities::from_sources(Some(card), None))
+    }
+
+    /// The same policy narrowed to what a card states in its historical bytes, its EF.ATR or both,
+    /// as [`StatedCapabilities::from_sources`] combines them.
     ///
     /// * No extended Lc and Le: [`short_fields_only`](Self::short_fields_only), and
     ///   [`Oversize::Envelope`] becomes [`Oversize::Chain`], because what ENVELOPE carries here is an
@@ -219,21 +253,23 @@ impl Policy {
     ///   left alone, ENVELOPE not being command chaining. [`t0_driver`](crate::t0_driver) reads
     ///   [`chaining`](Self::chaining) as its permission for ENVELOPE, so a caller of it sets
     ///   [`Oversize::Envelope`] before calling this.
+    /// * Logical channels: [`channels`](Self::channels) is narrowed to the card's. Where the two
+    ///   places disagree (`channels` is `None`) it is left as it was.
     ///
-    /// A card that states nothing (no such table) supports neither: pass `third_table: 0` to hold it
-    /// to that. Real cards may chain without saying so (SP 800-73-5 Part 2 Table 2 requires it of
-    /// PIV commands without reference to the historical bytes), so what to do when the table is
-    /// absent is the caller's choice. The logical channel bits are not read.
-    ///
-    /// Source: ISO/IEC 7816-4:2005 §5.1, §5.1.1.1, §8.1.1.2.7 Table 88.
+    /// Source: ISO/IEC 7816-4:2005 §5.1, §5.1.1.1, §5.1.1.2, §8.1.1.2.7 Table 88.
     #[must_use]
-    pub const fn for_card(mut self, card: CardCapabilities) -> Self {
-        if !card.extended_lc_and_le() {
+    pub const fn for_stated(mut self, card: StatedCapabilities) -> Self {
+        if !card.extended_lc_and_le {
             self.short_fields_only = true;
             self.oversize = Oversize::Chain;
         }
-        if !card.command_chaining() && matches!(self.oversize, Oversize::Chain) {
+        if !card.command_chaining && matches!(self.oversize, Oversize::Chain) {
             self.chaining = Chaining::Never;
+        }
+        if let Some(channels) = card.channels {
+            if (channels as u8) < (self.channels as u8) {
+                self.channels = channels;
+            }
         }
         self
     }

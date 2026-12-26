@@ -106,8 +106,9 @@ pub use fcp::{
 pub use get_response::{GET_RESPONSE_INS, get_response, get_response_for, reissue_with_exact_le};
 pub use historical::{
     CapabilityTables, CardCapabilities, CardServiceData, Category, ChannelAssignment,
-    CompactObject, CountryIndicator, DataCodingByte, DirAtrAccess, Historical, HistoricalError,
-    MaxChannels, ObjectKind, SelectionMethods, StatusIndicator, WriteBehaviour,
+    ChannelSupport, CompactObject, CountryIndicator, DataCodingByte, DirAtrAccess, Historical,
+    HistoricalError, MaxChannels, ObjectKind, SelectionMethods, StatedCapabilities,
+    StatusIndicator, WriteBehaviour,
 };
 pub use initial::{InitialAccess, InitialAccessError};
 pub use ins::{DefinedIn, InsKind, Instruction, ins_data_is_ber_tlv, ins_kind};

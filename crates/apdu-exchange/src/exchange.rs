@@ -1,8 +1,8 @@
 //! The exchange procedure: chain, send, resend after `6Cxx`, follow `61xx`.
 
 use apdu_core::{
-    Command, EXTENDED_MAX_LC, Form, HEADER_LEN, MAX_CHUNK_LEN, Response, StatusClass, StatusWord,
-    clear_chaining, get_response_for, set_chaining,
+    Class, Command, EXTENDED_MAX_LC, Form, HEADER_LEN, MAX_CHUNK_LEN, Response, StatusClass,
+    StatusWord, clear_chaining, get_response_for, set_chaining,
 };
 
 use crate::{Capabilities, Chaining, Error, GetResponseCla, Oversize, Policy, Transmit, WrongLe};
@@ -443,7 +443,7 @@ fn le_from_sw2(sw2: u8) -> u32 {
 /// [`Error::Transport`] with the transport's own error; [`Error::Apdu`] and
 /// [`Error::CommandTooLarge`] when the command cannot be encoded for this transport;
 /// [`Error::ChainingNotAllowed`]; [`Error::OutputFull`]; [`Error::GetResponseLimit`];
-/// [`Error::RepeatedWrongLe`]; [`Error::TransportLength`].
+/// [`Error::RepeatedWrongLe`]; [`Error::TransportLength`]; [`Error::LogicalChannelNotAllowed`].
 pub fn exchange<'o, T: Transmit>(
     transport: &mut T,
     command: &Command<'_>,
@@ -451,6 +451,10 @@ pub fn exchange<'o, T: Transmit>(
     buffers: Buffers<'_>,
     out: &'o mut [u8],
 ) -> Result<Response<'o>, Error<T::Error>> {
+    if !policy.channels.allows(command.cla) {
+        let channel = Class::decode(command.cla).channel().unwrap_or(0);
+        return Err(Error::LogicalChannelNotAllowed { channel });
+    }
     let mut caps = transport.capabilities();
     caps.extended &= !policy.short_fields_only;
     let Buffers {

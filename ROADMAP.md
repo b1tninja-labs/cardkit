@@ -12,8 +12,8 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 | `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 67 | 4 | 1 | 120 |
 | `ccid-proto` | USB CCID 1.1 §6 | `crates/ccid-proto/ROADMAP.md` | 79 | 1 | 12 | 93 |
 | `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 55 | 1 | 1 | 93 |
-| `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 119 | 7 | 12 | 249 |
-| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 116 | 24 | 18 | 297 |
+| `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 123 | 6 | 12 | 253 |
+| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 119 | 24 | 19 | 303 |
 | `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 130 | 12 | 12 | 235 |
 | `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA), ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 (served as `iso:7816-4@2005`); ITU-T X.690 (02/2021) §8.1.3 | `crates/piv-applet/ROADMAP.md` | 19 | 0 | 13 | 20 |
 

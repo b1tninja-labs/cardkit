@@ -31,7 +31,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
   `INSTRUCTION_NOT_SUPPORTED`, `CLASS_NOT_SUPPORTED`, `NO_PRECISE_DIAGNOSIS`.
 - Historical bytes: `Historical` (`parse`, `category`, `objects`, `status_indicator`, `dir_data_reference`,
   `card_capabilities`, `capability_tables`, `card_service_data`), `Category`, `CompactObject`, `ObjectKind`, `StatusIndicator`,
-  `CardCapabilities` (with `channel_assignment`, `max_channels`), `ChannelAssignment`, `MaxChannels`, `CapabilityTables`,
+  `CardCapabilities` (with `channel_assignment`, `max_channels`, `channel_support`), `ChannelAssignment`, `MaxChannels`, `ChannelSupport`, `StatedCapabilities`, `CapabilityTables`,
   `SelectionMethods`, `DataCodingByte`, `WriteBehaviour`, `CardServiceData`, `DirAtrAccess`, `HistoricalError`.
 - INS and specific status words: `Instruction` (`ALL`, `ins_codes`, `defined_in`, `from_ins`, `for_command`), `DefinedIn`,
   `InsKind`, `ins_kind`, `ins_data_is_ber_tlv`; `Specific` (`status_word`), `StatusWord::specific`,
@@ -379,3 +379,21 @@ Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-cor
 |---|---|---|
 | M158 | `FiDi::etus` multiplies without saturating | `timing_clock::an_etu_count_or_a_cwi_too_large_for_the_result_saturates` |
 | M159 | `Params::cwt_etu` shifts without the check (`11 + (1u32 << cwi)`) | the same test |
+
+### Card capabilities from two places, logical channels and ENVELOPE `C3`
+
+`M160` to `M170`, applied once each to `src/envelope.rs` (`M160` to `M163`), `src/historical.rs` (`M164` to `M166`, `M168` to `M170`) or `src/ef_atr.rs` (`M167`) by a script, `cargo test` run for the file's test (`iso7816_4` or `fcp_initial` here, `card` of `apdu-exchange` for `M168` to `M170`), the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M160 | the chaining bit is not set on a split `C3` string | `iso7816_4::a_long_data_object_is_split_under_command_chaining` |
+| M161 | a split `C3` string is accepted under any class byte | `iso7816_4::a_long_data_object_is_refused_where_there_is_no_chaining_bit` |
+| M162 | a `C2` string is chained too | `iso7816_4::the_splitter_cuts_at_255_bytes` and others |
+| M163 | the last `C3` command has the chaining bit as well | `iso7816_4::a_long_data_object_is_split_under_command_chaining` |
+| M164 | "no logical channel" is ignored | `iso7816_4::the_channel_bits_say_which_class_bytes_may_be_used` |
+| M165 | five channels take Table 2 only | the same test |
+| M166 | Table 2 only lets channel 4 through | the same test |
+| M167 | no third table is read from EF.ATR | `fcp_initial::ef_atr_states_the_software_function_tables` |
+| M168 | chaining needs both places | `card::a_capability_stated_in_either_place_is_stated` |
+| M169 | extended fields are read from the first place only | the same test |
+| M170 | the first place wins where the channel bits differ | `card::places_that_disagree_on_channels_do_not_narrow_them` |

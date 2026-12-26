@@ -10,8 +10,8 @@
 //! ([`CardServiceData`], [`SelectionMethods`], [`DataCodingByte`], [`CardCapabilities`]). Proprietary
 //! formats, country and issuer data and the content of the other data objects are not decoded.
 
-use crate::StatusWord;
 use crate::fcp::LifeCycle;
+use crate::{Class, StatusWord};
 
 /// What the first historical byte says about the format of the rest.
 ///
@@ -139,6 +139,28 @@ impl<'a> CompactObject<'a> {
 }
 
 impl CompactObject<'_> {
+    /// The software function tables of a card capabilities object (header `71` with one value byte, `72`
+    /// with two, `73` with three); `None` for another header or another length.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7.
+    #[must_use]
+    pub fn capability_tables(&self) -> Option<CapabilityTables> {
+        if self.kind() != ObjectKind::CardCapabilities {
+            return None;
+        }
+        let (first, second, third) = match *self.value {
+            [first] => (first, None, None),
+            [first, second] => (first, Some(second), None),
+            [first, second, third] => (first, Some(second), Some(third)),
+            _ => return None,
+        };
+        Some(CapabilityTables {
+            selection_methods: SelectionMethods(first),
+            data_coding: second.map(DataCodingByte),
+            capabilities: third.map(|third_table| CardCapabilities { third_table }),
+        })
+    }
+
     /// Names the object by its header.
     #[must_use]
     pub const fn kind(&self) -> ObjectKind {
@@ -264,6 +286,106 @@ impl CardCapabilities {
     #[must_use]
     pub const fn rfu_bit_set(self) -> bool {
         self.third_table & 0x20 != 0
+    }
+
+    /// Which logical channels the logical channel bits let an interface device use.
+    ///
+    /// [`ChannelSupport::BasicOnly`] when bits 5 and 4 are both clear ("no logical channel") or the maximum
+    /// number is one; [`ChannelSupport::FirstInterindustry`] for two to four channels ("only Table 2
+    /// applies"); [`ChannelSupport::FurtherInterindustry`] for five or more ("Table 3 also applies").
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.2, §8.1.1.2.7 (Table 88).
+    #[must_use]
+    pub const fn channel_support(self) -> ChannelSupport {
+        if self.channel_assignment().no_logical_channel() {
+            return ChannelSupport::BasicOnly;
+        }
+        match self.max_channels() {
+            MaxChannels::UpTo(0 | 1) => ChannelSupport::BasicOnly,
+            MaxChannels::UpTo(2..=4) => ChannelSupport::FirstInterindustry,
+            MaxChannels::UpTo(_) | MaxChannels::EightOrMore => ChannelSupport::FurtherInterindustry,
+        }
+    }
+}
+
+/// The logical channels a class byte may refer to, for a given card. Ordered from the narrowest.
+///
+/// The announced maximum is not turned into a limit on the channel number: the standard gives a number of
+/// channels and says which table applies, not which numbers within a table the card takes.
+///
+/// Source: ISO/IEC 7816-4:2005 §5.1.1.2 ("Cards not supporting the mechanism (default value) shall use only
+/// the basic channel"; four or less, "only Table 2 applies"; five or more, "Table 3 also applies").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChannelSupport {
+    /// The basic channel, number zero, only.
+    BasicOnly,
+    /// The first interindustry class bytes only (Table 2, channels 0 to 3).
+    FirstInterindustry,
+    /// The first and the further interindustry class bytes (Tables 2 and 3, channels 0 to 19).
+    FurtherInterindustry,
+}
+
+impl ChannelSupport {
+    /// Whether `cla` refers to a channel this allows. A class byte outside the two interindustry ranges
+    /// carries no channel number and is allowed.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1, §5.1.1.2.
+    #[must_use]
+    pub const fn allows(self, cla: u8) -> bool {
+        match Class::decode(cla).channel() {
+            None | Some(0) => true,
+            Some(channel) => match self {
+                Self::BasicOnly => false,
+                Self::FirstInterindustry => channel <= 3,
+                Self::FurtherInterindustry => true,
+            },
+        }
+    }
+}
+
+/// What a card states about chaining, extended fields and logical channels, taken from both places the
+/// standard allows: the historical bytes and EF.ATR.
+///
+/// Source: ISO/IEC 7816-4:2005 §5.1, §5.1.1.1, §5.1.1.2 (each names "the historical bytes (see 8.1.1) or
+/// ... EF.ATR (see 8.2.1.1)" and none gives either place precedence).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatedCapabilities {
+    /// Command chaining is stated in either place. A card supporting it "shall indicate it" in one or the
+    /// other (§5.1.1.1), so a clear bit in one does not take back a set bit in the other.
+    pub command_chaining: bool,
+    /// Extended Lc and Le fields are stated in either place: a card that states them in one "handles short
+    /// and extended length fields" (§5.1).
+    pub extended_lc_and_le: bool,
+    /// The logical channels. `None` when both places have a third software function table and the two
+    /// disagree: the standard does not say which holds, so nothing is decided here.
+    pub channels: Option<ChannelSupport>,
+}
+
+impl StatedCapabilities {
+    /// Combines the third software function table of the historical bytes and that of EF.ATR; `None` for a
+    /// place that has none. With neither, the defaults of §5.1 and §5.1.1.2: no chaining, short fields
+    /// only, the basic channel only.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1, §5.1.1.1, §5.1.1.2, §8.1.1.2.7.
+    #[must_use]
+    pub const fn from_sources(
+        historical: Option<CardCapabilities>,
+        ef_atr: Option<CardCapabilities>,
+    ) -> Self {
+        let (first, second) = match (historical, ef_atr) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) | (None, Some(a)) => (a, a),
+            (None, None) => {
+                let none = CardCapabilities { third_table: 0 };
+                (none, none)
+            }
+        };
+        let (a, b) = (first.channel_support(), second.channel_support());
+        Self {
+            command_chaining: first.command_chaining() || second.command_chaining(),
+            extended_lc_and_le: first.extended_lc_and_le() || second.extended_lc_and_le(),
+            channels: if a as u8 == b as u8 { Some(a) } else { None },
+        }
     }
 }
 
@@ -607,29 +729,9 @@ impl<'a> Historical<'a> {
     /// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7.
     #[must_use]
     pub fn capability_tables(&self) -> Option<CapabilityTables> {
-        self.objects().filter_map(Result::ok).find_map(|object| {
-            if object.kind() != ObjectKind::CardCapabilities {
-                return None;
-            }
-            match *object.value {
-                [first] => Some(CapabilityTables {
-                    selection_methods: SelectionMethods(first),
-                    data_coding: None,
-                    capabilities: None,
-                }),
-                [first, second] => Some(CapabilityTables {
-                    selection_methods: SelectionMethods(first),
-                    data_coding: Some(DataCodingByte(second)),
-                    capabilities: None,
-                }),
-                [first, second, third] => Some(CapabilityTables {
-                    selection_methods: SelectionMethods(first),
-                    data_coding: Some(DataCodingByte(second)),
-                    capabilities: Some(CardCapabilities { third_table: third }),
-                }),
-                _ => None,
-            }
-        })
+        self.objects()
+            .filter_map(Result::ok)
+            .find_map(|object| object.capability_tables())
     }
 
     /// The card service data byte (header `31`, one byte), if present.

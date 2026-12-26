@@ -49,8 +49,8 @@
 use core::fmt;
 
 use apdu_core::{
-    Command, EnvelopeKind, EnvelopeSplitter, Form, StatusWord, get_response, get_response_for,
-    reissue_with_exact_le,
+    Class, Command, EnvelopeKind, EnvelopeSplitter, Form, SHORT_MAX_LC, SHORT_MAX_LE, StatusWord,
+    get_response, get_response_for, reissue_with_exact_le,
 };
 
 use crate::policy::{Chaining, GetResponseCla, Policy, WrongLe};
@@ -82,8 +82,8 @@ pub enum GetResponseLe {
 /// The driver's rules: the exchange [`Policy`] and the one rule T=0 adds.
 ///
 /// Used from [`Policy`]: `chaining` (whether more than 255 data bytes may go by ENVELOPE), `wrong_le`,
-/// `max_get_response` and `get_response_cla`. `chain_chunk_len` and `oversize` belong to the exchange layer and are
-/// ignored here.
+/// `max_get_response`, `get_response_cla`, `short_fields_only` (no case 2E, 3E or 4E) and `channels`.
+/// `chain_chunk_len` and `oversize` belong to the exchange layer and are ignored here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct T0Options {
     /// The exchange policy; see the type's documentation for the fields that are read.
@@ -146,6 +146,13 @@ pub enum DriverError {
         /// The limit that was reached.
         limit: usize,
     },
+    /// The class byte refers to a logical channel that [`Policy::channels`] does not allow. Nothing was sent.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.2.
+    LogicalChannelNotAllowed {
+        /// The channel number in the class byte.
+        channel: u8,
+    },
     /// The output buffer cannot hold the response data received so far plus the next TPDU's.
     ResponseBufferTooSmall {
         /// Bytes needed in all.
@@ -166,6 +173,9 @@ impl fmt::Display for DriverError {
                 f,
                 "{data_len} data bytes need ENVELOPE, which the policy forbids"
             ),
+            Self::LogicalChannelNotAllowed { channel } => {
+                write!(f, "logical channel {channel} is not allowed for this card")
+            }
             Self::GetResponseLimit { limit } => {
                 write!(f, "more than {limit} GET RESPONSE commands")
             }
@@ -245,7 +255,9 @@ impl<'a> T0Driver<'a> {
     /// # Errors
     ///
     /// [`DriverError::InvalidLe`], [`DriverError::DataTooLong`], [`DriverError::ChainingNotAllowed`],
-    /// [`DriverError::Apdu`] (scratch too small), and the header errors of [`Tpdu`] (CLA `FF`, INS `6X`, `9X`).
+    /// [`DriverError::Apdu`] (scratch too small; with [`Policy::short_fields_only`], more than 255 data bytes or
+    /// an Le above 256), [`DriverError::LogicalChannelNotAllowed`], and the header errors of [`Tpdu`] (CLA `FF`,
+    /// INS `6X`, `9X`).
     pub fn new(
         command: Command<'a>,
         options: T0Options,
@@ -259,6 +271,27 @@ impl<'a> T0Driver<'a> {
         let nc = command.data.len();
         if nc > MAX_NC {
             return Err(DriverError::DataTooLong(nc));
+        }
+        if options.policy.short_fields_only {
+            // Cases 2E, 3E and 4E (§12.1.3) are for cards that state extended Lc and Le.
+            if nc > SHORT_MAX_LC {
+                return Err(DriverError::Apdu(apdu_core::Error::DataTooLong {
+                    len: nc,
+                    max: SHORT_MAX_LC,
+                }));
+            }
+            if let Some(le) = command.le {
+                if le > SHORT_MAX_LE {
+                    return Err(DriverError::Apdu(apdu_core::Error::LeOutOfRange {
+                        le,
+                        max: SHORT_MAX_LE,
+                    }));
+                }
+            }
+        }
+        if !options.policy.channels.allows(command.cla) {
+            let channel = Class::decode(command.cla).channel().unwrap_or(0);
+            return Err(DriverError::LogicalChannelNotAllowed { channel });
         }
         let mut driver = Self {
             opts: options,
@@ -290,7 +323,8 @@ impl<'a> T0Driver<'a> {
                 .map_err(DriverError::Apdu)?;
             let bytes: &'a [u8] = scratch;
             let mut splitter =
-                EnvelopeSplitter::new(command.cla, EnvelopeKind::CommandApdu, &bytes[..n]);
+                EnvelopeSplitter::new(command.cla, EnvelopeKind::CommandApdu, &bytes[..n])
+                    .map_err(DriverError::Apdu)?;
             let first = splitter.next();
             driver.envelopes = Some(splitter);
             if let Some(env) = first {

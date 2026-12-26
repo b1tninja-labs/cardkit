@@ -1,7 +1,7 @@
 //! The ENVELOPE command: carrying a command APDU, or a BER-TLV data object, in the data fields of
 //! several commands.
 
-use crate::{Command, Error};
+use crate::{Command, Error, try_set_chaining};
 
 /// INS of ENVELOPE carrying [part of] a command APDU, `C2`.
 ///
@@ -63,8 +63,19 @@ pub const fn envelope(cla: u8, kind: EnvelopeKind, data: &[u8]) -> Command<'_> {
 /// Splits a byte string, normally an encoded command APDU, into ENVELOPE commands.
 ///
 /// Every command carries `segment_len` bytes except the last, which carries the rest (1 to
-/// `segment_len`). An empty input yields one command with no data. The commands are in order and
-/// all have the same CLA; the Le of each is absent.
+/// `segment_len`). An empty input yields one command with no data. The commands are in order; the
+/// Le of each is absent.
+///
+/// The CLA is the caller's on every command of [`EnvelopeKind::CommandApdu`] (INS `C2`, even, so
+/// nothing is asked of a data field by itself). A [`EnvelopeKind::BerTlv`] string (INS `C3`, odd)
+/// that needs more than one command is sent under command chaining: an unchained command of an odd
+/// INS has a BER-TLV data field (ISO/IEC 7816-4:2005 §5.1.2), which a piece of an object is not, and
+/// only chaining may split data objects, the data fields together being BER-TLV. Every command but
+/// the last then has bit 5 of CLA set (§5.1.1.1) and the last has the caller's CLA as given, so a
+/// caller whose string is itself part of a longer chain sets the bit. The constructors refuse such
+/// a string under a class byte outside the interindustry class. Whether the card supports command
+/// chaining is for the caller to check (§5.1.1.1: it says so in its historical bytes or EF.ATR),
+/// and so is each response before the last (`9000`).
 ///
 /// Source: ISO/IEC 7816-3:2006 §12.2.7 (case 3E.2) and §12.2.8 (case 4E.2): a command APDU with
 /// Nc above 255 is split into segments of less than 256 bytes sent in the data fields of
@@ -85,22 +96,20 @@ pub struct EnvelopeSplitter<'a> {
 
 impl<'a> EnvelopeSplitter<'a> {
     /// A splitter with segments of [`MAX_SEGMENT_LEN`] bytes.
-    #[must_use]
-    pub const fn new(cla: u8, kind: EnvelopeKind, bytes: &'a [u8]) -> Self {
-        Self {
-            cla,
-            kind,
-            rest: bytes,
-            segment_len: MAX_SEGMENT_LEN,
-            finished: false,
-        }
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ChainingClass`] for a BER-TLV string above 255 bytes under a non-interindustry CLA.
+    pub const fn new(cla: u8, kind: EnvelopeKind, bytes: &'a [u8]) -> Result<Self, Error> {
+        Self::with_segment_len(cla, kind, bytes, MAX_SEGMENT_LEN)
     }
 
     /// A splitter with segments of `segment_len` bytes, 1..=[`MAX_SEGMENT_LEN`].
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidChunkLen`] for 0 or more than 255.
+    /// [`Error::InvalidChunkLen`] for 0 or more than 255; [`Error::ChainingClass`] for a BER-TLV string
+    /// longer than `segment_len` under a non-interindustry CLA.
     pub const fn with_segment_len(
         cla: u8,
         kind: EnvelopeKind,
@@ -110,9 +119,18 @@ impl<'a> EnvelopeSplitter<'a> {
         if segment_len == 0 || segment_len > MAX_SEGMENT_LEN {
             return Err(Error::InvalidChunkLen { len: segment_len });
         }
+        if matches!(kind, EnvelopeKind::BerTlv)
+            && bytes.len() > segment_len
+            && try_set_chaining(cla).is_none()
+        {
+            return Err(Error::ChainingClass { cla });
+        }
         Ok(Self {
+            cla,
+            kind,
+            rest: bytes,
             segment_len,
-            ..Self::new(cla, kind, bytes)
+            finished: false,
         })
     }
 }
@@ -128,7 +146,14 @@ impl<'a> Iterator for EnvelopeSplitter<'a> {
         let (segment, rest) = self.rest.split_at(take);
         self.rest = rest;
         self.finished = rest.is_empty();
-        Some(envelope(self.cla, self.kind, segment))
+        let cla = match self.kind {
+            EnvelopeKind::BerTlv if !self.finished => {
+                // The constructor refused every class without a chaining bit.
+                try_set_chaining(self.cla).unwrap_or(self.cla)
+            }
+            _ => self.cla,
+        };
+        Some(envelope(cla, self.kind, segment))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
