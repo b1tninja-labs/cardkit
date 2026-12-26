@@ -663,6 +663,15 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         Ok(reply.data_len)
     }
 
+    /// One `PC_to_RDR_Secure` at TPDU level (`bBWI` and `wLevelParameter` 0) and the length of
+    /// the answer, the bytes being [`data`](Self::data). The caller has checked that `operation`
+    /// fits one message. CCID 1.1 §6.1.11.
+    pub(crate) fn secure_tpdu(&mut self, operation: &[u8]) -> Result<usize, Error<U::Error>> {
+        Ok(self
+            .block(Block::Secure, LEVEL_BEGINS_AND_ENDS, operation)?
+            .data_len)
+    }
+
     /// The first `len` data bytes of the message in the scratch buffer.
     pub(crate) fn data(&self, len: usize) -> &[u8] {
         &self.scratch[HEADER_LEN..HEADER_LEN + len]

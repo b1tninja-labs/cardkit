@@ -493,3 +493,96 @@ fn the_ifsd_offer_is_limited_by_dwmaxifsd_and_zero_keeps_the_initial_value() {
         assert_eq!(t1.ifsd_offer(), offer, "dwMaxIFSD {max_ifsd}");
     }
 }
+
+/// The IFS exchange, SELECT, and the replies of a card that then keeps sending `request`.
+fn flood(request: (u8, &[u8]), answer: (u8, &[u8])) -> Vec<Step> {
+    let [a, b] = ifs(0);
+    vec![
+        a,
+        b,
+        out(1, 0, &block(0x00, &SELECT)),
+        card(1, &block(request.0, request.1)),
+        out(2, 0, &block(answer.0, answer.1)),
+        card(2, &block(request.0, request.1)),
+    ]
+}
+
+#[test]
+fn a_card_that_asks_for_an_abortion_or_an_ifs_for_ever_is_bounded() {
+    let abort: (u8, &[u8], u8) = (0xC2, &[], 0xE2);
+    let ifs_request: (u8, &[u8], u8) = (0xC1, &[0xFE], 0xE1);
+    for (pcb, inf, answer) in [abort, ifs_request] {
+        let mut scratch = [0u8; 271];
+        let mut reader = Reader::new(
+            Script::new(flood((pcb, inf), (answer, inf))),
+            info(),
+            &mut scratch,
+        );
+        reader.set_max_time_extensions(1);
+        let mut t1 = T1Reader::new(reader, Params::DEFAULT).unwrap();
+        assert_eq!(
+            send(&mut t1, &SELECT),
+            Err(Error::TimeExtensionLimit { limit: 1 })
+        );
+        t1.into_reader().into_usb().finish();
+    }
+}
+
+#[test]
+fn a_chain_without_end_after_an_abortion_is_bounded() {
+    let [a, b] = ifs(0);
+    let inf = [0x01; 254];
+    let mut steps = vec![
+        a,
+        b,
+        out(1, 0, &block(0x00, &SELECT)),
+        card(1, &block(0x20, &inf)),
+        out(2, 0, &block(0x90, &[])),
+        card(2, &block(0xC2, &[])),
+        out(3, 0, &block(0xE2, &[])),
+    ];
+    // 259 blocks of 254 bytes pass 65 538; the last one is not acknowledged
+    let mut seq = 3u8;
+    for i in 1..259u32 {
+        let odd = i % 2 == 1;
+        steps.push(card(seq, &block(if odd { 0x60 } else { 0x20 }, &inf)));
+        if i < 258 {
+            seq = seq.wrapping_add(1);
+            steps.push(out(seq, 0, &block(if odd { 0x80 } else { 0x90 }, &[])));
+        }
+    }
+    run(steps, Params::DEFAULT, |t1| {
+        assert_eq!(
+            send(t1, &SELECT),
+            Err(Error::ResponseTooLarge {
+                needed: 259 * 254,
+                capacity: 65_538
+            })
+        );
+    });
+}
+
+#[test]
+fn an_abortion_by_the_card_needs_no_resynchronisation() {
+    // ISO/IEC 7816-3:2006 Annex A scenario 26, then the next command.
+    let [a, b] = ifs(0);
+    run(
+        vec![
+            a,
+            b,
+            out(1, 0, &block(0x00, &SELECT)),
+            card(1, &block(0x20, &[0x09])),
+            out(2, 0, &block(0x90, &[])),
+            card(2, &block(0xC2, &[])),
+            out(3, 0, &block(0xE2, &[])),
+            card(3, &block(0x40, &[0x6F, 0x00])),
+            out(4, 0, &block(0x40, &SELECT)),
+            card(4, &block(0x00, &[0x90, 0x00])),
+        ],
+        Params::DEFAULT,
+        |t1| {
+            assert_eq!(send(t1, &SELECT), Err(Error::T1(T1Error::Aborted)));
+            assert_eq!(send(t1, &SELECT), Ok(vec![0x90, 0x00]));
+        },
+    );
+}

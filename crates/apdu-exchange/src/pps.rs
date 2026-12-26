@@ -11,7 +11,7 @@
 use core::fmt;
 
 use apdu_core::{
-    Atr, ClockCycles, ExchangeError, FiDi, MAX_PPS_LEN, Negotiated, PPSS, Pps, PpsError,
+    Atr, ClockCycles, ExchangeError, FiDi, FiDiError, MAX_PPS_LEN, Negotiated, PPSS, Pps, PpsError,
 };
 
 /// `WT` during the PPS exchange, in etu.
@@ -86,6 +86,32 @@ pub enum PpsExchangeError {
     ///
     /// Source: ISO/IEC 7816-3:2006 §6.3.1.
     SpecificMode,
+    /// The request proposes a type `T` the Answer-to-Reset does not offer, or `T=15`, which is not a
+    /// transmission protocol.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.2.3.
+    NotOffered {
+        /// The type proposed.
+        t: u8,
+    },
+    /// `PPS1` of the request holds a reserved value.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3, §9.2.
+    Pps1(FiDiError),
+    /// The request has `PPS1` and `TA1` holds a reserved value, so the range `PPS1` must lie in is
+    /// not known.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §8.3, §9.2.
+    Ta1(FiDiError),
+    /// `F` of `PPS1` is above `Fi`, or `D` of `PPS1` is above `Di`.
+    ///
+    /// Source: ISO/IEC 7816-3:2006 §9.2.
+    Pps1OutOfRange {
+        /// The byte proposed.
+        pps1: u8,
+        /// `F` and `D` the card indicates, encoded as `TA1`.
+        indicated: u8,
+    },
     /// `tx` cannot hold the request.
     BufferTooSmall {
         /// Bytes of the request.
@@ -101,6 +127,13 @@ impl fmt::Display for PpsExchangeError {
             Self::Busy => f.write_str("the PPS exchange is already running"),
             Self::NoExchange => f.write_str("no PPS exchange is running"),
             Self::SpecificMode => f.write_str("the card is in specific mode"),
+            Self::NotOffered { t } => write!(f, "the card does not offer protocol T={t}"),
+            Self::Pps1(e) => write!(f, "PPS1 of the request: {e}"),
+            Self::Ta1(e) => write!(f, "TA1 of the card: {e}"),
+            Self::Pps1OutOfRange { pps1, indicated } => write!(
+                f,
+                "PPS1 {pps1:#04x} is beyond what the card indicates ({indicated:#04x})"
+            ),
             Self::BufferTooSmall { needed, available } => {
                 write!(f, "PPS request of {needed} bytes does not fit {available}")
             }
@@ -139,18 +172,46 @@ impl PpsExchange {
         }
     }
 
-    /// As [`PpsExchange::new`], refused when the card's Answer-to-Reset puts it in specific mode.
+    /// As [`PpsExchange::new`], refused when the card's Answer-to-Reset does not allow `request`.
+    ///
+    /// The type proposed must be one the card offers ([`Atr::protocols`]; `T=15` never is one).
+    /// With `PPS1`, `F` must lie from `Fd` to `Fi` and `D` from `Dd` to `Di`, the values of `TA1`
+    /// or, without `TA1`, the defaults. The range is taken over the values of `F` and `D`, which is
+    /// what §9.2 names, not over their codes: the codes of Tables 7 and 8 are not in the order of
+    /// the values. No decodable value is below `Fd` = 372 or `Dd` = 1, so only the upper bounds are
+    /// compared. Without `PPS1`, `TA1` is not read.
+    ///
+    /// §8.2.3 and §9.2 say what is offered and what the request proposes; that a request for
+    /// another type is refused before it is sent is this crate's rule.
     ///
     /// # Errors
     ///
-    /// [`PpsExchangeError::SpecificMode`] when `TA2` is present.
+    /// The first that applies of [`PpsExchangeError::SpecificMode`] (`TA2` present),
+    /// [`PpsExchangeError::NotOffered`], [`PpsExchangeError::Pps1`], [`PpsExchangeError::Ta1`] and
+    /// [`PpsExchangeError::Pps1OutOfRange`].
     ///
-    /// Source: ISO/IEC 7816-3:2006 §6.3.1.
+    /// Source: ISO/IEC 7816-3:2006 §6.3.1, §8.2.3, §8.3, §9.2.
     pub fn for_atr(atr: &Atr<'_>, request: Pps) -> Result<Self, PpsExchangeError> {
-        match atr.specific_mode() {
-            Some(_) => Err(PpsExchangeError::SpecificMode),
-            None => Ok(Self::new(request)),
+        if atr.specific_mode().is_some() {
+            return Err(PpsExchangeError::SpecificMode);
         }
+        let t = request.protocol();
+        if t == 15 || !atr.protocols().contains(t) {
+            return Err(PpsExchangeError::NotOffered { t });
+        }
+        if let Some(pps1) = request.pps1() {
+            let proposed = request.fi_di().map_err(PpsExchangeError::Pps1)?;
+            let indicated = atr.fi_di().map_err(PpsExchangeError::Ta1)?;
+            if proposed.fi.value() > indicated.fi.value()
+                || proposed.di.value() > indicated.di.value()
+            {
+                return Err(PpsExchangeError::Pps1OutOfRange {
+                    pps1,
+                    indicated: indicated.to_byte(),
+                });
+            }
+        }
+        Ok(Self::new(request))
     }
 
     /// Advances the exchange by one event. `tx` is written by [`PpsEvent::Start`] only and needs at most

@@ -23,9 +23,10 @@
 //!   structure from a parsed ATR and send it unless the reader negotiates by itself.
 //!
 //! [`Reader`] exchanges APDUs at the short and extended APDU levels. A TPDU level reader
-//! ([`ReaderInfo::from_tpdu_configuration`]) is driven for a T=1 card by [`T1Reader`], which runs
-//! the engine of [`apdu_exchange::t1`] over `XfrBlock`. T=0 TPDU readers and character level
-//! readers are not supported (ISO/IEC 7816-3:2006 clause 10).
+//! ([`ReaderInfo::from_tpdu_configuration`]) is driven for a T=0 card by [`T0Reader`], which maps
+//! each APDU onto TPDUs with [`apdu_exchange::t0_driver`], and for a T=1 card by [`T1Reader`],
+//! which runs the engine of [`apdu_exchange::t1`]; [`Reader::negotiate_pps`] performs the PPS
+//! such a reader may leave to the host. Character level readers are not supported.
 //!
 //! [`Reader`] refuses ICCD devices with [`SetupError::IccdInterface`]; they have their own types
 //! (USB-ICC ICCD Rev 1.0, cited `ICCD 1.0 §x`): [`IccdReader`] over the bulk pipes and
@@ -41,9 +42,11 @@ mod error;
 mod iccd;
 mod iccd_control;
 mod info;
+mod pps;
 mod queue;
 mod reader;
 mod slots;
+mod t0_reader;
 mod t1_reader;
 
 pub use atr_params::{AtrParametersError, FiDiChoice, parameters_from_atr, select_protocol};
@@ -54,9 +57,11 @@ pub use iccd_control::{
     DEFAULT_MAX_POLLS, IccdControl, IccdControlInfo, IccdError, IccdSlotStatus, IccdVersion,
 };
 pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
+pub use pps::PpsOutcome;
 pub use reader::{
     AtrParametersOutcome, Completed, DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader,
     SlotReport,
 };
 pub use slots::{ChangedSlots, SlotEvent, SlotTracker};
+pub use t0_reader::T0Reader;
 pub use t1_reader::T1Reader;

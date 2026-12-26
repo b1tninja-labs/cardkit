@@ -24,8 +24,8 @@ pub struct Capabilities {
     ///
     /// Source: CCID 1.1 §3.2.2 and §5.1 (`dwFeatures` extended APDU level); the encoding is
     /// ISO/IEC 7816-4:2005 §5.1 and ISO/IEC 7816-3:2006 §12.1.3, implemented by `apdu-core`. The standard allows extended fields
-    /// only for a card that states the capability (historical bytes or EF.ATR); that card
-    /// capability is not checked here, only the transport's.
+    /// only for a card that states the capability (historical bytes or EF.ATR); that is not the
+    /// transport's to know, see [`Policy::for_card`](crate::Policy::for_card).
     pub extended: bool,
     /// Whether the reader itself resolves `61xx` (GET RESPONSE) and `6Cxx` (wrong Le), so the
     /// host must NOT repeat it.

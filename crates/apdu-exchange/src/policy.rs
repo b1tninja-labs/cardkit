@@ -1,5 +1,7 @@
 //! What the caller allows the exchange to do.
 
+use apdu_core::CardCapabilities;
+
 /// Whether a command whose data does not fit one APDU may be sent as a chain.
 ///
 /// Source: SP 800-73-5 Part 2 Table 2 and §3 (only commands marked "Yes" in the Command Chaining
@@ -112,8 +114,8 @@ pub struct Policy {
     /// APDU on the transport is still sent as one, short if it fits, else extended.
     ///
     /// Source: ISO/IEC 7816-4:2005 §5.1 (extended Lc and Le, for a card that states the capability
-    /// in the third software function table, Table 88, in its historical bytes or EF.ATR; this
-    /// crate does not read it) and §5.1.1.1 (chaining; read 2026-12-15: it says nothing of the
+    /// in the third software function table, Table 88, in its historical bytes or EF.ATR; see
+    /// [`Policy::for_card`]) and §5.1.1.1 (chaining; read 2026-12-15: it says nothing of the
     /// length of a chunk and does not forbid the extended form in a chain); ISO/IEC 7816-3:2006
     /// §12.1.3 (cases 3E and 4E). The chunk limit is this crate's policy, not the standard's.
     /// SP 800-73-5 Part 2 never mentions extended length, so the PIV default stays at 255.
@@ -136,6 +138,16 @@ pub struct Policy {
     /// Source: ISO/IEC 7816-4:2005 §7.6.2 (ENVELOPE, INS `C2`; Table 82 is read only by position,
     /// its columns are scrambled by the extraction); ISO/IEC 7816-3:2006 §12.2.7, §12.2.8.
     pub oversize: Oversize,
+    /// Send only short length fields, whatever the transport takes: `exchange` then behaves as if
+    /// [`Capabilities::extended`](crate::Capabilities::extended) were false. Default `false`.
+    ///
+    /// Read by [`exchange`](crate::exchange) only; [`t0_driver`](crate::t0_driver) sends what the
+    /// command it is given asks for. It does not restrict [`Oversize::Envelope`], whose segments are
+    /// short APDUs that carry an extended one ([`Policy::for_card`] does).
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1 (a card that does not state extended Lc and Le "handles only
+    /// short length fields").
+    pub short_fields_only: bool,
 }
 
 impl Policy {
@@ -148,6 +160,7 @@ impl Policy {
         get_response_cla: GetResponseCla::FollowCommand,
         chain_chunk_len: DEFAULT_CHAIN_CHUNK_LEN,
         oversize: Oversize::Chain,
+        short_fields_only: false,
     };
 
     /// The same policy with another chaining rule.
@@ -182,6 +195,46 @@ impl Policy {
     #[must_use]
     pub const fn with_chain_chunk_len(mut self, chain_chunk_len: usize) -> Self {
         self.chain_chunk_len = chain_chunk_len;
+        self
+    }
+
+    /// The same policy restricted to short length fields or not. See
+    /// [`Policy::short_fields_only`].
+    #[must_use]
+    pub const fn with_short_fields_only(mut self, short_fields_only: bool) -> Self {
+        self.short_fields_only = short_fields_only;
+        self
+    }
+
+    /// The same policy narrowed to what a card states in its third software function table, for
+    /// example `Historical::parse(atr.historical_bytes())?.card_capabilities()`. Nothing is widened,
+    /// and nothing applies this unless the caller does: [`Policy::DEFAULT`] does not read the card.
+    ///
+    /// * No extended Lc and Le: [`short_fields_only`](Self::short_fields_only), and
+    ///   [`Oversize::Envelope`] becomes [`Oversize::Chain`], because what ENVELOPE carries here is an
+    ///   extended APDU (ISO/IEC 7816-3:2006 §12.1.3: cases 2E, 3E and 4E apply to cards stating the
+    ///   capability).
+    /// * No command chaining, and the oversize mechanism (after the rule above) is
+    ///   [`Oversize::Chain`]: [`Chaining::Never`]. With [`Oversize::Envelope`] the chaining rule is
+    ///   left alone, ENVELOPE not being command chaining. [`t0_driver`](crate::t0_driver) reads
+    ///   [`chaining`](Self::chaining) as its permission for ENVELOPE, so a caller of it sets
+    ///   [`Oversize::Envelope`] before calling this.
+    ///
+    /// A card that states nothing (no such table) supports neither: pass `third_table: 0` to hold it
+    /// to that. Real cards may chain without saying so (SP 800-73-5 Part 2 Table 2 requires it of
+    /// PIV commands without reference to the historical bytes), so what to do when the table is
+    /// absent is the caller's choice. The logical channel bits are not read.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1, §5.1.1.1, §8.1.1.2.7 Table 88.
+    #[must_use]
+    pub const fn for_card(mut self, card: CardCapabilities) -> Self {
+        if !card.extended_lc_and_le() {
+            self.short_fields_only = true;
+            self.oversize = Oversize::Chain;
+        }
+        if !card.command_chaining() && matches!(self.oversize, Oversize::Chain) {
+            self.chaining = Chaining::Never;
+        }
         self
     }
 
