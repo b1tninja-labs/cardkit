@@ -1,13 +1,20 @@
 //! ICCD over control transfers, versions A and B. ICCD 1.0 §6.2.
 //!
-//! Self-contained: it uses no CCID message and only the [`UsbClassControl`] pipe.
+//! It uses the [`UsbClassControl`] pipe, and for version B optionally [`UsbClassInterrupt`],
+//! whose one message is CCID's `NotifySlotChange`.
 
 use core::fmt;
 
 use apdu_exchange::{Capabilities, Transmit};
-use usb_descriptors::{Configuration, ExchangeLevel, SmartCardKind, classify};
+use ccid_proto::Interrupt;
+use usb_descriptors::{
+    Configuration, Direction, ExchangeLevel, SmartCardKind, TransferType, classify,
+};
 
-use crate::{ApduLevel, SetupError, UsbClassControl};
+use crate::iccd::presence;
+use crate::{
+    ApduLevel, EndpointInfo, IccdPresence, SetupError, UsbClassControl, UsbClassInterrupt,
+};
 
 /// The default bound on busy (version A) or polling (version B) answers per wait. The bound is
 /// this crate's; ICCD 1.0 Table 6.2-7 leaves the time-out to the driver and says it should not be
@@ -81,6 +88,9 @@ pub struct IccdControlInfo {
     /// `dwMaxCCIDMessageLength`: for control transfers the largest data stage, with no header
     /// (261 to 65544). ICCD 1.0 §5.1.
     pub max_message_length: u32,
+    /// The Interrupt-IN endpoint of a version B device that has one; `None` for version A.
+    /// ICCD 1.0 §5.2.3, Table 5.2-1.
+    pub interrupt_in: Option<EndpointInfo>,
 }
 
 impl IccdControlInfo {
@@ -113,7 +123,19 @@ impl IccdControlInfo {
             if max_message_length < MIN_MESSAGE {
                 return Err(SetupError::MaxMessageLengthTooSmall(max_message_length));
             }
+            let mut interrupt_in = None;
+            for endpoint in view.endpoints() {
+                let e = endpoint.map_err(SetupError::Descriptor)?;
+                if version == IccdVersion::B
+                    && e.direction() == Direction::In
+                    && e.transfer_type() == TransferType::Interrupt
+                {
+                    interrupt_in = Some(EndpointInfo::from_descriptor(&e));
+                    break;
+                }
+            }
             return Ok(Self {
+                interrupt_in,
                 version,
                 interface_number: view.interface.number(),
                 level,
@@ -192,8 +214,10 @@ pub enum IccdError<E> {
         /// The bound.
         limit: u32,
     },
-    /// `SLOT_STATUS` exists in version B only.
+    /// `SLOT_STATUS` and the Interrupt-IN pipe exist in version B only.
     NotInVersionA,
+    /// The Interrupt-IN message is not a whole `NotifySlotChange`. ICCD 1.0 §6.3.1.
+    Interrupt(ccid_proto::Error),
 }
 
 impl<E: fmt::Display> fmt::Display for IccdError<E> {
@@ -221,7 +245,8 @@ impl<E: fmt::Display> fmt::Display for IccdError<E> {
                 write!(f, "failed: bStatus {status:02X}h, bError {error:02X}h")
             }
             Self::PollLimit { limit } => write!(f, "still busy after {limit} polls"),
-            Self::NotInVersionA => f.write_str("SLOT_STATUS is a version B request"),
+            Self::NotInVersionA => f.write_str("version A has no such request or pipe"),
+            Self::Interrupt(e) => write!(f, "malformed Interrupt-IN message: {e}"),
         }
     }
 }
@@ -561,6 +586,41 @@ impl<'b, U: UsbClassControl> IccdControl<'b, U> {
             continuing = true;
             self.xfr_block(LEVEL_RESPONSE_WANTED, &[])?;
         }
+    }
+}
+
+impl<U: UsbClassInterrupt> IccdControl<'_, U> {
+    /// Version B: reads one Interrupt-IN message, the virtual insertion or removal of the ICC,
+    /// or `None` when nothing arrived. The pipe is optional
+    /// ([`IccdControlInfo::interrupt_in`]). Nothing is remembered between calls. ICCD 1.0
+    /// §5.2.3, §6.3.
+    ///
+    /// # Errors
+    ///
+    /// [`IccdError::NotInVersionA`] for a version A device (nothing is read),
+    /// [`IccdError::TransportLength`] for an overlong count, [`IccdError::Interrupt`] for a
+    /// message that is not a whole `NotifySlotChange`; otherwise the backend's.
+    pub fn poll_presence(&mut self) -> Result<Option<IccdPresence>, IccdError<U::Error>> {
+        if self.info.version == IccdVersion::A {
+            return Err(IccdError::NotInVersionA);
+        }
+        // the message is two bytes; the room is for a device that pads its packet
+        let mut buf = [0u8; 64];
+        let Some(n) = self
+            .usb
+            .class_interrupt_in(&mut buf)
+            .map_err(IccdError::Transport)?
+        else {
+            return Ok(None);
+        };
+        let bytes = buf.get(..n).ok_or(IccdError::TransportLength {
+            reported: n,
+            capacity: buf.len(),
+        })?;
+        Interrupt::parse(bytes)
+            .and_then(|message| presence(&message))
+            .map(Some)
+            .map_err(IccdError::Interrupt)
     }
 }
 

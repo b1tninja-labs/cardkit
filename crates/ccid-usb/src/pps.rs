@@ -12,6 +12,20 @@ use crate::{
 /// `bmFindexDindex` of `Fd` and `Dd`. ISO/IEC 7816-3:2006 §8.3.
 const DEFAULT_FINDEX_DINDEX: u8 = 0x11;
 
+/// The lowest clock frequency a card may be given, in kHz. ISO/IEC 7816-3:2006 §5.2.3.
+const MIN_CLOCK_KHZ: u32 = 1_000;
+
+/// Whether one of the reader's clocks can run `pair`: the clock lies between 1 MHz and the card's
+/// `f (max.)` (ISO/IEC 7816-3:2006 §5.2.3, §8.3 Table 7) and the data rate it gives, `f * D / F`
+/// (§7.1; CCID 1.1 §1.2), rounded down, is not above the reader's highest.
+fn reader_can_run(pair: FiDi, clocks_khz: &[u32], max_rate_bps: u32) -> bool {
+    clocks_khz.iter().any(|&f| {
+        // f (max.) is 20 MHz at most, so the product in hertz fits 32 bits
+        (MIN_CLOCK_KHZ..=pair.fi.f_max_khz()).contains(&f)
+            && pair.bit_rate(f * 1_000) <= max_rate_bps
+    })
+}
+
 /// What [`Reader::negotiate_pps`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PpsOutcome {
@@ -22,6 +36,12 @@ pub enum PpsOutcome {
     /// protocol and `Fd`, `Dd`. Nothing was sent; [`Reader::set_parameters_from_atr`] gives the
     /// reader its parameters. ISO/IEC 7816-3:2006 §6.3.1.
     NotNeeded,
+    /// The reader cannot run the `Fi`, `Di` that `TA1` indicates (see
+    /// [`Reader::negotiate_pps_within`]) and no PPS is due otherwise, so nothing was sent: the
+    /// card stays at `Fd`, `Dd`. Give the reader its parameters with
+    /// [`Reader::set_parameters_from_atr`] and [`FiDiChoice::Default`]; [`FiDiChoice::Indicated`]
+    /// would tell it the values it cannot run. ISO/IEC 7816-3:2006 §6.3.1, §9.2.
+    BeyondReader,
     /// The card accepted the PPS and the reader the parameters.
     Negotiated {
         /// The protocol type `T`.
@@ -43,21 +63,53 @@ impl<U: UsbBulk> Reader<'_, U> {
     /// Call it right after [`power_on`](Self::power_on), before any other exchange with the card.
     /// `protocol` is the type `T` to ask for, 0 or 1; `None` is the first one the card offers.
     /// `fi_di` [`FiDiChoice::Indicated`] proposes `TA1` in `PPS1`, [`FiDiChoice::Default`] sends
-    /// no `PPS1`.
-    ///
-    /// A failed exchange is [`Error::Pps`]; ISO/IEC 7816-3:2006 §9.1 then has the card
-    /// deactivated, which is the caller's ([`power_off`](Self::power_off)).
+    /// no `PPS1`. This is [`negotiate_pps_within`](Self::negotiate_pps_within) with the clocks
+    /// and data rate of the class descriptor.
     ///
     /// # Errors
     ///
-    /// [`Error::AtrParameters`] (nothing sent) for a protocol the card or the reader lacks or an
-    /// ATR that gives no structure; [`Error::Pps`]; [`Error::ParametersRefused`]; otherwise see
-    /// [`Error`].
+    /// As [`negotiate_pps_within`](Self::negotiate_pps_within).
     pub fn negotiate_pps(
         &mut self,
         atr: &Atr<'_>,
         protocol: Option<u8>,
         fi_di: FiDiChoice,
+    ) -> Result<PpsOutcome, Error<U::Error>> {
+        self.negotiate_pps_within(atr, protocol, fi_di, &[], &[])
+    }
+
+    /// [`negotiate_pps`](Self::negotiate_pps) judged against the clock frequencies (kHz) and data
+    /// rates (bps) the reader lists, as [`clock_frequencies_khz`](Self::clock_frequencies_khz)
+    /// and [`data_rates_bps`](Self::data_rates_bps) return them (CCID 1.1 §5.3.2, §5.3.3).
+    ///
+    /// `TA1` is proposed only when some clock lies between 1 MHz and the card's `f (max.)`
+    /// (ISO/IEC 7816-3:2006 §5.2.3, §8.3) and gives a data rate `f * D / F` no higher than the
+    /// reader's highest. Otherwise the request carries no `PPS1`, which proposes `Fd`, `Dd`
+    /// (§9.2), or, when no PPS is then due, the result is [`PpsOutcome::BeyondReader`]. No lower
+    /// `Fi`, `Di` between the two is looked for.
+    ///
+    /// An empty `clocks_khz` stands for `dwDefaultClock` and `dwMaximumClock`, an empty
+    /// `data_rates_bps` for `dwMaxDataRate` (CCID 1.1 §5.1). Only the highest rate of the list
+    /// is compared: CCID 1.1 gives no tolerance for matching a listed rate, and its kHz and bps
+    /// are whole numbers, so membership is not asked. The comparison is exact too, so a clock
+    /// rounded up to whole kHz can put a rate just above the reader's highest.
+    ///
+    /// A failed exchange (ISO/IEC 7816-3:2006 §9.1: no response, an erroneous or an unsuccessful
+    /// one) deactivates the card with `PC_to_RDR_IccPowerOff`, as §9.1 requires, and is
+    /// [`Error::Pps`]. Power the card on again to use it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AtrParameters`] (nothing sent) for a protocol the card or the reader lacks or an
+    /// ATR that gives no structure; [`Error::Pps`], or the error of the `IccPowerOff` when that
+    /// fails too; [`Error::ParametersRefused`]; otherwise see [`Error`].
+    pub fn negotiate_pps_within(
+        &mut self,
+        atr: &Atr<'_>,
+        protocol: Option<u8>,
+        fi_di: FiDiChoice,
+        clocks_khz: &[u32],
+        data_rates_bps: &[u32],
     ) -> Result<PpsOutcome, Error<U::Error>> {
         let features = self.info().features;
         if self.info().level != ApduLevel::Tpdu
@@ -85,16 +137,33 @@ impl<U: UsbBulk> Reader<'_, U> {
         }) {
             return refused(AtrParametersError::ProtocolNotSupportedByReader { t });
         }
+        let mut beyond = false;
         let pps1 = match fi_di {
             FiDiChoice::Default => None,
             FiDiChoice::Indicated => {
-                atr.fi_di()
+                let indicated = atr
+                    .fi_di()
                     .map_err(|e| Error::AtrParameters(AtrParametersError::ReservedFiDi(e)))?;
-                atr.ta1().filter(|&ta1| ta1 != DEFAULT_FINDEX_DINDEX)
+                let wanted = atr.ta1().filter(|&ta1| ta1 != DEFAULT_FINDEX_DINDEX);
+                let info = self.info();
+                let described = [info.default_clock_khz, info.max_clock_khz];
+                let clocks = if clocks_khz.is_empty() {
+                    &described[..]
+                } else {
+                    clocks_khz
+                };
+                let max_rate = data_rates_bps.iter().copied().max();
+                let max_rate = max_rate.unwrap_or(info.max_data_rate_bps);
+                beyond = wanted.is_some() && !reader_can_run(indicated, clocks, max_rate);
+                wanted.filter(|_| !beyond)
             }
         };
         if pps1.is_none() && t == atr.first_protocol() {
-            return Ok(PpsOutcome::NotNeeded);
+            return Ok(if beyond {
+                PpsOutcome::BeyondReader
+            } else {
+                PpsOutcome::NotNeeded
+            });
         }
         // derived before anything is sent, so an ATR that gives no structure sends nothing
         let mut sent = parameters_from_atr(atr, t, FiDiChoice::Default, features.clock_stop())
@@ -102,7 +171,14 @@ impl<U: UsbBulk> Reader<'_, U> {
         // t is 0 or 1
         let request =
             Pps::new(t, pps1, None, None).map_err(|e| Error::Pps(PpsFailure::Erroneous(e)))?;
-        let negotiated = self.pps_exchange(request)?;
+        let negotiated = match self.pps_exchange(request) {
+            // §9.1: "the interface device shall perform a deactivation"
+            Err(Error::Pps(why)) => {
+                self.power_off()?;
+                return Err(Error::Pps(why));
+            }
+            other => other?,
+        };
         // PPS1 of an accepted response is the request's or absent, which is Fd and Dd (§9.3)
         let findex_dindex = match pps1 {
             Some(pps1) if negotiated != FiDi::DEFAULT => pps1,

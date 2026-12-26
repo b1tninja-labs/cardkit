@@ -8,9 +8,11 @@ mod common;
 
 use apdu_exchange::t0_driver::{DriverError, GetResponseLe, T0Options};
 use apdu_exchange::{Capabilities, Chaining, Policy, Transmit};
+use ccid_proto::{Command, CommandBody, ErrorKind};
 use ccid_usb::{Error, Reader, ReaderInfo, SetupError, T0Reader};
 use common::{
-    MockError, Script, Step, blob, blob_features_max, blob_with_class, data_block, h, xfr,
+    MockError, Script, Step, blob, blob_features_max, blob_with_class, data_block, encode_command,
+    h, slot_status, xfr,
 };
 
 /// `dwFeatures` of a TPDU level reader: 000100BEh.
@@ -252,7 +254,8 @@ fn bytes_that_are_no_command_apdu_are_refused_unsent() {
 fn a_failed_tpdu_is_the_readers_failure() {
     let steps = vec![
         out(0, "00 44 00 00"),
-        Step::In(data_block(0, 0, 0x40, 0xFE, 0x00, &[])),
+        // HW_ERROR, not a mute card: nothing more is sent
+        Step::In(data_block(0, 0, 0x40, 0xFB, 0x00, &[])),
     ];
     assert!(matches!(
         run(steps, "00 44 00 00"),
@@ -293,4 +296,60 @@ fn the_t0_reader_needs_a_tpdu_reader_with_t0_and_room_for_a_tpdu() {
         Err(SetupError::BlockTooSmall { room: 259 })
     );
     assert_eq!(build(room(270)), Ok(()));
+}
+
+/// The `IccPowerOff` after the TPDU of `seq` 0.
+fn power_off() -> Step {
+    Step::Out(encode_command(&Command {
+        slot: 0,
+        seq: 1,
+        body: CommandBody::IccPowerOff,
+    }))
+}
+
+#[test]
+fn a_mute_card_is_deactivated_and_the_tpdus_failure_returned() {
+    let steps = vec![
+        out(0, "00 44 00 00"),
+        // bStatus 40h: failed, a card present and active; bError FEh ICC_MUTE
+        Step::In(data_block(0, 0, 0x40, 0xFE, 0x00, &[])),
+        power_off(),
+        Step::In(slot_status(0, 1, 0x01, 0x00, 0x00)),
+    ];
+    assert!(matches!(
+        run(steps, "00 44 00 00"),
+        Err(Error::CommandFailed {
+            kind: ErrorKind::IccMute,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_mute_answer_with_no_card_is_not_followed_by_a_power_off() {
+    let steps = vec![
+        out(0, "00 44 00 00"),
+        Step::In(data_block(0, 0, 0x42, 0xFE, 0x00, &[])),
+    ];
+    assert!(matches!(
+        run(steps, "00 44 00 00"),
+        Err(Error::CommandFailed { .. })
+    ));
+}
+
+#[test]
+fn a_deactivation_of_a_mute_card_that_fails_is_reported() {
+    let steps = vec![
+        out(0, "00 44 00 00"),
+        Step::In(data_block(0, 0, 0x40, 0xFE, 0x00, &[])),
+        power_off(),
+        Step::In(slot_status(0, 1, 0x41, 0xFB, 0x00)),
+    ];
+    assert!(matches!(
+        run(steps, "00 44 00 00"),
+        Err(Error::CommandFailed {
+            kind: ErrorKind::HwError,
+            ..
+        })
+    ));
 }

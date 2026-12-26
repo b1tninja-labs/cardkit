@@ -50,9 +50,11 @@ mod t0_reader;
 mod t1_reader;
 
 pub use atr_params::{AtrParametersError, FiDiChoice, parameters_from_atr, select_protocol};
-pub use bulk::{UsbBulk, UsbClassControl, UsbControl, UsbControlIn, UsbInterrupt};
+pub use bulk::{
+    UsbBulk, UsbClassControl, UsbClassInterrupt, UsbControl, UsbControlIn, UsbInterrupt,
+};
 pub use error::{Error, SetupError};
-pub use iccd::IccdReader;
+pub use iccd::{IccdPresence, IccdReader};
 pub use iccd_control::{
     DEFAULT_MAX_POLLS, IccdControl, IccdControlInfo, IccdError, IccdSlotStatus, IccdVersion,
 };
