@@ -414,22 +414,6 @@ fn atr_t0() -> Vec<u8> {
     vec![0x3B, 0x00]
 }
 
-/// A transport whose `61xx` and `6Cxx` the host is told to resolve itself. `ccid-usb` says the reader does it
-/// at both APDU levels; see the ROADMAP.
-struct HostResolves<T>(T);
-
-impl<T: Transmit> Transmit for HostResolves<T> {
-    type Error = T::Error;
-
-    fn capabilities(&self) -> Capabilities {
-        self.0.capabilities().with_reader_resolves(false)
-    }
-
-    fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
-        self.0.transmit(command, response)
-    }
-}
-
 // ---- the host ---------------------------------------------------------------------------------
 
 fn send_with<T: Transmit>(t: &mut T, command: &Command<'_>, policy: &Policy) -> (Vec<u8>, u16)
@@ -786,7 +770,7 @@ fn apdu_contacts(extended: bool) -> Contacts {
     }
 }
 
-/// Runs the whole flow on an APDU level reader, the host resolving `61xx`; returns the bench.
+/// Runs the whole flow on an APDU level reader; returns the bench.
 fn apdu_level_flow<'a>(
     values: &'a Values,
     objects: &'a [(DataObject, &'a [u8])],
@@ -798,18 +782,17 @@ fn apdu_level_flow<'a>(
         atr_t1_ifsc_254(false),
     );
     let mut scratch = [0; 271];
-    let mut reader = HostResolves(Reader::new(bench, info(features), &mut scratch));
+    let mut reader = Reader::new(bench, info(features), &mut scratch);
     let mut atr = [0; 33];
     reader
-        .0
         .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut atr)
         .unwrap();
     whole_flow(&mut reader, values);
-    reader.0.into_usb()
+    reader.into_usb()
 }
 
 #[test]
-fn a_short_apdu_reader_completes_the_flow_when_the_host_resolves_61xx() {
+fn a_short_apdu_reader_completes_the_flow() {
     let values = Values::new();
     let objects = values.objects();
     let bench = apdu_level_flow(&values, &objects, SHORT);
@@ -819,36 +802,13 @@ fn a_short_apdu_reader_completes_the_flow_when_the_host_resolves_61xx() {
 }
 
 #[test]
-fn an_extended_apdu_reader_completes_the_flow_when_the_host_resolves_61xx() {
+fn an_extended_apdu_reader_completes_the_flow() {
     let values = Values::new();
     let objects = values.objects();
     let bench = apdu_level_flow(&values, &objects, EXTENDED);
     assert_every_operation_reached_the_keys(&bench.applet);
     assert_eq!(chain_links(&bench.processed), 0);
     assert_eq!(get_responses(&bench.processed), 13);
-}
-
-/// The finding of the ROADMAP: with the reader's own capabilities a long object stops at `61 00`. An APDU
-/// level reader hands the host the card's `61xx` for a T=1 card (ISO/IEC 7816-3:2006 §12.3.5), and the second
-/// `61xx` of a T=0 card too (§12.2.5 case 4S.3).
-#[test]
-fn an_apdu_reader_as_it_describes_itself_stops_at_the_first_61xx() {
-    for features in [SHORT, EXTENDED] {
-        let values = Values::new();
-        let objects = values.objects();
-        let bench = Bench::new(
-            applet(&values, &objects),
-            apdu_contacts(features == EXTENDED),
-            atr_t1_ifsc_254(false),
-        );
-        let mut scratch = [0; 271];
-        let mut reader = Reader::new(bench, info(features), &mut scratch);
-        assert!(reader.capabilities().reader_resolves);
-        send(&mut reader, &select());
-        let (data, sw) = send(&mut reader, &get_data(&tag_list(DataObject::PivAuthCert)));
-        assert_eq!(sw, 0x6100);
-        assert_eq!(data, ber(0x53, &values.cert)[..256]);
-    }
 }
 
 /// A TPDU level reader: ATR, parameters, `T1Reader`, the whole flow. Returns the bench.

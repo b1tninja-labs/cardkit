@@ -161,19 +161,22 @@ fn a_select_through_exchange_is_one_xfrblock_and_one_datablock() {
 }
 
 #[test]
-fn a_61xx_that_reaches_exchange_is_not_followed_because_the_reader_resolves() {
-    // constructed: at the APDU level the reader performs GET RESPONSE (CCID 1.1 §7.3), so
-    // reader_resolves is true and exchange sends no second command, even for a 61 xx answer
+fn a_61xx_an_apdu_level_reader_passes_on_is_followed_by_the_host() {
+    // constructed: a T=1 card's APDU is carried unchanged (ISO/IEC 7816-3:2006 §12.3.5), so its
+    // 61 xx arrives and exchange sends GET RESPONSE
     let apdu = h("00 CA 5F C1 00");
+    let more = h("00 C0 00 00 02");
     let mut scratch = [0u8; 300];
     let mut r = short_reader(
         vec![
             Step::Out(xfr(0, 0, 0, &apdu)),
-            Step::In(data_block(0, 0, 0x00, 0, 0, &[0x61, 0x10])),
+            Step::In(data_block(0, 0, 0x00, 0, 0, &[0xAA, 0x61, 0x02])),
+            Step::Out(xfr(0, 1, 0, &more)),
+            Step::In(data_block(0, 1, 0x00, 0, 0, &[0xBB, 0xCC, 0x90, 0x00])),
         ],
         &mut scratch,
     );
-    assert!(Transmit::capabilities(&r).reader_resolves);
+    assert!(!Transmit::capabilities(&r).reader_resolves);
     let cmd = Apdu::new(0x00, 0xCA, 0x5F, 0xC1).with_le(256);
     let (mut tx, mut rx, mut out) = ([0u8; 300], [0u8; 300], [0u8; 64]);
     let reply = exchange(
@@ -187,7 +190,8 @@ fn a_61xx_that_reaches_exchange_is_not_followed_because_the_reader_resolves() {
         &mut out,
     )
     .unwrap();
-    assert_eq!(reply.status.sw1(), 0x61);
+    assert_eq!(reply.data, [0xAA, 0xBB, 0xCC]);
+    assert!(reply.status.is_success());
     r.usb().finish();
 }
 

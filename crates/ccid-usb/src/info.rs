@@ -251,12 +251,11 @@ impl ReaderInfo {
 
     /// The [`Capabilities`] `apdu-exchange` needs.
     ///
-    /// * `reader_resolves` is true at both APDU levels: the reader performs GET RESPONSE and
-    ///   answers `6Cxx` itself (CCID 1.1 §3.2.2, §7.3, T=0 case 4 and case 2 sequences; §5.1
-    ///   `bClassGetResponse`; the mapping is ISO/IEC 7816-3:2006 §12.2.3 case 2S.3, §12.2.5 case
-    ///   4S.3, §12.2.6 case 2E.2). That is shown for T=0 only: for a T=1 card the APDU is carried
-    ///   unchanged (7816-3:2006 §12.3), the standards do not say the reader resolves `61xx` or
-    ///   `6Cxx` there, and ISO/IEC 7816-4:2005 §5.1.3 leaves them to the application.
+    /// * `reader_resolves` is false at every level, so the host follows `61xx` and resends after `6Cxx`.
+    ///   For a T=1 card the APDU is carried unchanged (ISO/IEC 7816-3:2006 §12.3.5), so both reach the host.
+    ///   For a T=0 card a reader at an APDU level maps the APDU onto TPDUs (CCID 1.1 §3.2.2, §7.3), but the
+    ///   mapping still passes some on: the status of the second response TPDU of case 4S.3 (§12.2.5), and a
+    ///   first answer of case 4S.1. Where the reader did resolve them the host sees `9000` and does nothing.
     /// * Short level: `max_command` is the short APDU maximum (261) limited by
     ///   [`max_data_per_message`](Self::max_data_per_message), because a short level command is
     ///   one `XfrBlock` (CCID 1.1 §6.1.4); `max_response` is 258 limited the same way, because a
@@ -266,18 +265,15 @@ impl ReaderInfo {
     ///   several `XfrBlock`s with the `wLevelParameter` values of CCID 1.1 §6.1.4 (the response
     ///   comes back the same way, §6.2.1), so `max_response` is 65 538.
     /// * TPDU level: the extended limits, because T=1 carries the APDU unchanged in chained
-    ///   blocks (ISO/IEC 7816-3:2006 §12.3), and `reader_resolves` is false: the reader only
-    ///   transports blocks (CCID 1.1 §3.2.1), so `61xx` and `6Cxx` reach the host.
+    ///   blocks (ISO/IEC 7816-3:2006 §12.3); the reader only transports blocks (CCID 1.1 §3.2.1).
     #[must_use]
     pub fn capabilities(&self) -> Capabilities {
         let room = self.max_data_per_message();
         match self.level {
             ApduLevel::Short => Capabilities::SHORT_APDU
                 .with_max_command(SHORT_MAX_COMMAND.min(room))
-                .with_max_response(SHORT_MAX_RESPONSE.min(room))
-                .with_reader_resolves(true),
-            ApduLevel::Extended => Capabilities::EXTENDED_APDU.with_reader_resolves(true),
-            ApduLevel::Tpdu => Capabilities::EXTENDED_APDU,
+                .with_max_response(SHORT_MAX_RESPONSE.min(room)),
+            ApduLevel::Extended | ApduLevel::Tpdu => Capabilities::EXTENDED_APDU,
         }
     }
 }

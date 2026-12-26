@@ -96,7 +96,7 @@ through `Error::Transport` unchanged.
   `TimeExtensionLimit`.
 - **Exchange level.** `Reader` exchanges APDUs at the short and extended APDU levels. `from_configuration` refuses a
   TPDU or character level reader with `UnsupportedExchangeLevel`, and an ICCD interface with `IccdInterface`. At both APDU levels `reader_resolves` is
-  true: the reader performs GET RESPONSE and answers `6Cxx` itself (CCID 1.1 §7.3).
+  false: a reader may follow `61xx` itself (CCID 1.1 §7.3) but passes a T=1 card's on (ISO/IEC 7816-3:2006 §12.3.5).
 - **TPDU level, T=1.** `ReaderInfo::from_tpdu_configuration` reads such a reader; power the card on with `Reader`, then
   wrap it in `T1Reader::new(reader, params)` (`Params::from_atr`), which implements `Transmit` with
   `apdu_exchange::t1::T1Engine` (CCID 1.1 §3.2.1, §7.4). `reader_resolves` is false there, and `Reader::transmit` /
@@ -175,7 +175,7 @@ Read: ISO/IEC 7816-3:2006 (§10.3.3, §10.3.4, §12.1.3, §12.2, §12.3) and ISO
    level. What the standards do not give: a `6Cxx` as the first answer of a case 4 command is passed on unchanged
    (§12.2.5 case 4S.1, §12.2.8 4E.1 a), cases 1 and 3 have no rule, and for T=1 the APDU is carried unchanged
    (§12.3.3, §12.3.5) with no CCID sequence showing the reader resolving; 7816-4:2005 §5.1.3 says only that the host may
-   re-issue. `reader_resolves` is nevertheless true for every card at both levels (unchanged; see ROADMAP).
+   re-issue. `reader_resolves` is therefore false at both levels.
 2. **ABORT reported a partial response as an error (corrected).** CCID 1.1 §5.3.1 has the reader finish or cut short a
    response in flight after the ABORT request and makes the host discard responses until the matching `SlotStatus`;
    `abort` returned `Error::Interrupted` for a cut-short message. Test:
@@ -204,7 +204,7 @@ test fail. The ids appear in `ROADMAP.md`.
 | M5 | maximum message length ignored | `an_apdu_larger_than_the_message_length_minus_ten_is_refused_unsent` |
 | M6 | bound `>` became `>=` | `the_time_extension_bound_is_exact` |
 | M7, M12 | chain `wLevelParameter` 0001h / 0003h changed | `an_extended_command_larger_than_one_message_goes_out_in_chained_blocks`, 2 more |
-| M8, M20 | `reader_resolves` false (extended / short) | `extended_level_capabilities_allow_chaining`; `short_level_capabilities_follow_the_message_length`, 1 more |
+| M8, M20 | `reader_resolves` true (extended / short) | `extended_level_capabilities_allow_chaining`; `short_level_capabilities_follow_the_message_length`, 1 more |
 | M9 | truncation no longer `Interrupted` | `a_header_cut_short_is_an_interrupted_response`, `a_payload_cut_short_is_an_interrupted_response` |
 | M10 | failed status treated as success | `a_failed_status_carries_the_slot_error_code`, 2 more |
 | M11, M19 | ZLP skip: second one accepted / first one refused | `two_zero_length_transfers_in_a_row_are_an_error`; `one_stray_zero_length_transfer_before_the_message_is_skipped` |

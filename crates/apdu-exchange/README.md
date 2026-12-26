@@ -79,7 +79,7 @@ assert_eq!(reply.data, [1, 2]);
    is `Error::GetResponseLimit`.
 4. **`6Cxx`.** On the final command, the same command is resent once with Le = SW2 (`00` meaning 256). A second
    `6Cxx` is `Error::RepeatedWrongLe`. `WrongLe::Report` turns the resend off.
-5. **Reader resolves.** With `Capabilities::reader_resolves` set (a CCID at the APDU level) neither step 3 nor
+5. **Reader resolves.** With `Capabilities::reader_resolves` set (a transport that resolves both statuses itself) neither step 3 nor
    step 4 happens: whatever status the reader returns is returned.
 6. **Bounds and errors.** The caller's output buffer full is `Error::OutputFull`; the transport's own error is
    `Error::Transport(e)` unchanged. Any card status other than `9000` that is not acted on above is returned in

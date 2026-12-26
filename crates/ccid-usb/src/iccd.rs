@@ -115,7 +115,7 @@ impl<U: UsbInterrupt> IccdReader<'_, U> {
 impl<U: UsbBulk> Transmit for IccdReader<'_, U> {
     type Error = Error<U::Error>;
 
-    /// The reader's limits, but `reader_resolves` false: there is no reader between the host and
+    /// The reader's limits, with `reader_resolves` false: there is no reader between the host and
     /// the card, and ICCD 1.0 does not say the device follows `61xx` or `6Cxx` itself. That
     /// reading is this crate's.
     fn capabilities(&self) -> Capabilities {

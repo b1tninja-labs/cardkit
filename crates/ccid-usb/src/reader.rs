@@ -870,8 +870,8 @@ impl<U: UsbBulk> Transmit for Reader<'_, U> {
     /// At short APDU level the command must fit one message (`dwMaxCCIDMessageLength` minus 10).
     /// At extended APDU level a larger command is sent in several blocks and a response that
     /// arrives in several blocks is joined, with the `wLevelParameter` and `bChainParameter`
-    /// values of CCID 1.1 §6.1.4 and §6.2.1. The reader performs GET RESPONSE and answers `6Cxx`
-    /// itself at both levels (CCID 1.1 §7.3).
+    /// values of CCID 1.1 §6.1.4 and §6.2.1. A `61xx` or `6Cxx` the reader passes on is returned as it
+    /// is; [`ReaderInfo::capabilities`] leaves it to the caller to act on.
     fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
         self.block_exchange(Block::Xfr, command, response)
     }

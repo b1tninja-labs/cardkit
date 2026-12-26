@@ -43,12 +43,11 @@ fn short_level_capabilities_follow_the_message_length() {
         Capabilities::SHORT_APDU
             .with_max_command(261)
             .with_max_response(258)
-            .with_reader_resolves(true)
     );
     let small = ReaderInfo::from_configuration(&blob_features_max(0x0002_00BE, 64)).unwrap();
     let caps = small.capabilities();
     assert_eq!((caps.max_command, caps.max_response), (54, 54));
-    assert!(caps.reader_resolves && !caps.extended);
+    assert!(!caps.reader_resolves && !caps.extended);
 }
 
 #[test]
@@ -57,7 +56,7 @@ fn extended_level_capabilities_allow_chaining() {
     let info = ReaderInfo::from_configuration(&blob_features_max(0x0004_00BE, 271)).unwrap();
     assert_eq!(info.level, ApduLevel::Extended);
     let caps = info.capabilities();
-    assert!(caps.extended && caps.reader_resolves);
+    assert!(caps.extended && !caps.reader_resolves);
     assert_eq!((caps.max_command, caps.max_response), (65_544, 65_538));
 }
 
