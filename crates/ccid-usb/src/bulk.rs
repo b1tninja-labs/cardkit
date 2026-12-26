@@ -141,3 +141,17 @@ pub trait UsbClassControl {
     /// ICCD 1.0 §6.2.1.3 (Table 6.2-7) and Table 6.2-14 ask the host to pace its polls.
     fn wait_ms(&mut self, milliseconds: u32);
 }
+
+/// An optional backend capability of a control-transfer ICCD: its Interrupt-IN pipe, which only
+/// version B may have. ICCD 1.0 §5.2 (Table 5.2-1), §6.3.
+///
+/// [`UsbInterrupt`] cannot carry it, being a subtrait of [`UsbBulk`].
+pub trait UsbClassInterrupt: UsbClassControl {
+    /// Reads one Interrupt-IN transfer into `buf`: `Ok(Some(n))` with its length, or `Ok(None)`
+    /// when nothing arrived within the backend's own timeout.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the backend reports.
+    fn class_interrupt_in(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
+}

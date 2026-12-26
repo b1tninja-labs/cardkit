@@ -12,7 +12,7 @@ use ccid_proto::{Command, CommandBody, ProtocolParameters, T1Parameters};
 use ccid_usb::{AtrParametersError, Error, FiDiChoice, PpsOutcome, Reader, ReaderInfo};
 use common::{
     MockError, Script, Step, blob_features_max, blob_with_class, class_with, data_block,
-    encode_command, h, xfr,
+    encode_command, h, slot_status, xfr,
 };
 
 /// `dwFeatures` of a TPDU level reader without automatic parameters or PPS: 0001003Eh.
@@ -196,7 +196,8 @@ fn a_protocol_or_a_ta1_that_cannot_be_used_is_refused_unsent() {
 #[test]
 fn a_failed_exchange_says_why_and_sets_nothing() {
     let failed = |answer: Step| {
-        let steps = vec![request("FF 11 13 FD"), answer];
+        let [off, gone] = power_off();
+        let steps = vec![request("FF 11 13 FD"), answer, off, gone];
         match negotiate(info(PLAIN), TA1_T1, None, FiDiChoice::Indicated, steps) {
             Err(Error::Pps(why)) => why,
             other => panic!("{other:?}"),
@@ -231,5 +232,106 @@ fn a_missing_card_is_the_readers_failure() {
     assert!(matches!(
         negotiate(info(PLAIN), TA1_T1, None, FiDiChoice::Indicated, steps),
         Err(Error::CommandFailed { .. })
+    ));
+}
+
+/// The `IccPowerOff` that deactivates the card and the slot's answer, inactive.
+fn power_off() -> [Step; 2] {
+    [
+        Step::Out(encode_command(&Command {
+            slot: 0,
+            seq: 1,
+            body: CommandBody::IccPowerOff,
+        })),
+        Step::In(slot_status(0, 1, 0x01, 0x00, 0x00)),
+    ]
+}
+
+#[test]
+fn a_deactivation_that_fails_is_the_failure_reported() {
+    let [off, _] = power_off();
+    let steps = vec![
+        request("FF 11 13 FD"),
+        response(""),
+        off,
+        Step::In(slot_status(0, 1, 0x41, 0xFB, 0x00)),
+    ];
+    assert!(matches!(
+        negotiate(info(PLAIN), TA1_T1, None, FiDiChoice::Indicated, steps),
+        Err(Error::CommandFailed { .. })
+    ));
+}
+
+/// `TA1` 13h is `Fi` 372, `Di` 4, `f (max.)` 5 MHz: 40 000 bps at 4 MHz is 43 010 bps.
+fn within(atr: &str, clocks: &[u32], rates: &[u32], steps: Vec<Step>) -> PpsOutcome {
+    let bytes = h(atr);
+    let atr = Atr::parse(&bytes).expect("constructed ATR parses");
+    let mut scratch = [0u8; 271];
+    let mut reader = Reader::new(Script::new(steps), info(PLAIN), &mut scratch);
+    let result = reader.negotiate_pps_within(&atr, None, FiDiChoice::Indicated, clocks, rates);
+    reader.into_usb().finish();
+    result.unwrap()
+}
+
+fn agreed() -> Vec<Step> {
+    let [a, b] = set(1, t1_parameters(0x13));
+    vec![request("FF 11 13 FD"), response("FF 11 13 FD"), a, b]
+}
+
+#[test]
+fn ta1_is_proposed_only_when_a_listed_clock_and_rate_can_run_it() {
+    let beyond = PpsOutcome::BeyondReader;
+    // the highest rate decides, and it is met exactly
+    let got = within(TA1_T1, &[4_000], &[9_600, 43_010], agreed());
+    assert!(matches!(got, PpsOutcome::Negotiated { .. }));
+    assert_eq!(within(TA1_T1, &[4_000], &[43_009], vec![]), beyond);
+    // f (max.) is 5 MHz, and 1 MHz is the least a card may be given
+    let got = within(TA1_T1, &[5_000], &[115_200], agreed());
+    assert!(matches!(got, PpsOutcome::Negotiated { .. }));
+    assert_eq!(within(TA1_T1, &[5_001], &[115_200], vec![]), beyond);
+    assert_eq!(within(TA1_T1, &[999], &[115_200], vec![]), beyond);
+    // one usable clock among several is enough
+    let got = within(TA1_T1, &[8_000, 4_000], &[43_010], agreed());
+    assert!(matches!(got, PpsOutcome::Negotiated { .. }));
+}
+
+#[test]
+fn without_lists_the_descriptor_limits_ta1() {
+    // dwDefaultClock 3580 kHz: TA1 13h is 38 494 bps; a dwMaxDataRate one below is beyond
+    let limited = |rate: u32| {
+        let mut class = class_with(23, &rate.to_le_bytes());
+        class[40..44].copy_from_slice(&PLAIN.to_le_bytes());
+        ReaderInfo::from_tpdu_configuration(&blob_with_class(&class)).unwrap()
+    };
+    assert_eq!(
+        negotiate(limited(38_493), TA1_T1, None, FiDiChoice::Indicated, vec![]),
+        Ok(PpsOutcome::BeyondReader)
+    );
+    assert!(matches!(
+        negotiate(
+            limited(38_494),
+            TA1_T1,
+            None,
+            FiDiChoice::Indicated,
+            agreed()
+        ),
+        Ok(PpsOutcome::Negotiated { .. })
+    ));
+}
+
+#[test]
+fn another_protocol_is_still_asked_for_when_ta1_is_beyond_the_reader() {
+    // T=0 first, T=1 offered, TA1 13h
+    let [a, b] = set(1, t1_parameters(0x11));
+    let steps = vec![request("FF 01 FE"), response("FF 01 FE"), a, b];
+    let bytes = h("3B 90 13 80 01 02");
+    let atr = Atr::parse(&bytes).expect("constructed ATR parses");
+    let mut scratch = [0u8; 271];
+    let mut reader = Reader::new(Script::new(steps), info(PLAIN), &mut scratch);
+    let got = reader.negotiate_pps_within(&atr, Some(1), FiDiChoice::Indicated, &[8_000], &[]);
+    reader.into_usb().finish();
+    assert!(matches!(
+        got,
+        Ok(PpsOutcome::Negotiated { sent, .. }) if sent == t1_parameters(0x11)
     ));
 }

@@ -7,8 +7,8 @@ use std::collections::VecDeque;
 
 use apdu_exchange::Transmit;
 use ccid_usb::{
-    ApduLevel, IccdControl, IccdControlInfo, IccdError, IccdReader, IccdSlotStatus, IccdVersion,
-    ReaderInfo, SetupError, UsbClassControl,
+    ApduLevel, IccdControl, IccdControlInfo, IccdError, IccdPresence, IccdReader, IccdSlotStatus,
+    IccdVersion, ReaderInfo, SetupError, UsbClassControl, UsbClassInterrupt,
 };
 use common::{
     MockError, OFF_FEATURES, OFF_MAX_MESSAGE, Script, Step, assemble, blob, blob_with_class,
@@ -39,6 +39,9 @@ enum Ctl {
     Fail(MockError),
     Claim(usize),
     Wait(u32),
+    Interrupt(Option<Vec<u8>>),
+    /// An Interrupt-IN that reports this many bytes whatever it wrote.
+    InterruptClaim(usize),
 }
 
 struct Pipe(VecDeque<Ctl>);
@@ -492,4 +495,110 @@ fn control_capabilities_follow_the_level() {
         let c = card.capabilities();
         assert_eq!((c.extended, c.reader_resolves), (true, false));
     });
+}
+
+impl UsbClassInterrupt for Pipe {
+    fn class_interrupt_in(&mut self, buf: &mut [u8]) -> Result<Option<usize>, MockError> {
+        match self.0.pop_front() {
+            Some(Ctl::Interrupt(Some(d))) => {
+                buf[..d.len()].copy_from_slice(&d);
+                Ok(Some(d.len()))
+            }
+            Some(Ctl::Interrupt(None)) => Ok(None),
+            Some(Ctl::InterruptClaim(n)) => Ok(Some(n)),
+            Some(Ctl::Fail(e)) => Err(e),
+            _ => panic!("unexpected interrupt read"),
+        }
+    }
+}
+
+/// constructed: `50h` then `bmSlotIccState`. ICCD 1.0 Table 6.3-1.
+const PRESENT_CHANGED: [u8; 2] = [0x50, 0x03];
+const GONE_CHANGED: [u8; 2] = [0x50, 0x02];
+const PRESENT: [u8; 2] = [0x50, 0x01];
+
+#[test]
+fn a_bulk_iccd_reports_virtual_insertion_and_removal() {
+    let info = ReaderInfo::from_iccd_bulk_configuration(&assemble(&[
+        &h("09 04 00 00 03 0B 00 00 04"),
+        &ccid_iccd_bulk(),
+        &h("07 05 01 02 40 00 00"),
+        &h("07 05 82 02 40 00 00"),
+        &h("07 05 83 03 08 00 FF"),
+    ]))
+    .unwrap();
+    let one = |bytes: Option<&[u8]>| {
+        let steps = vec![Step::Interrupt(bytes.map(<[u8]>::to_vec))];
+        let mut scratch = [0u8; 271];
+        let mut card = IccdReader::new(Script::new(steps), info, &mut scratch);
+        let got = card.poll_presence();
+        card.usb().finish();
+        got.map(|p| p.map(|p| (p.present, p.changed)))
+    };
+    assert_eq!(one(Some(&PRESENT_CHANGED)), Ok(Some((true, true))));
+    assert_eq!(one(Some(&GONE_CHANGED)), Ok(Some((false, true))));
+    assert_eq!(one(Some(&PRESENT)), Ok(Some((true, false))));
+    // the bits above the two are zero by ICCD 1.0 and ignored here
+    assert_eq!(one(Some(&[0x50, 0xFC])), Ok(Some((false, false))));
+    assert_eq!(one(None), Ok(None));
+    assert!(matches!(one(Some(&[0x50])), Err(ccid_usb::Error::Frame(_))));
+    // HardwareError is not an ICCD message
+    assert!(matches!(
+        one(Some(&[0x51, 0x00, 0x00, 0x01])),
+        Err(ccid_usb::Error::Frame(_))
+    ));
+}
+
+/// What `poll_presence` of a control ICCD of `protocol` answers to `steps`.
+// the method path the lint asks for is not general over the lifetime of IccdControl
+#[allow(clippy::redundant_closure_for_method_calls)]
+fn presence_of(
+    protocol: u8,
+    steps: Vec<Ctl>,
+) -> Result<Option<IccdPresence>, IccdError<MockError>> {
+    run(protocol, SHORT, 261, steps, |card| card.poll_presence())
+}
+
+#[test]
+fn a_version_b_iccd_reports_virtual_insertion_and_removal() {
+    let got = presence_of(2, vec![Ctl::Interrupt(Some(GONE_CHANGED.to_vec()))]);
+    let got = got.unwrap().unwrap();
+    assert_eq!((got.present, got.changed), (false, true));
+    let got = presence_of(2, vec![Ctl::Interrupt(Some(PRESENT.to_vec()))]);
+    let got = got.unwrap().unwrap();
+    assert_eq!((got.present, got.changed), (true, false));
+    assert_eq!(presence_of(2, vec![Ctl::Interrupt(None)]), Ok(None));
+    assert!(matches!(
+        presence_of(2, vec![Ctl::Interrupt(Some(vec![0x50]))]),
+        Err(IccdError::Interrupt(_))
+    ));
+    assert_eq!(
+        presence_of(2, vec![Ctl::InterruptClaim(65)]),
+        Err(IccdError::TransportLength {
+            reported: 65,
+            capacity: 64
+        })
+    );
+    assert_eq!(
+        presence_of(2, vec![Ctl::Fail(MockError(7))]),
+        Err(IccdError::Transport(MockError(7)))
+    );
+}
+
+#[test]
+fn a_version_a_iccd_has_no_interrupt_pipe() {
+    assert_eq!(presence_of(1, vec![]), Err(IccdError::NotInVersionA));
+}
+
+#[test]
+fn the_interrupt_endpoint_of_a_version_b_descriptor_is_read() {
+    let endpoint = h("07 05 83 03 08 00 FF");
+    for (protocol, expected) in [(2, Some((0x83, 8))), (1, None)] {
+        let mut interface = h("09 04 01 00 01 0B 00 00 00");
+        interface[7] = protocol;
+        let blob = assemble(&[&interface, &class(SHORT, 261), &endpoint]);
+        let info = IccdControlInfo::from_configuration(&blob).unwrap();
+        let got = info.interrupt_in.map(|e| (e.address, e.max_packet_size));
+        assert_eq!(got, expected, "protocol {protocol}");
+    }
 }
