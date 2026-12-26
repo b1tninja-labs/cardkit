@@ -6,10 +6,10 @@ use crate::MechanismId;
 use crate::tag;
 use crate::tlv::{self, BuildError, TemplateError, Writer};
 
-const TEMPLATE: u16 = tag::PUBLIC_KEY_TEMPLATE;
-const MODULUS: u16 = tag::RSA_MODULUS as u16;
-const EXPONENT: u16 = tag::RSA_PUBLIC_EXPONENT as u16;
-const POINT: u16 = tag::EC_POINT as u16;
+const TEMPLATE: u32 = tag::PUBLIC_KEY_TEMPLATE as u32;
+const MODULUS: u32 = tag::RSA_MODULUS as u32;
+const EXPONENT: u32 = tag::RSA_PUBLIC_EXPONENT as u32;
+const POINT: u32 = tag::EC_POINT as u32;
 
 /// The first byte of an uncompressed point.
 ///

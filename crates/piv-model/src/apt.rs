@@ -7,13 +7,14 @@
 use crate::tag;
 use crate::tlv::{self, BuildError, TemplateError, Writer};
 
-const AID: u16 = tag::AID as u16;
-const AUTHORITY: u16 = tag::COEXISTENT_TAG_ALLOCATION_AUTHORITY as u16;
-const LABEL: u16 = tag::APPLICATION_LABEL as u16;
-const ALGORITHMS: u16 = tag::ALGORITHM_TEMPLATE as u16;
-const ALGORITHM: u16 = tag::MECHANISM_IDENTIFIER as u16;
-const OID: u16 = tag::ALGORITHM_OBJECT_IDENTIFIER as u16;
-const TEMPLATE: u16 = tag::APT as u16;
+const AID: u32 = tag::AID as u32;
+const AUTHORITY: u32 = tag::COEXISTENT_TAG_ALLOCATION_AUTHORITY as u32;
+const LABEL: u32 = tag::APPLICATION_LABEL as u32;
+const URL: u32 = tag::URL as u32;
+const ALGORITHMS: u32 = tag::ALGORITHM_TEMPLATE as u32;
+const ALGORITHM: u32 = tag::MECHANISM_IDENTIFIER as u32;
+const OID: u32 = tag::ALGORITHM_OBJECT_IDENTIFIER as u32;
+const TEMPLATE: u32 = tag::APT as u32;
 
 /// The value of the `06` element of the algorithm identifier template.
 ///
@@ -145,7 +146,7 @@ impl<'a> ApplicationProperties<'a> {
                 AID => tlv::once(&mut aid, tag, value)?,
                 AUTHORITY => tlv::once(&mut authority, tag, authority_aid(value)?)?,
                 LABEL => tlv::once(&mut label, tag, value)?,
-                tag::URL => tlv::once(&mut url, tag, value)?,
+                URL => tlv::once(&mut url, tag, value)?,
                 ALGORITHMS => tlv::once(&mut algorithms, tag, Algorithms::parse(value)?)?,
                 _ => {}
             }
@@ -165,15 +166,19 @@ impl<'a> ApplicationProperties<'a> {
     ///
     /// # Errors
     ///
-    /// [`BuildError`] if `out` is too short or a value too long; nothing is written then.
+    /// [`BuildError`] if `out` is too short, a value too long or an AID empty (which [`Self::parse`]
+    /// refuses); nothing is written then.
     pub fn write(&self, out: &mut [u8]) -> Result<usize, BuildError> {
+        if self.aid.is_empty() || self.authority_aid.is_empty() {
+            return Err(BuildError::EmptyValue);
+        }
         let authority = tlv::size(AID, self.authority_aid.len())?;
         let mut inner = tlv::size(AID, self.aid.len())? + tlv::size(AUTHORITY, authority)?;
         if let Some(label) = self.label {
             inner += tlv::size(LABEL, label.len())?;
         }
         if let Some(url) = self.url {
-            inner += tlv::size(tag::URL, url.len())?;
+            inner += tlv::size(URL, url.len())?;
         }
         let mut algorithms = 0;
         if let Some(list) = self.algorithms {
@@ -193,7 +198,7 @@ impl<'a> ApplicationProperties<'a> {
             to.object(LABEL, label);
         }
         if let Some(url) = self.url {
-            to.object(tag::URL, url);
+            to.object(URL, url);
         }
         if let Some(list) = self.algorithms {
             to.header(ALGORITHMS, algorithms);

@@ -1,10 +1,11 @@
 //! The little BER-TLV reading and writing that the three templates of this crate need. Private: this is
 //! not a TLV codec for callers.
 //!
-//! Crate policy where SP 800-73-5 is silent: a tag is one or two bytes; a length is the short form or
-//! `81` to `84` followed by that many bytes, minimal or not; the padding bytes `00` and `FF` are not
-//! accepted where a tag is expected. Builders write one or two tag bytes and the shortest length form,
-//! with values of at most 65535 bytes.
+//! Tag fields are one to three bytes and the padding bytes `00` and `FF` may surround a template but
+//! not lie inside it (ISO/IEC 7816-4:2005 §5.2.2.1; `FF` unless the card declares otherwise, which is
+//! not looked for). Crate policy: a length is the short form or `81` to `84` followed by that many bytes,
+//! minimal or not. Builders write one or two tag bytes, the shortest length form and no padding, with
+//! values of at most 65535 bytes.
 
 /// The longest value a builder writes.
 const MAX_VALUE_LEN: usize = 0xFFFF;
@@ -15,22 +16,22 @@ const MAX_VALUE_LEN: usize = 0xFFFF;
 pub enum TemplateError {
     /// The data ends inside a tag, a length or a value.
     Truncated,
-    /// A padding byte, or a tag of more than two bytes, where a tag is expected.
+    /// A padding byte inside a template, a tag of more than three bytes or an invalid second byte.
     BadTag,
     /// A length field that is indefinite, reserved or does not fit in `usize`.
     BadLength,
     /// The data starts with a tag other than the template's.
-    WrongTemplate(u16),
+    WrongTemplate(u32),
     /// Bytes follow the template.
     TrailingData,
     /// A data object the template's table does not list.
-    UnknownTag(u16),
+    UnknownTag(u32),
     /// A data object that may appear once appears again.
-    Duplicate(u16),
+    Duplicate(u32),
     /// A mandatory data object is absent.
-    Missing(u16),
+    Missing(u32),
     /// A data object's value has a length or content the standard does not allow.
-    BadValue(u16),
+    BadValue(u32),
 }
 
 /// Why a template could not be written. Nothing is written to the buffer then.
@@ -44,22 +45,33 @@ pub enum BuildError {
     },
     /// A value or a template is longer than 65535 bytes.
     TooLong,
+    /// A data object that its parser does not accept empty was given an empty value.
+    EmptyValue,
 }
 
 /// The first data object of `data`: its tag, its value and what follows.
-pub(crate) fn next(data: &[u8]) -> Result<(u16, &[u8], &[u8]), TemplateError> {
+pub(crate) fn next(data: &[u8]) -> Result<(u32, &[u8], &[u8]), TemplateError> {
     let (&first, mut rest) = data.split_first().ok_or(TemplateError::Truncated)?;
-    if first == 0x00 || first == 0xFF {
+    if is_padding(first) {
         return Err(TemplateError::BadTag);
     }
-    let mut tag = u16::from(first);
+    let mut tag = u32::from(first);
     if first & 0x1F == 0x1F {
         let (&second, tail) = rest.split_first().ok_or(TemplateError::Truncated)?;
-        if second & 0x80 != 0 {
+        // ISO/IEC 7816-4:2005 §5.2.2.1: `00` to `1E` and `80` are invalid.
+        if second <= 0x1E || second == 0x80 {
             return Err(TemplateError::BadTag);
         }
-        tag = (tag << 8) | u16::from(second);
+        tag = (tag << 8) | u32::from(second);
         rest = tail;
+        if second & 0x80 != 0 {
+            let (&third, tail) = rest.split_first().ok_or(TemplateError::Truncated)?;
+            if third & 0x80 != 0 {
+                return Err(TemplateError::BadTag);
+            }
+            tag = (tag << 8) | u32::from(third);
+            rest = tail;
+        }
     }
     let (&length, mut rest) = rest.split_first().ok_or(TemplateError::Truncated)?;
     let len = match length {
@@ -78,20 +90,33 @@ pub(crate) fn next(data: &[u8]) -> Result<(u16, &[u8], &[u8]), TemplateError> {
     Ok((tag, value, rest))
 }
 
-/// The value of the template `tag`, which must be all of `data`.
-pub(crate) fn only(data: &[u8], tag: u16) -> Result<&[u8], TemplateError> {
+/// A byte that pads between data objects.
+///
+/// ISO/IEC 7816-4:2005 §5.2.2.1.
+const fn is_padding(byte: u8) -> bool {
+    byte == 0x00 || byte == 0xFF
+}
+
+/// The value of the template `tag`, the only data object of `data`; padding may surround it.
+pub(crate) fn only(mut data: &[u8], tag: u32) -> Result<&[u8], TemplateError> {
+    while let Some((&first, rest)) = data.split_first() {
+        if !is_padding(first) {
+            break;
+        }
+        data = rest;
+    }
     let (found, value, rest) = next(data)?;
     if found != tag {
         return Err(TemplateError::WrongTemplate(found));
     }
-    if !rest.is_empty() {
+    if !rest.iter().all(|&b| is_padding(b)) {
         return Err(TemplateError::TrailingData);
     }
     Ok(value)
 }
 
 /// Stores `value` in `slot` unless one is already there.
-pub(crate) fn once<T>(slot: &mut Option<T>, tag: u16, value: T) -> Result<(), TemplateError> {
+pub(crate) fn once<T>(slot: &mut Option<T>, tag: u32, value: T) -> Result<(), TemplateError> {
     match slot.replace(value) {
         None => Ok(()),
         Some(_) => Err(TemplateError::Duplicate(tag)),
@@ -99,7 +124,7 @@ pub(crate) fn once<T>(slot: &mut Option<T>, tag: u16, value: T) -> Result<(), Te
 }
 
 /// The encoded length of a data object with a value of `len` bytes.
-pub(crate) const fn size(tag: u16, len: usize) -> Result<usize, BuildError> {
+pub(crate) const fn size(tag: u32, len: usize) -> Result<usize, BuildError> {
     if len > MAX_VALUE_LEN {
         return Err(BuildError::TooLong);
     }
@@ -123,7 +148,7 @@ impl<'o> Writer<'o> {
     /// with the length of the whole encoding.
     pub(crate) fn template(
         out: &'o mut [u8],
-        tag: u16,
+        tag: u32,
         inner: usize,
     ) -> Result<(Self, usize), BuildError> {
         let needed = size(tag, inner)?;
@@ -141,8 +166,9 @@ impl<'o> Writer<'o> {
     }
 
     /// The tag and length of a data object; `len` has passed [`size`].
-    pub(crate) fn header(&mut self, tag: u16, len: usize) {
-        let [tag_high, tag_low] = tag.to_be_bytes();
+    pub(crate) fn header(&mut self, tag: u32, len: usize) {
+        // Every tag written is one of this crate's, of one or two bytes.
+        let [.., tag_high, tag_low] = tag.to_be_bytes();
         if tag_high != 0 {
             self.put(&[tag_high]);
         }
@@ -155,7 +181,7 @@ impl<'o> Writer<'o> {
         }
     }
 
-    pub(crate) fn object(&mut self, tag: u16, value: &[u8]) {
+    pub(crate) fn object(&mut self, tag: u32, value: &[u8]) {
         self.header(tag, value.len());
         self.put(value);
     }

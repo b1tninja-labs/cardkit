@@ -98,8 +98,10 @@ Each is a place where the sketch did not compile, was not idiomatic, or could no
 14. The design document (§2.1) puts a TLV codec out of scope. Three templates now have parsers and builders, over a
     private reader and writer (`src/tlv.rs`) that is not offered to callers. Still no APDU is built. Left out: the
     `AC` request of GENERATE, the other templates (`53` objects, the certificate and other containers, the secure
-    messaging ones) and the checks listed as `[open]` in `ROADMAP.md`. No vector is from a card: a card that pads a
-    template, or pads an RSA modulus with a leading `00`, would be refused.
+    messaging ones) and the checks listed as `[open]` in `ROADMAP.md`. No vector is from a card: a card that pads an RSA modulus
+    with a leading `00` would be refused. `00` and `FF` around a template are accepted, inside one refused (ISO/IEC
+    7816-4:2005 §5.2.2.1). The secure messaging key establishment command has its own writer,
+    `DynamicAuthentication::write_key_establishment` (Part 2 §4.1.8).
 
 ## Not verified
 

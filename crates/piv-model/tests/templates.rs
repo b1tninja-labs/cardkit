@@ -263,16 +263,18 @@ fn constructed_authentication_templates_that_are_refused_or_tolerated() {
     assert_eq!(parse(&[0x7C, 0x85, 0, 0, 0, 0, 0]), Err(BadLength));
     assert_eq!(parse(&[0x7C, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]), Err(Truncated));
     assert_eq!(parse(&[0x7D, 0x00]), Err(WrongTemplate(0x7D)));
-    assert_eq!(parse(&[0x7C, 0x00, 0x00]), Err(TrailingData));
-    assert_eq!(parse(&[0x00, 0x7C, 0x00]), Err(BadTag));
+    assert_eq!(parse(&[0x7C, 0x00, 0x01]), Err(TrailingData));
     assert_eq!(parse(&[0x7C, 0x02, 0xFF, 0x00]), Err(BadTag));
-    assert_eq!(parse(&[0x7C, 0x04, 0x5F, 0x81, 0x01, 0x00]), Err(BadTag));
+    assert_eq!(
+        parse(&[0x7C, 0x05, 0x5F, 0x81, 0x81, 0x01, 0x00]),
+        Err(BadTag)
+    );
     assert_eq!(parse(&[0x7C, 0x02, 0x83, 0x00]), Err(UnknownTag(0x83)));
     for tag in [0x80, 0x81, 0x82, 0x85] {
         let bytes = [0x7C, 0x04, tag, 0x00, tag, 0x00];
         assert_eq!(
             DynamicAuthentication::parse(&bytes),
-            Err(Duplicate(u16::from(tag)))
+            Err(Duplicate(u32::from(tag)))
         );
     }
 }
@@ -372,11 +374,12 @@ fn constructed_public_keys_that_do_not_fit_the_mechanism() {
         (MechanismId::EccP256, 0x86),
     ] {
         let bytes = [0x7F, 0x49, 0x04, tag, 0x00, tag, 0x00];
-        assert_eq!(parse(mechanism, &bytes), Err(Duplicate(u16::from(tag))));
+        assert_eq!(parse(mechanism, &bytes), Err(Duplicate(u32::from(tag))));
     }
 }
 
 type Write<'a> = &'a dyn Fn(&mut [u8]) -> Result<usize, BuildError>;
+type Parse<'a> = &'a dyn Fn(&[u8]) -> Result<(), TemplateError>;
 
 #[test]
 fn builders_write_nothing_when_they_refuse() {
@@ -444,5 +447,177 @@ fn constructed_length_forms_change_at_128_and_256_bytes() {
             cat(&[header, &value]),
             "{len}"
         );
+    }
+}
+
+/// Appendix A.6 (Table 25) and §4.1.8: the key establishment command, `81` before `82 00`. CBH and `IDsH`
+/// are zeros there and X and Y are not printed.
+#[test]
+fn standard_key_establishment_command_puts_the_challenge_first() {
+    let mut data = [0; 74];
+    data[9] = 0x04;
+    let command = DynamicAuthentication {
+        challenge: Some(&data),
+        response: Some(&[]),
+        ..DynamicAuthentication::default()
+    };
+    let bytes = cat(&[&[0x7C, 0x4E, 0x81, 0x4A], &data, &[0x82, 0x00]]);
+    assert_eq!(built(|o| command.write_key_establishment(o)), bytes);
+    assert_eq!(DynamicAuthentication::parse(&bytes), Ok(command));
+    // the same objects for another use keep `82 00` first
+    assert_eq!(built(|o| command.write(o))[..4], [0x7C, 0x4E, 0x82, 0x00]);
+}
+
+#[test]
+fn constructed_orders_with_a_challenge_and_an_exponentiation() {
+    let template = DynamicAuthentication {
+        challenge: Some(&[0xC1]),
+        response: Some(&[]),
+        exponentiation: Some(&[0xE5]),
+        ..DynamicAuthentication::default()
+    };
+    assert_eq!(
+        built(|o| template.write(o)),
+        [0x7C, 0x08, 0x82, 0x00, 0x81, 0x01, 0xC1, 0x85, 0x01, 0xE5]
+    );
+    assert_eq!(
+        built(|o| template.write_key_establishment(o)),
+        [0x7C, 0x08, 0x81, 0x01, 0xC1, 0x82, 0x00, 0x85, 0x01, 0xE5]
+    );
+}
+
+#[test]
+fn constructed_padding_surrounds_a_template_but_does_not_enter_it() {
+    let apt = applet_apt();
+    let key = built(|o| PublicKey::Ecc { point: &[4; 65] }.write(o));
+    let auth: &[u8] = &[0x7C, 0x02, 0x82, 0x00];
+    let parsers: [(&[u8], Parse); 3] = [
+        (&apt, &|b| ApplicationProperties::parse(b).map(|_| ())),
+        (auth, &|b| DynamicAuthentication::parse(b).map(|_| ())),
+        (&key, &|b| {
+            PublicKey::parse(MechanismId::EccP256, b).map(|_| ())
+        }),
+    ];
+    for (bytes, parse) in parsers {
+        assert_eq!(parse(&cat(&[&[0x00, 0xFF], bytes, &[0xFF, 0x00]])), Ok(()));
+        for after in [&[0x01][..], &[0x00, 0x7C, 0x00]] {
+            assert_eq!(parse(&cat(&[bytes, after])), Err(TrailingData));
+        }
+        assert_eq!(parse(&[0x00, 0xFF]), Err(Truncated));
+    }
+    for inner in [0x00, 0xFF] {
+        let auth = [0x7C, 0x03, inner, 0x82, 0x00];
+        assert_eq!(DynamicAuthentication::parse(&auth), Err(BadTag));
+        let auth = [0x7C, 0x03, 0x82, 0x00, inner];
+        assert_eq!(DynamicAuthentication::parse(&auth), Err(BadTag));
+    }
+}
+
+/// Lengths written longer than needed, `83` and `84` among them.
+#[test]
+fn constructed_three_and_four_byte_length_fields_are_read() {
+    for bytes in [
+        &[0x7C, 0x83, 0x00, 0x00, 0x03, 0x82, 0x01, 0xAB][..],
+        &[0x7C, 0x84, 0x00, 0x00, 0x00, 0x03, 0x82, 0x01, 0xAB],
+        &[0x7C, 0x06, 0x82, 0x83, 0x00, 0x00, 0x01, 0xAB],
+        &[0x7C, 0x07, 0x82, 0x84, 0x00, 0x00, 0x00, 0x01, 0xAB],
+    ] {
+        let read = DynamicAuthentication::parse(bytes).unwrap();
+        assert_eq!(read.response, Some(&[0xAB][..]), "{bytes:02X?}");
+    }
+    // every length byte counts
+    let mut long = vec![
+        0x7C, 0x84, 0x00, 0x01, 0x00, 0x08, 0x82, 0x83, 0x01, 0x00, 0x03,
+    ];
+    long.resize(long.len() + 0x1_0003, 0x5A);
+    let read = DynamicAuthentication::parse(&long).unwrap();
+    assert_eq!(read.response.unwrap().len(), 0x1_0003);
+}
+
+#[test]
+fn constructed_apt_skips_unlisted_tags_of_two_and_three_bytes() {
+    let inner = cat(&[
+        &[0x9F, 0x81, 0x01, 0x01, 0x00],
+        &[0x4F, 0x01, 0x07],
+        &[0x5F, 0x2F, 0x00],
+        &[0x79, 0x07, 0xDF, 0xFF, 0x7F, 0x00, 0x4F, 0x01, 0x09],
+    ]);
+    let bytes = cat(&[&[0x61, u8::try_from(inner.len()).unwrap()], &inner]);
+    let apt = ApplicationProperties::parse(&bytes).unwrap();
+    assert_eq!((apt.aid, apt.authority_aid), (&[0x07][..], &[0x09][..]));
+
+    assert_eq!(
+        DynamicAuthentication::parse(&[0x7C, 0x04, 0x9F, 0x81, 0x01, 0x00]),
+        Err(UnknownTag(0x009F_8101))
+    );
+    for tag in [
+        // second byte `00`, `1E` and `80`; a fourth tag byte
+        &[0x9F, 0x00, 0x00][..],
+        &[0x9F, 0x1E, 0x00],
+        &[0x9F, 0x80, 0x01, 0x00],
+        &[0x9F, 0x81, 0x81, 0x01, 0x00],
+    ] {
+        let bytes = cat(&[&[0x61, u8::try_from(tag.len()).unwrap()], tag]);
+        assert_eq!(
+            ApplicationProperties::parse(&bytes),
+            Err(BadTag),
+            "{tag:02X?}"
+        );
+    }
+}
+
+#[test]
+fn constructed_apt_with_two_algorithm_templates_is_refused() {
+    let ac: &[u8] = &[0xAC, 0x06, 0x80, 0x01, 0x11, 0x06, 0x01, 0x00];
+    let inner = cat(&[&[0x4F, 0x01, 0x07, 0x79, 0x03, 0x4F, 0x01, 0x09], ac, ac]);
+    let bytes = cat(&[&[0x61, u8::try_from(inner.len()).unwrap()], &inner]);
+    assert_eq!(ApplicationProperties::parse(&bytes), Err(Duplicate(0xAC)));
+}
+
+#[test]
+fn constructed_long_rsa_and_p384_keys_that_do_not_fit() {
+    for len in [256, 383, 385] {
+        let modulus = vec![1; len];
+        let bytes = built(|o| {
+            PublicKey::Rsa {
+                modulus: &modulus,
+                exponent: &[3],
+            }
+            .write(o)
+        });
+        assert_eq!(
+            PublicKey::parse(MechanismId::Rsa3072, &bytes),
+            Err(BadValue(0x81)),
+            "{len}"
+        );
+    }
+    let mut point = [0x04; 97];
+    point[0] = 0x03;
+    let bytes = built(|o| PublicKey::Ecc { point: &point }.write(o));
+    assert_eq!(
+        PublicKey::parse(MechanismId::EccP384, &bytes),
+        Err(BadValue(0x86))
+    );
+}
+
+#[test]
+fn an_empty_aid_is_not_written() {
+    let good = ApplicationProperties {
+        aid: &PIV_AID,
+        authority_aid: &PIV_RID,
+        label: None,
+        url: None,
+        algorithms: None,
+    };
+    for apt in [
+        ApplicationProperties { aid: &[], ..good },
+        ApplicationProperties {
+            authority_aid: &[],
+            ..good
+        },
+    ] {
+        let mut out = [0xAA; 64];
+        assert_eq!(apt.write(&mut out), Err(BuildError::EmptyValue));
+        assert_eq!(out, [0xAA; 64]);
     }
 }
