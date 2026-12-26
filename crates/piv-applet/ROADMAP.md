@@ -158,3 +158,11 @@ is `apdu-exchange::exchange` over an in-memory `Transmit`, so the applet sees en
 | [open] | Not built: CHANGE REFERENCE DATA, RESET RETRY COUNTER and PUT DATA (no rung names them, so a blocked PIN stays blocked); extended-length responses; the Global PIN, OCC and pairing code | SP 800-73-5 Part 2 §3.2, §3.3 | none: not built |
 | [open] | The applet is checked against a real card trace or a real PIV client | none | none: every vector is constructed from the syntax tables |
 | [open] | The bytes of the standard were read from a rendered page | none | none: read through the `nist_*` text tools only; the GET DATA table came out with cells shifted between rows and was reassembled by row order (re-read 2026-12-15: the VERIFY and GENERAL AUTHENTICATE tables extracted cleanly); no page image was viewed |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Over random command sequences, whole, chained and damaged, a key is used only with the application selected and the PIN state the key asks for, only the right PIN verifies, a wrong one costs one retry, a blocked PIN stays blocked, and nothing is written past the response | SP 800-73-5 Part 1 §5.1, Table 5; Part 2 §3.2.1, §3.2.4 | `crates/piv-applet/tests/robust.rs::arbitrary_command_sequences_never_reach_a_key_without_its_pin_state` |

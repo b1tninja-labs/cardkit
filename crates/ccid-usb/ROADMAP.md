@@ -277,3 +277,16 @@ Tests are in `tests/tpdu_secure.rs`; every byte string is `constructed`.
 | [open] | The `CMD_NOT_ABORTED` error that the Abort command's error table names: its numeric code is in neither that table nor Table 6.2-2 (checked in the `pdftotext -raw` text), so it cannot be mapped; any failure is carried raw. Re-read through the primarysource tools: Table 6.2-2 (lines 3068-3096) lists no name beyond `PIN_CANCELLED`, `CMD_SLOT_BUSY` and the user and reserved ranges, and its extraction still misaligns names and codes; the code stays unknown | CCID 1.1 §6.1.13 (2660-2671) | commands::an_abort_answered_with_a_failure_carries_the_raw_error [M47] (the carrying only) |
 | [open] | A trace from a real reader: every byte string here is constructed, and no reader's behaviour (extension counts, chain answers, ZLP handling) has been observed | none | none |
 | [open] | UNVERIFIED expectation, not a fact: a CCID reader may already be claimed by an operating-system smart-card driver (for example the PC/SC stack), so exclusive USB access may not be possible without replacing or detaching that driver. Nothing in the corpus says so; it has not been tried. A backend crate would have to find out | none (CCID 1.1 is silent) | none |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Behind a device that damages, loses and forges T=1 blocks, every call of `T1Reader` ends, and unless a block was forged with a right EDC the response delivered is the card's | ISO/IEC 7816-3:2006 §11.6 | `crates/ccid-usb/tests/robust.rs::a_t1_reader_behind_a_noisy_or_lying_device_ends_and_delivers_no_wrong_bytes` |
+| [ok] | A `T1Reader` kept after failures resynchronises and delivers again | ISO/IEC 7816-3:2006 §11.6.3 | `crates/ccid-usb/tests/robust.rs::a_t1_reader_that_is_kept_after_failures_still_ends` |
+| [ok] | `T0Reader` behind a card that answers any data and status words ends, within the output buffer | ISO/IEC 7816-3:2006 §12.2 | `crates/ccid-usb/tests/robust.rs::a_t0_reader_behind_a_hostile_card_ends_within_the_buffer` |
+| [ok] | PPS over a damaged reply ends in an outcome or an error, and only a protocol the ATR offers is negotiated | ISO/IEC 7816-3:2006 §9; CCID 1.1 §3.2 | `crates/ccid-usb/tests/robust.rs::pps_over_a_hostile_reply_ends_in_an_outcome_or_an_error` |
+| [ok] | `IccdControl`, versions A and B, against a control pipe that answers anything: every call ends and no length passes the caller's buffer | ICCD 1.0 §6.2 | `crates/ccid-usb/tests/robust.rs::an_iccd_control_device_that_answers_anything_ends_within_the_buffer` |
+| [ok] | Damaged configuration blobs are refused or give a reader description that can carry data | CCID 1.1 §5.1 | `crates/ccid-usb/tests/robust.rs::damaged_configurations_never_panic_the_setup_of_a_driver` |

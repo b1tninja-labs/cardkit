@@ -275,3 +275,14 @@ Code: `src/atr.rs` (`Fi`, `Di`, `FiDi`, `ClockCycles`) and `src/pps.rs`.
 | [open] | The APDUs are checked against bytes captured from a real card or reader | none | none: every vector is from the standard's tables or constructed |
 | [open] | The source tables were read from a rendered page | none | none: the worked APDUs were read from the layout text and `pdftotext -raw`, which share one text layer; no page image was viewed |
 | [ok] | Status words `64xx` to `66xx` are execution errors and `67xx` to `6Fxx` checking errors | ISO/IEC 7816-4:2005 §5.1.3, Figure 1 (re-read through the `primarysource` ISO collection 2026-12-15; later editions not checked) | `tests/response_status.rs::sw1_66_is_an_execution_error_with_the_rest_of_64_to_66`, `classification_table` (failed on the old `66xx` classification) |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Data object lists, EF.DIR, FCP, EF.ATR and paths built and then damaged are read without panic, what is handed out lies inside the input, and no iterator yields more items than there are bytes | ISO/IEC 7816-4:2005 §5.2, §5.3, §8 | `crates/apdu-core/tests/mutate.rs::damaged_card_structures_stay_inside_their_bytes` |
+| [ok] | A generated and damaged Answer-to-Reset is refused, or every byte of it is accounted for | ISO/IEC 7816-3:2006 §8.2 | `crates/apdu-core/tests/mutate.rs::damaged_answers_to_reset_parse_or_are_refused` |
+| [ok] | A damaged command APDU, T=1 block or PPS frame that parses encodes back to the same bytes | ISO/IEC 7816-3:2006 §9.2, §11.3, §12.1 | `crates/apdu-core/tests/mutate.rs::damaged_frames_round_trip_when_they_parse` |
+| [ok] | Command chaining and ENVELOPE splitting lose and repeat no byte for any length and segment size | ISO/IEC 7816-4:2005 §5.1.1.1 | `crates/apdu-core/tests/mutate.rs::what_is_split_comes_back_whole` |

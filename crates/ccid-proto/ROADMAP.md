@@ -139,3 +139,14 @@ Test = `file::function` under `tests/`, or `src/<module>::tests::function` for u
 | [ok] | `no_std` holds: the crate builds for the bare-metal targets `thumbv7em-none-eabi` and `thumbv6m-none-eabi` | `Cargo.toml` | `cargo build -p ccid-proto --target thumbv7em-none-eabi` (also `thumbv6m-none-eabi`); fails with E0463 when `extern crate std;` is made unconditional in `src/lib.rs` [B45]. Run on the default toolchain only: the 1.85 toolchain here has no bare-metal target installed |
 | [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p ccid-proto` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
 | [ok] | `cargo clippy --all-targets -- -D warnings` is clean on the 1.85.0 toolchain | `docs/msrv.md` | `cargo +1.85.0 clippy --all-targets -- -D warnings` failed on `clippy::precedence` at `src/interrupt.rs` lines 51 and 85 before they were parenthesised (the failing run is the proof) and passes after; run by hand 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, also ran this clippy command on 1.85 and concluded success |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Damaged Bulk messages are refused, or parse to a value that encodes and parses to itself | CCID 1.1 §6.1, §6.2 | `crates/ccid-proto/tests/robust.rs::damaged_messages_round_trip_when_they_parse` |
+| [ok] | Damaged PIN structures are refused, or encode back to the same bytes | CCID 1.1 §6.1.11 | `crates/ccid-proto/tests/robust.rs::damaged_pin_structures_round_trip_when_they_parse` |
+| [ok] | Over random commands, responses, removals and resumes, a slot is freed only by a final response with the sequence number and type of the command it holds | CCID 1.1 §6.1, §6.2 | `crates/ccid-proto/tests/robust.rs::a_slot_is_freed_only_by_the_response_of_the_command_it_holds` |
+| [ok] | Any slot number is answered by the slot change map: none overflows | CCID 1.1 §6.3.1 | `crates/ccid-proto/tests/robust.rs::any_slot_number_is_answered_by_the_slot_change_map` |
