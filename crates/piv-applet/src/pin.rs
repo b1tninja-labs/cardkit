@@ -4,6 +4,7 @@ use apdu_core::{Command, Error, StatusWord};
 use piv_model::{AuthRef, PIN_MAX_LEN, PinError, StatusWord as PivStatus, pad_pin};
 
 use crate::applet::{PivApplet, refuse, word};
+use crate::backend::KeyBackend;
 
 /// The largest retry value a PIN can be configured with, 10.
 ///
@@ -67,7 +68,7 @@ fn is_presented_form(data: &[u8]) -> bool {
     pad_pin(&data[..digits]).is_ok_and(|padded| padded.as_slice() == data)
 }
 
-impl PivApplet<'_> {
+impl<B: KeyBackend> PivApplet<'_, B> {
     /// VERIFY, SP 800-73-5 Part 2 §3.2.1 and §3.2.1.1.
     pub(crate) fn verify(&mut self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
         if cmd.cla != piv_model::header::CLA_PLAIN {
@@ -92,12 +93,12 @@ impl PivApplet<'_> {
                 // §3.2.1 defines P1 `FF` only with the data field absent.
                 return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
             }
-            self.state.pin_verified = false;
+            self.state.security.pin_verified = false;
             return refuse(StatusWord::SUCCESS, out);
         }
         if cmd.data.is_empty() {
             // §3.2.1: the query. It changes nothing.
-            let status = if self.state.pin_verified {
+            let status = if self.state.security.pin_verified {
                 StatusWord::SUCCESS
             } else {
                 retries_word(self.state.retries_left)
@@ -114,11 +115,12 @@ impl PivApplet<'_> {
             return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
         }
         if pin.matches(cmd.data) {
-            self.state.pin_verified = true;
+            self.state.security.pin_verified = true;
+            self.state.security.pin_fresh = true;
             self.state.retries_left = pin.retries;
             return refuse(StatusWord::SUCCESS, out);
         }
-        self.state.pin_verified = false;
+        self.state.security.pin_verified = false;
         self.state.retries_left -= 1;
         refuse(retries_word(self.state.retries_left), out)
     }

@@ -4,10 +4,13 @@ The card side of the PIV Card Application of NIST SP 800-73-5 Part 2: one comman
 `#![no_std]`, no allocation, no keys, `unsafe` forbidden by the workspace lint table. Specified by
 `docs/design/piv-applet.md`; the status of every obligation is in `ROADMAP.md`.
 
-This is rung V2: SELECT of the PIV application; GET DATA under each object's read rule; VERIFY of the PIV Card
-Application PIN (key reference `80`) with its retry counter and security status; and GET RESPONSE of a response over
-256 bytes. Every other PIV command is refused with `6A 81`, secure messaging with `68 82`, an unknown instruction with
-`6D 00`. No key operation, no PIN change or unblock, no CCID side.
+This is rung V3: SELECT of the PIV application; GET DATA under each object's read rule; VERIFY of the PIV Card
+Application PIN (key reference `80`) with its retry counter and security status; GENERAL AUTHENTICATE with the
+asymmetric keys, with command chaining; GENERATE ASYMMETRIC KEY PAIR; and GET RESPONSE of a response over 256 bytes.
+The private keys are behind the `KeyBackend` trait (`with_backend`), which the crate does not implement beyond
+`NoKeys`. There is no administrator authentication, so GENERATE is always refused with `69 82`. CHANGE REFERENCE DATA,
+RESET RETRY COUNTER and PUT DATA are refused with `6A 81`, secure messaging with `68 82`, an unknown instruction with
+`6D 00`. No CCID side.
 
 The retry counter lives in the applet value: keep the value for as long as the card is meant to remember it.
 `reset` is a card reset; it clears the security status and keeps the counter.
