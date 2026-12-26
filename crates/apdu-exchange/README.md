@@ -78,7 +78,8 @@ assert_eq!(reply.data, [1, 2]);
    not `61xx`, at most `max_get_response` times (default 256, which carries 64 KiB in 256-byte pieces); one more
    is `Error::GetResponseLimit`.
 4. **`6Cxx`.** On the final command, the same command is resent once with Le = SW2 (`00` meaning 256). A second
-   `6Cxx` is `Error::RepeatedWrongLe`. `WrongLe::Report` turns the resend off.
+   `6Cxx` is `Error::RepeatedWrongLe`. `WrongLe::Report` turns the resend off: it is the caller's opt-out where a
+   resend could run the command twice (see Idempotence).
 5. **Reader resolves.** With `Capabilities::reader_resolves` set (a transport that resolves both statuses itself) neither step 3 nor
    step 4 happens: whatever status the reader returns is returned.
 6. **Bounds and errors.** The caller's output buffer full is `Error::OutputFull`; the transport's own error is
@@ -123,10 +124,15 @@ assert_eq!(reply.data, [1, 2]);
 - **Chaining edits bit 5 of any CLA.** 7816-4 §5.1.1.1 defines it for the interindustry class only; on a proprietary
   class byte (`80` to `FE`) or a reserved one (`20` to `3F`) the bit is not a chaining flag. Not refused.
 - **Data of an intermediate `9000` is discarded.** SP 800-73-5 Part 2 A.4.1 Response 1 shows none.
-- **`6Cxx` is corrected only on the command, not on GET RESPONSE.** A `6Cxx` answering a GET RESPONSE is returned
-  as the status (7816-4 §5.1.3 would allow a resend; declining is policy). A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
+- **`6Cxx` is corrected only on the command, not on GET RESPONSE.** A `6Cxx` answering a GET RESPONSE that this
+  crate sent is returned as the status (7816-4 §5.1.3 would allow a resend; declining is policy). One that answered
+  a reader's GET RESPONSE cannot be told from one to the command and is treated as that (see Idempotence). A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
 - **Maximum sizes.** `Capabilities::max_command` and `max_response` bound the encoded command and the response; the
-  transport's response buffer is passed to it capped at `max_response`.
+  transport's response buffer is passed to it capped at `max_response`. The Le of GET RESPONSE is at most
+  `max_response` less 2, so that its answer fits one response (a short level CCID reader with a small
+  `dwMaxCCIDMessageLength`); with `max_response` of 2 or less nothing is fetched and the `61xx` is returned. A
+  smaller Le means more GET RESPONSE commands, counted against `max_get_response`. The Le of the command itself is
+  the caller's and is not cut.
 
 ## Idempotence: what can be repeated safely
 
@@ -143,6 +149,10 @@ assert_eq!(reply.data, [1, 2]);
   7816-3:2006 §12.2.1 (Table 14) also calls it "process aborted". The standards are silent on volatile state and on
   work a card may have done before aborting (a signature computed and discarded, a counter in RAM). For a command
   with such side effects set `WrongLe::Report` and handle `6Cxx` yourself.
+- **One `6Cxx` is not a refusal of the command.** A T=0 reader at an APDU level sends GET RESPONSE itself, and after a
+  `61xx` it maps the status of that second exchange onto the response APDU unchanged (ISO/IEC 7816-3:2006 §12.2.5
+  case 4S.3). If that status is `6Cxx`, the command has already run, the host sees only `6Cxx`, and the default
+  policy resends the command. `WrongLe::Report` is the opt-out; this is an `[open]` row in `ROADMAP.md`.
 - **Chaining is caller-controlled.** `Chaining::Never` guarantees a command is never split; one that needs it fails
   with `ChainingNotAllowed` before anything is sent.
 
@@ -566,3 +576,12 @@ with the file's test (`pps` or `card`) run, the original bytes written back.
 | M394 | the record is given no response data | `an_assigned_number_fetched_by_get_response_is_recorded` and another |
 | M395 | the command's own status is not noted | `the_record_takes_the_commands_own_status_not_get_responses` and others |
 
+### The Le of GET RESPONSE
+
+Ids `M410` and `M411`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test traffic` run, the
+file restored from a copy outside the repository.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M410 | the Le of GET RESPONSE is not cut to `max_response` less 2 | `traffic::get_response_asks_for_no_more_than_one_response_can_hold` |
+| M411 | GET RESPONSE is sent although a response holds no data byte | `traffic::get_response_is_not_sent_when_a_response_holds_no_data_byte` |

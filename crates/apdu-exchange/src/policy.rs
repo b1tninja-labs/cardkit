@@ -48,7 +48,9 @@ pub enum Oversize {
 pub enum WrongLe {
     /// Resend the same command once with Le = SW2 (`00` meaning 256). `6Cxx` means the card aborted
     /// the process with non-volatile memory unchanged (ISO/IEC 7816-4:2005 §5.1.3), so the first
-    /// attempt did not complete; see the crate README for what the standard leaves open.
+    /// attempt did not complete; see the crate README for what the standard leaves open. That does not
+    /// hold for a `6Cxx` that a T=0 reader passes up from its own GET RESPONSE (ISO/IEC 7816-3:2006
+    /// §12.2.5 case 4S.3): the command has run, and the host cannot tell.
     Resend,
     /// Return the `6Cxx` status to the caller and send nothing more.
     Report,
