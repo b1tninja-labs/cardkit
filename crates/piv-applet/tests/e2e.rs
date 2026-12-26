@@ -1,8 +1,8 @@
 //! Whole flows with the host side of the workspace and the applet connected in process.
 //!
 //! The host is `apdu-exchange` (directly over the applet, or over a `ccid-usb` reader whose USB device is the
-//! [`Bench`] below); the card is `piv-applet`, behind `apdu_exchange::t1_card::T1Card` where the reader is at
-//! TPDU level. No real reader, card or key is involved.
+//! [`Bench`] below); the card is `piv-applet`, behind `apdu_exchange::t1_card::T1Card` or
+//! `apdu_exchange::t0_card::T0Card` where the reader is at TPDU level. No real reader, card or key is involved.
 //!
 //! Every byte here is CONSTRUCTED: the PIN, the ATRs, the object values, the APDU templates (from the command
 //! syntax of SP 800-73-5 Part 2 §3.2.1 and §3.2.4), the CCID messages and descriptors, and the key results,
@@ -15,12 +15,14 @@ use std::collections::VecDeque;
 
 use apdu_core::t1::{Edc, Params};
 use apdu_core::{Atr, Command, StatusWord, tlv_objects};
+use apdu_exchange::t0::{Event, Step, T0Engine, Tpdu};
+use apdu_exchange::t0_card::{self, CardEvent as T0Event, CardStep as T0Step, T0Card, Transfer};
 use apdu_exchange::t0_driver::T0Options;
 use apdu_exchange::t1_card::{CardEvent, CardStep, T1Card};
 use apdu_exchange::{
     Buffers, Capabilities, LogicalChannels, Oversize, Policy, Transmit, exchange, exchange_tracked,
 };
-use ccid_usb::{Error as CcidError, FiDiChoice, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
+use ccid_usb::{FiDiChoice, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
 use piv_applet::{KeyBackend, KeyError, PivApplet};
 use piv_model::{AlgorithmId, DataObject, KeyRef, MechanismId, PIV_AID};
 
@@ -202,9 +204,137 @@ enum Contacts {
         blocks: usize,
         bwi_seen: Vec<u8>,
     },
-    /// A TPDU level reader with a T=0 card: the TPDU is given to the applet as it is, because there is no
-    /// card side of T=0.
-    T0,
+    /// A TPDU level reader with a T=0 card: the reader's side of each TPDU is `T0Engine`, the card's `T0Card`,
+    /// and they exchange one character at a time.
+    T0(Box<T0Line>),
+}
+
+/// The card of a T=0 slot.
+struct T0Line {
+    card: T0Card,
+    command: [u8; t0_card::MAX_COMMAND_LEN],
+    response: Vec<u8>,
+    /// Send a NULL byte before answering each command.
+    null: bool,
+    nulls: usize,
+    /// The command headers the card saw.
+    headers: Vec<[u8; 5]>,
+}
+
+impl T0Line {
+    fn new(null: bool) -> Self {
+        Self {
+            card: T0Card::new(),
+            command: [0; t0_card::MAX_COMMAND_LEN],
+            response: Vec::new(),
+            null,
+            nulls: 0,
+            headers: Vec::new(),
+        }
+    }
+
+    /// One character to the card; returns what the card sends for it, running the applet as asked.
+    fn character(
+        &mut self,
+        byte: u8,
+        applet: &mut PivApplet<'_, MockKeys>,
+        processed: &mut Vec<Vec<u8>>,
+    ) -> Vec<u8> {
+        let mut tx = [0; t0_card::TX_LEN];
+        let mut sent = Vec::new();
+        let mut event = T0Event::Character(byte);
+        loop {
+            let step = self
+                .card
+                .step(event, &self.response, &mut tx, &mut self.command)
+                .unwrap();
+            event = match step {
+                T0Step::Receive => return sent,
+                T0Step::Send { len } => {
+                    sent.extend_from_slice(&tx[..len]);
+                    if tx[..len] != [0x60] {
+                        return sent;
+                    }
+                    self.nulls += 1;
+                    T0Event::Respond
+                }
+                T0Step::Header(header) => {
+                    self.headers.push(header);
+                    T0Event::Transfer(piv_transfer(header[1]))
+                }
+                T0Step::Command { len } => {
+                    if self.command[1] == 0xC0 {
+                        // GET RESPONSE that the card holds nothing for: no Header step.
+                        self.headers.push(self.command[..5].try_into().unwrap());
+                    }
+                    self.response = answer(applet, processed, &self.command[..len]);
+                    if self.null {
+                        T0Event::Null
+                    } else {
+                        T0Event::Respond
+                    }
+                }
+            };
+        }
+    }
+
+    /// The reader's side of one command TPDU (CCID 1.1 §3.2.1): `CLA INS P1 P2` is case 1 and gets `P3 = 00`,
+    /// five bytes fetch data, more send it. Returns the data and `SW1 SW2`.
+    fn tpdu(
+        &mut self,
+        data: &[u8],
+        applet: &mut PivApplet<'_, MockKeys>,
+        processed: &mut Vec<Vec<u8>>,
+    ) -> Vec<u8> {
+        let [cla, ins, p1, p2] = data[..4].try_into().unwrap();
+        let tpdu = match data.len() {
+            5 => {
+                let ne = if data[4] == 0 {
+                    256
+                } else {
+                    u32::from(data[4])
+                };
+                Tpdu::outgoing(cla, ins, p1, p2, ne)
+            }
+            _ => Tpdu::incoming(cla, ins, p1, p2, data.get(5..).unwrap_or_default()),
+        }
+        .unwrap();
+        let mut engine = T0Engine::new();
+        let (mut tx, mut out) = ([0; 260], [0; 256]);
+        let mut from_card = VecDeque::new();
+        let mut step = engine.step(&tpdu, Event::Start, &mut tx, &mut out).unwrap();
+        loop {
+            match step {
+                Step::Send { len } => {
+                    for &b in &tx[..len] {
+                        assert!(from_card.is_empty(), "the card spoke out of turn");
+                        from_card.extend(self.character(b, applet, processed));
+                    }
+                }
+                Step::Receive => {}
+                Step::Done { data_len, sw } => {
+                    assert!(from_card.is_empty(), "the card sent more than was read");
+                    let mut reply = out[..data_len].to_vec();
+                    reply.extend_from_slice(&[sw.sw1(), sw.sw2()]);
+                    return reply;
+                }
+            }
+            let byte = from_card.pop_front().expect("the card is silent");
+            step = engine
+                .step(&tpdu, Event::Character(byte), &mut tx, &mut out)
+                .unwrap();
+        }
+    }
+}
+
+/// Which way the data of a PIV command goes: the card's application knows it from INS (ISO/IEC 7816-3:2006
+/// §10.3.1). VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER and PUT DATA return no data (SP 800-73-5
+/// Part 2 §3.2, §3.3.1).
+fn piv_transfer(ins: u8) -> Transfer {
+    match ins {
+        0x20 | 0x24 | 0x2C | 0xDB => Transfer::Incoming,
+        _ => Transfer::IncomingThenOutgoing,
+    }
 }
 
 /// The mock USB device of a CCID reader with the applet as its card.
@@ -318,14 +448,7 @@ impl Bench<'_> {
                     }
                 }
             }
-            Contacts::T0 => {
-                let mut tpdu = data.to_vec();
-                if tpdu.len() == 4 {
-                    // CCID 1.1 §3.2.1: the reader adds P3 `00`.
-                    tpdu.push(0);
-                }
-                (0, answer(&mut self.applet, &mut self.processed, &tpdu))
-            }
+            Contacts::T0(line) => (0, line.tpdu(data, &mut self.applet, &mut self.processed)),
         }
     }
 }
@@ -421,7 +544,8 @@ where
     T::Error: core::fmt::Debug,
 {
     // A command of 394 bytes (the longest here) may go out whole on an extended transport.
-    let (mut tx, mut rx, mut out) = ([0; 1024], [0; 1024], [0; 4096]);
+    // A T=0 reader follows `61xx` itself, so the response buffer holds the whole of the longest object.
+    let (mut tx, mut rx, mut out) = ([0; 1024], [0; 4096], [0; 4096]);
     let buffers = Buffers {
         command: &mut tx,
         response: &mut rx,
@@ -906,14 +1030,10 @@ fn a_corrupted_t1_block_is_recovered_without_running_a_command_twice() {
 
 // ---- (c) T=0 ----------------------------------------------------------------------------------
 
-/// What works over T=0 without a card side of T=0: a command with no response data (VERIFY). A command with
-/// data and a response (SELECT, GET DATA, GENERAL AUTHENTICATE) does not: ISO/IEC 7816-3:2006 §12.2.5 has the
-/// card answer a status alone and hold the data for GET RESPONSE, and the applet answers the data at once.
-#[test]
-fn a_t0_reader_carries_verify_but_not_a_response_to_command_data() {
-    let values = Values::new();
-    let objects = values.objects();
-    let bench = Bench::new(applet(&values, &objects), Contacts::T0, atr_t0());
+/// A TPDU level reader with a T=0 card: ATR, parameters, `T0Reader`, the whole flow. Returns the bench.
+fn t0_flow<'a>(values: &'a Values, objects: &'a [(DataObject, &'a [u8])], null: bool) -> Bench<'a> {
+    let contacts = Contacts::T0(Box::new(T0Line::new(null)));
+    let bench = Bench::new(applet(values, objects), contacts, atr_t0());
     let mut scratch = [0; 271];
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
     let mut buf = [0; 33];
@@ -924,23 +1044,59 @@ fn a_t0_reader_carries_verify_but_not_a_response_to_command_data() {
         .set_parameters_from_atr(&atr, FiDiChoice::Default)
         .unwrap();
     let mut t0 = T0Reader::new(reader, T0Options::DEFAULT).unwrap();
+    whole_flow(&mut t0, values);
+    t0.into_reader().into_usb()
+}
 
-    let mut response = [0; 300];
-    let mut command = [0; 64];
-    let n = select()
-        .encode_into(apdu_core::Form::Short, &mut command)
-        .unwrap();
-    assert!(matches!(
-        t0.transmit(&command[..n], &mut response),
-        Err(CcidError::T0Response { .. })
-    ));
-    // The applet did act on the SELECT; only its answer is unreadable at T=0.
-    let right = padded(PIN);
-    assert_eq!(send(&mut t0, &verify(&right)).1, 0x9000);
-    let status = Command::new(0x00, 0x20, 0x00, 0x80);
-    assert_eq!(send(&mut t0, &status).1, 0x9000);
+fn t0_line<'b>(bench: &'b Bench<'_>) -> &'b T0Line {
+    match &bench.contacts {
+        Contacts::T0(line) => line,
+        _ => panic!("not a T=0 bench"),
+    }
+}
 
-    let bench = t0.into_reader().into_usb();
-    assert!(bench.applet.is_pin_verified());
-    assert_eq!(bench.processed.len(), 3);
+#[test]
+fn a_tpdu_t0_reader_completes_the_flow() {
+    let values = Values::new();
+    let objects = values.objects();
+    let bench = t0_flow(&values, &objects, false);
+    assert_every_operation_reached_the_keys(&bench.applet);
+    // Without an ENVELOPE buffer the host chains, as with short APDUs.
+    assert_eq!(chain_links(&bench.processed), 4);
+    // The applet divides long responses itself, and is asked for the rest as often as over T=1.
+    assert_eq!(get_responses(&bench.processed), 13);
+    let line = t0_line(&bench);
+    assert_eq!(line.card.held_len(), 0);
+    // Every TPDU the card saw a header of was one of the applet's commands: the GET RESPONSE that fetches
+    // what the card holds after a command with data raises no step.
+    assert_eq!(line.headers.len(), bench.processed.len());
+}
+
+#[test]
+fn null_bytes_of_a_t0_card_do_not_disturb_the_flow() {
+    let values = Values::new();
+    let objects = values.objects();
+    let bench = t0_flow(&values, &objects, true);
+    assert_every_operation_reached_the_keys(&bench.applet);
+    assert_eq!(t0_line(&bench).nulls, bench.processed.len());
+}
+
+/// SELECT over T=0 is `61xx` and then GET RESPONSE (ISO/IEC 7816-3:2006 §12.2.5): the TPDUs, byte for byte.
+#[test]
+fn a_t0_select_is_two_tpdus() {
+    let values = Values::new();
+    let objects = values.objects();
+    let mut applet = applet(&values, &objects);
+    let mut processed = Vec::new();
+    let mut line = T0Line::new(false);
+    let mut command = vec![0x00, 0xA4, 0x04, 0x00, 11];
+    command.extend_from_slice(&PIV_AID);
+    let first = line.tpdu(&command, &mut applet, &mut processed);
+    assert_eq!(first, [0x61, 24]);
+    let second = line.tpdu(&[0x00, 0xC0, 0x00, 0x00, 24], &mut applet, &mut processed);
+    assert_eq!(second.len(), 26);
+    assert_eq!((second[0], &second[24..]), (0x61, &[0x90, 0x00][..]));
+    // The applet saw the SELECT alone, with the Le the card supplies.
+    command.push(0x00);
+    assert_eq!(processed, [command]);
 }

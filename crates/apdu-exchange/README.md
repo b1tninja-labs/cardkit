@@ -32,6 +32,11 @@ and PIV meaning belongs to `piv-model` and `piv-applet`. It does not depend on e
 - T=1 card side, in the module `t1_card` (`apdu_exchange::t1_card`): `T1Card` (`new`, `step`, `request_abort`, `ifsc`, `ifsd`), `CardEvent` (`Received`, `Corrupt`, `Respond`,
   `RequestWtx`, `RequestIfs`), `CardStep` (`Send`, `Command`, `Wait`, `Aborted`), `MAX_ANSWERED_FAILURES`, `MAX_IFS_RETRANSMISSIONS`.
   For a turn between the blocks of a chain: `set_chain_turns` (off by default), `chain_turn`, `ChainTurn` (`Command`, `Response`).
+- T=0 card side, in the module `t0_card` (`apdu_exchange::t0_card`): `T0Card` (`new`, `step`, `reset`, `held_len`), `CardEvent`
+  (`Character`, `Transfer`, `Refuse`, `Respond`, `Null`), `CardStep` (`Receive`, `Header`, `Command`, `Send`), `Transfer` (`Incoming`,
+  `IncomingThenOutgoing`, `Outgoing`), `CardError`, `TX_LEN`, `MAX_COMMAND_LEN`. After each header the application says which way the
+  data goes; the card then hands over a command APDU and maps the response APDU onto `61xx`, GET RESPONSE and `6Cxx`. Short cases
+  only. Sans-IO, no allocation.
 - PPS, in the module `pps`: `PpsExchange` (`new`, `for_atr`, `step`), `PpsEvent`, `PpsStep` (`Send`, `Receive`, `Proceed`, `Deactivate`), `PpsFailure`, `PpsExchangeError`, `pps_waiting_time`, `PPS_WAITING_TIME_ETU`. The frame type is `apdu_core::Pps`.
 - Warm reset, in the module `reset`: `warm_reset_allowed`, `judge_reset_answer`, `ResetAnswer`, `RESET_LOW_CYCLES`, `RESET_IO_HIGH_CYCLES`, `RESET_ANSWER_MAX_CYCLES`, `WARM_RESET_MIN_CYCLES_AFTER_T0`.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`.
@@ -566,3 +571,29 @@ with the file's test (`pps` or `card`) run, the original bytes written back.
 | M394 | the record is given no response data | `an_assigned_number_fetched_by_get_response_is_recorded` and another |
 | M395 | the command's own status is not noted | `the_record_takes_the_commands_own_status_not_get_responses` and others |
 
+### T=0 card side
+
+`M396` to `M414`, applied once each to `src/t0_card.rs` by a script that checked the edited text occurs once, the tests
+`t0_card`, `e2e` of `piv-applet` or (`M414`) `fuzz` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M396 | case 4 data is sent at once, without `61xx` | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
+| M397 | no Le `00` appended to a case 4S command | `t0_card::case_3_is_acknowledged_and_hands_over_the_data_without_an_le` and others |
+| M398 | NULL sent in place of the ACK | `t0_card::case_3_is_acknowledged_and_hands_over_the_data_without_an_le` and others |
+| M399 | fewer bytes than Ne are not answered `6Cxx` | `t0_card::case_2_with_fewer_bytes_is_6cxx_and_the_reissue_does_not_run_again` and others |
+| M400 | `SW2` of `61xx` is not capped at 256 | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` |
+| M401 | a new command keeps the held data | `t0_card::another_command_drops_the_held_data` |
+| M402 | GET RESPONSE of any CLA fetches | `t0_card::another_command_drops_the_held_data` |
+| M403 | P1 P2 of GET RESPONSE not checked | `t0_card::a_get_response_with_p1_p2_is_6a86_and_the_data_stays` |
+| M404 | an aborted process sends its data | `t0_card::an_aborted_process_sends_no_data` |
+| M405 | nothing is held after a case 4 `9000` without data | `t0_card::a_case_4_command_with_9000_and_no_data_still_takes_a_get_response` and another |
+| M406 | `60` accepted as `SW1` | `t0_card::a_refused_event_changes_nothing` |
+| M407 | CLA `FF` and INS `6X`, `9X` accepted | `t0_card::cla_ff_and_ins_6x_9x_get_a_status_and_no_ack` |
+| M408 | a GET RESPONSE asking too much is served short | `t0_card::get_response_takes_less_with_61xx_and_more_is_6cxx` |
+| M409 | after a partial reissue the rest still waits for the reissue | `t0_card::case_2_reissued_with_less_than_na_leaves_the_rest_to_get_response` |
+| M410 | NULL sent at any time | `t0_card::null_is_sent_while_the_card_has_the_turn_and_only_then` |
+| M411 | the application status after the last byte becomes `9000` | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
+| M412 | GET RESPONSE stops for the caller to name its direction | `t0_card::an_application_that_says_61xx_is_asked_for_the_rest` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
+| M413 | a response APDU of another length serves the held data | `t0_card::a_refused_response_changes_nothing` |
+| M414 | no room check on `tx` when data is served | `fuzz::t0_card_survives_arbitrary_events_and_buffers` |

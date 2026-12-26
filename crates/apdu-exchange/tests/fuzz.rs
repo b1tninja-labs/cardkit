@@ -1,4 +1,4 @@
-//! Deterministic pseudo-random event sequences against the three sans-IO engines.
+//! Deterministic pseudo-random event sequences against the sans-IO engines.
 //!
 //! Not vectors: the events are generated, not taken from the standard or a device. The invariants are that no
 //! sequence panics, that a length the engine reports never passes the buffer it was given, and that a run
@@ -10,6 +10,7 @@
 use apdu_core::t1::{Block, Edc, Params, Pcb, RCode, SKind};
 use apdu_core::{Command, StatusWord};
 use apdu_exchange::t0::{self, T0Engine, Tpdu};
+use apdu_exchange::t0_card::{CardEvent, CardStep, T0Card, TX_LEN, Transfer};
 use apdu_exchange::t0_driver::{GetResponseLe, T0Driver, T0Options};
 use apdu_exchange::t1::{Event, Step, T1Engine, T1Error};
 use apdu_exchange::{Chaining, Policy};
@@ -327,4 +328,69 @@ fn t0_engine_and_driver_survive_arbitrary_events() {
             }
         }
     }
+}
+
+/// Headers that reach every branch come up often: CLA `00` and `FF`, GET RESPONSE, a refused INS, short P3.
+#[test]
+fn t0_card_survives_arbitrary_events_and_buffers() {
+    let (mut commands, mut fetched) = (0, 0);
+    for seed in 1..2000u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut card = T0Card::new();
+        let mut response = vec![0x90, 0x00];
+        let (mut tx, mut command) = ([0; 300], [0; 300]);
+        for _ in 0..300 {
+            let pick = |r: &mut Rng, from: &[u8]| {
+                let i = r.below(from.len() as u64 + 1) as usize;
+                from.get(i).copied().unwrap_or_else(|| r.byte())
+            };
+            let event = match r.below(12) {
+                0 => CardEvent::Transfer(
+                    [
+                        Transfer::Incoming,
+                        Transfer::IncomingThenOutgoing,
+                        Transfer::Outgoing,
+                    ][r.below(3) as usize],
+                ),
+                1 => CardEvent::Refuse(StatusWord(r.next() as u16)),
+                2 => CardEvent::Respond,
+                3 => CardEvent::Null,
+                _ => CardEvent::Character(pick(&mut r, &[0x00, 0xC0, 0x01, 0x02, 0x00])),
+            };
+            if event == CardEvent::Respond && r.below(4) > 0 {
+                let n = [0, 1, 2, 40, 256, 700][r.below(6) as usize];
+                response = vec![0xA5; n];
+                response.extend([pick(&mut r, &[0x90, 0x61, 0x6C, 0x69, 0x62]), r.byte()]);
+                response.truncate(if r.below(10) == 0 { 1 } else { n + 2 });
+            }
+            let tx_len = if r.below(10) == 0 {
+                r.below(5) as usize
+            } else {
+                TX_LEN
+            };
+            let room = if r.below(10) == 0 {
+                r.below(8) as usize
+            } else {
+                261
+            };
+            tx.fill(0xEE);
+            command.fill(0xEE);
+            let step = card.step(event, &response, &mut tx[..tx_len], &mut command[..room]);
+            assert!(tx[tx_len..].iter().all(|&b| b == 0xEE), "seed {seed}");
+            assert!(command[room..].iter().all(|&b| b == 0xEE), "seed {seed}");
+            match step {
+                Ok(CardStep::Send { len }) => {
+                    assert!(len <= tx_len, "seed {seed}");
+                    fetched += usize::from(len > 3);
+                }
+                Ok(CardStep::Command { len }) => {
+                    assert!(len <= room, "seed {seed}");
+                    commands += 1;
+                }
+                Ok(CardStep::Receive | CardStep::Header(_)) | Err(_) => {}
+            }
+        }
+    }
+    // The sweep is worth something only if it gets through commands and fetches.
+    assert!(commands > 1000 && fetched > 100, "{commands} {fetched}");
 }

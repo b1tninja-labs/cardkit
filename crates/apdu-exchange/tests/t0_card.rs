@@ -1,0 +1,744 @@
+//! The card side of T=0, byte by byte and against the interface-device side of this crate.
+//!
+//! Every byte here is CONSTRUCTED from the rules of ISO/IEC 7816-3:2006 §10.3 and §12.2: headers, data,
+//! response values and status words. None is taken from the standard's examples or from a real card.
+
+use std::collections::VecDeque;
+
+use apdu_core::{Command, StatusWord};
+use apdu_exchange::t0::{Event, Step};
+use apdu_exchange::t0_card::{
+    CardError, CardEvent, CardStep, MAX_COMMAND_LEN, T0Card, TX_LEN, Transfer,
+};
+use apdu_exchange::t0_driver::{GetResponseLe, T0Driver, T0Options};
+
+fn pattern(len: usize) -> Vec<u8> {
+    (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+}
+
+fn apdu(data: &[u8], sw: u16) -> Vec<u8> {
+    let mut v = data.to_vec();
+    v.extend_from_slice(&sw.to_be_bytes());
+    v
+}
+
+/// A card with its buffers and the response APDU the application last gave.
+struct Rig {
+    card: T0Card,
+    tx: [u8; TX_LEN],
+    command: [u8; MAX_COMMAND_LEN],
+    response: Vec<u8>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self {
+            card: T0Card::new(),
+            tx: [0; TX_LEN],
+            command: [0; MAX_COMMAND_LEN],
+            response: Vec::new(),
+        }
+    }
+
+    fn step(&mut self, event: CardEvent) -> Result<CardStep, CardError> {
+        self.card
+            .step(event, &self.response, &mut self.tx, &mut self.command)
+    }
+
+    /// Feeds characters; all but the last must ask for more.
+    fn chars(&mut self, bytes: &[u8]) -> CardStep {
+        let (last, first) = bytes.split_last().unwrap();
+        for &b in first {
+            assert_eq!(self.step(CardEvent::Character(b)), Ok(CardStep::Receive));
+        }
+        self.step(CardEvent::Character(*last)).unwrap()
+    }
+
+    fn sent(&self, step: CardStep) -> Vec<u8> {
+        let CardStep::Send { len } = step else {
+            panic!("{step:?}");
+        };
+        self.tx[..len].to_vec()
+    }
+
+    /// A header, classified; returns the step after [`CardEvent::Transfer`].
+    fn header(&mut self, header: [u8; 5], transfer: Transfer) -> CardStep {
+        assert_eq!(self.chars(&header), CardStep::Header(header));
+        self.step(CardEvent::Transfer(transfer)).unwrap()
+    }
+
+    fn command_apdu(&self, step: CardStep) -> Vec<u8> {
+        let CardStep::Command { len } = step else {
+            panic!("{step:?}");
+        };
+        self.command[..len].to_vec()
+    }
+
+    fn respond(&mut self, data: &[u8], sw: u16) -> Vec<u8> {
+        self.response = apdu(data, sw);
+        let step = self.step(CardEvent::Respond).unwrap();
+        self.sent(step)
+    }
+
+    /// Sends a header that fetches held data and returns what the card sends.
+    fn fetch(&mut self, header: [u8; 5]) -> Vec<u8> {
+        let step = self.chars(&header);
+        self.sent(step)
+    }
+
+    /// A case 4 command with one data byte, answered with `data` and `sw`: returns the status sent.
+    fn case_4(&mut self, data: &[u8], sw: u16) -> Vec<u8> {
+        let step = self.header([0x00, 0xCB, 0x3F, 0xFF, 1], Transfer::IncomingThenOutgoing);
+        assert_eq!(self.sent(step), [0xCB]);
+        let step = self.chars(&[0xAA]);
+        assert_eq!(
+            self.command_apdu(step),
+            [0x00, 0xCB, 0x3F, 0xFF, 1, 0xAA, 0x00]
+        );
+        self.respond(data, sw)
+    }
+}
+
+fn get_response(cla: u8, p3: u8) -> [u8; 5] {
+    [cla, 0xC0, 0x00, 0x00, p3]
+}
+
+/// `INS`, the bytes, `SW1 SW2`.
+fn outgoing(ins: u8, data: &[u8], sw: u16) -> Vec<u8> {
+    let mut v = vec![ins];
+    v.extend(apdu(data, sw));
+    v
+}
+
+#[test]
+fn case_1_has_no_ack_and_hands_over_four_bytes() {
+    for transfer in [Transfer::Incoming, Transfer::IncomingThenOutgoing] {
+        let mut rig = Rig::new();
+        let step = rig.header([0x00, 0x20, 0x00, 0x80, 0], transfer);
+        assert_eq!(rig.command_apdu(step), [0x00, 0x20, 0x00, 0x80]);
+        assert_eq!(rig.respond(&[], 0x63C3), [0x63, 0xC3]);
+    }
+}
+
+#[test]
+fn case_3_is_acknowledged_and_hands_over_the_data_without_an_le() {
+    let data = pattern(255);
+    let mut rig = Rig::new();
+    let step = rig.header([0x00, 0x20, 0x00, 0x80, 255], Transfer::Incoming);
+    assert_eq!(rig.sent(step), [0x20]);
+    let step = rig.chars(&data);
+    let command = rig.command_apdu(step);
+    assert_eq!(command[..5], [0x00, 0x20, 0x00, 0x80, 255]);
+    assert_eq!(command[5..], data[..]);
+    assert_eq!(rig.respond(&[], 0x9000), [0x90, 0x00]);
+    // The longest case 4S command fills the buffer exactly.
+    let step = rig.header(
+        [0x00, 0xCB, 0x3F, 0xFF, 255],
+        Transfer::IncomingThenOutgoing,
+    );
+    assert_eq!(rig.sent(step), [0xCB]);
+    let step = rig.chars(&data);
+    assert_eq!(
+        step,
+        CardStep::Command {
+            len: MAX_COMMAND_LEN
+        }
+    );
+    assert_eq!(rig.command[MAX_COMMAND_LEN - 1], 0);
+}
+
+#[test]
+fn case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte() {
+    for (len, first_sw2) in [(1, 1), (16, 16), (255, 255), (256, 0x00), (257, 0x00)] {
+        let data = pattern(len);
+        let mut rig = Rig::new();
+        assert_eq!(rig.case_4(&data, 0x6282), [0x61, first_sw2], "{len}");
+        assert_eq!(rig.card.held_len(), len);
+        let n = len.min(256);
+        let sw = if len > n { 0x6101 } else { 0x6282 };
+        let got = rig.fetch(get_response(0x00, u8::try_from(n & 0xFF).unwrap()));
+        assert_eq!(got, outgoing(0xC0, &data[..n], sw), "{len}");
+        if len > n {
+            assert_eq!(
+                rig.fetch(get_response(0x00, 1)),
+                outgoing(0xC0, &data[n..], 0x6282)
+            );
+        }
+        assert_eq!(rig.card.held_len(), 0);
+    }
+}
+
+#[test]
+fn an_application_that_says_61xx_is_asked_for_the_rest() {
+    let data = pattern(256);
+    let mut rig = Rig::new();
+    assert_eq!(rig.case_4(&data, 0x6110), [0x61, 0x00]);
+    assert_eq!(
+        rig.fetch(get_response(0x00, 0)),
+        outgoing(0xC0, &data, 0x6110)
+    );
+    // Nothing is held: GET RESPONSE goes to the application, with its direction known.
+    let step = rig.chars(&get_response(0x00, 0x10));
+    assert_eq!(rig.command_apdu(step), get_response(0x00, 0x10));
+    assert_eq!(
+        rig.respond(&data[..16], 0x9000),
+        outgoing(0xC0, &data[..16], 0x9000)
+    );
+}
+
+#[test]
+fn get_response_takes_less_with_61xx_and_more_is_6cxx() {
+    let data = pattern(40);
+    let mut rig = Rig::new();
+    assert_eq!(rig.case_4(&data, 0x9000), [0x61, 40]);
+    assert_eq!(rig.fetch(get_response(0x00, 41)), [0x6C, 40]);
+    // P3 = 00 asks for 256.
+    assert_eq!(rig.fetch(get_response(0x00, 0)), [0x6C, 40]);
+    assert_eq!(
+        rig.fetch(get_response(0x00, 10)),
+        outgoing(0xC0, &data[..10], 0x611E)
+    );
+    assert_eq!(rig.fetch(get_response(0x00, 31)), [0x6C, 30]);
+    assert_eq!(
+        rig.fetch(get_response(0x00, 30)),
+        outgoing(0xC0, &data[10..], 0x9000)
+    );
+}
+
+#[test]
+fn an_aborted_process_sends_no_data() {
+    for sw in [0x6400, 0x6581, 0x6982, 0x6F00] {
+        let mut rig = Rig::new();
+        assert_eq!(rig.case_4(&[1, 2], sw), sw.to_be_bytes());
+        assert_eq!(rig.card.held_len(), 0);
+    }
+    for sw in [0x63C1, 0x9001] {
+        let mut rig = Rig::new();
+        assert_eq!(rig.case_4(&[1, 2], sw), [0x61, 2]);
+    }
+}
+
+#[test]
+fn a_case_4_command_with_9000_and_no_data_still_takes_a_get_response() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.case_4(&[], 0x9000), [0x90, 0x00]);
+    assert_eq!(rig.card.held_len(), 0);
+    assert_eq!(rig.fetch(get_response(0x00, 16)), [0x90, 0x00]);
+    // Once. The next GET RESPONSE is the application's.
+    let again = get_response(0x00, 16);
+    let step = rig.chars(&again);
+    assert_eq!(rig.command_apdu(step), again);
+    // Not after a warning, and not after a command without response data.
+    let mut rig = Rig::new();
+    assert_eq!(rig.case_4(&[], 0x6300), [0x63, 0x00]);
+    let step = rig.chars(&again);
+    assert_eq!(rig.command_apdu(step), again);
+    let mut rig = Rig::new();
+    let step = rig.header([0x00, 0x20, 0x00, 0x80, 1], Transfer::Incoming);
+    rig.sent(step);
+    rig.chars(&[1]);
+    rig.respond(&[], 0x9000);
+    let step = rig.chars(&again);
+    assert_eq!(rig.command_apdu(step), again);
+}
+
+#[test]
+fn case_2_with_exactly_ne_bytes_is_one_tpdu() {
+    for (p3, ne) in [(1, 1), (255, 255), (0, 256)] {
+        let data = pattern(ne);
+        let mut rig = Rig::new();
+        let step = rig.header([0x00, 0xB0, 0x00, 0x00, p3], Transfer::Outgoing);
+        assert_eq!(rig.command_apdu(step), [0x00, 0xB0, 0x00, 0x00, p3]);
+        assert_eq!(rig.respond(&data, 0x9000), outgoing(0xB0, &data, 0x9000));
+    }
+}
+
+#[test]
+fn case_2_with_fewer_bytes_is_6cxx_and_the_reissue_does_not_run_again() {
+    let data = pattern(100);
+    let mut rig = Rig::new();
+    rig.header([0x00, 0xB0, 0x00, 0x00, 0], Transfer::Outgoing);
+    assert_eq!(rig.respond(&data, 0x9000), [0x6C, 100]);
+    // `fetch` expects a Send at the fifth byte: no Header and no Command.
+    assert_eq!(
+        rig.fetch([0x00, 0xB0, 0x00, 0x00, 100]),
+        outgoing(0xB0, &data, 0x9000)
+    );
+    assert_eq!(rig.card.held_len(), 0);
+}
+
+#[test]
+fn case_2_reissued_with_less_than_na_leaves_the_rest_to_get_response() {
+    let data = pattern(100);
+    let mut rig = Rig::new();
+    rig.header([0x00, 0xB0, 0x00, 0x00, 0], Transfer::Outgoing);
+    assert_eq!(rig.respond(&data, 0x9000), [0x6C, 100]);
+    assert_eq!(
+        rig.fetch([0x00, 0xB0, 0x00, 0x00, 60]),
+        outgoing(0xB0, &data[..60], 0x6128)
+    );
+    assert_eq!(
+        rig.fetch(get_response(0x00, 40)),
+        outgoing(0xC0, &data[60..], 0x9000)
+    );
+}
+
+#[test]
+fn case_2_with_more_than_ne_bytes_sends_ne_and_61xx() {
+    let data = pattern(20);
+    let mut rig = Rig::new();
+    rig.header([0x00, 0xB0, 0x00, 0x00, 8], Transfer::Outgoing);
+    assert_eq!(
+        rig.respond(&data, 0x9000),
+        outgoing(0xB0, &data[..8], 0x610C)
+    );
+    assert_eq!(
+        rig.fetch(get_response(0x00, 12)),
+        outgoing(0xC0, &data[8..], 0x9000)
+    );
+}
+
+#[test]
+fn a_status_alone_ends_case_2_as_it_is() {
+    let mut rig = Rig::new();
+    rig.header([0x00, 0xB0, 0x00, 0x00, 8], Transfer::Outgoing);
+    assert_eq!(rig.respond(&[], 0x6700), [0x67, 0x00]);
+}
+
+#[test]
+fn another_command_drops_the_held_data() {
+    let data = pattern(16);
+    // Another INS; another CLA on GET RESPONSE.
+    for header in [[0x00, 0x20, 0x00, 0x80, 0], get_response(0x10, 16)] {
+        let mut rig = Rig::new();
+        rig.case_4(&data, 0x9000);
+        let step = rig.chars(&header);
+        if header[1] == 0xC0 {
+            assert_eq!(rig.command_apdu(step), header);
+        } else {
+            assert_eq!(step, CardStep::Header(header));
+        }
+        assert_eq!(rig.card.held_len(), 0);
+    }
+    // A different header does not fetch what a 6Cxx held either.
+    let mut rig = Rig::new();
+    rig.header([0x00, 0xB0, 0x00, 0x00, 0], Transfer::Outgoing);
+    rig.respond(&data, 0x9000);
+    let other = [0x00, 0xB0, 0x00, 0x01, 16];
+    assert_eq!(rig.chars(&other), CardStep::Header(other));
+    assert_eq!(rig.card.held_len(), 0);
+}
+
+#[test]
+fn a_get_response_with_p1_p2_is_6a86_and_the_data_stays() {
+    let data = pattern(16);
+    for header in [[0x00, 0xC0, 1, 0, 16], [0x00, 0xC0, 0, 1, 16]] {
+        let mut rig = Rig::new();
+        rig.case_4(&data, 0x9000);
+        assert_eq!(rig.fetch(header), [0x6A, 0x86]);
+        assert_eq!(
+            rig.fetch(get_response(0x00, 16)),
+            outgoing(0xC0, &data, 0x9000)
+        );
+    }
+}
+
+#[test]
+fn get_response_keeps_the_class_of_its_command() {
+    let data = pattern(3);
+    let mut rig = Rig::new();
+    let step = rig.header([0x01, 0xCB, 0x3F, 0xFF, 1], Transfer::IncomingThenOutgoing);
+    rig.sent(step);
+    rig.chars(&[0]);
+    rig.respond(&data, 0x9000);
+    assert_eq!(
+        rig.fetch(get_response(0x01, 3)),
+        outgoing(0xC0, &data, 0x9000)
+    );
+}
+
+#[test]
+fn cla_ff_and_ins_6x_9x_get_a_status_and_no_ack() {
+    for (header, sw) in [
+        ([0xFF, 0x20, 0, 0, 1], [0x6E, 0x00]),
+        ([0x00, 0x60, 0, 0, 1], [0x6D, 0x00]),
+        ([0x00, 0x9A, 0, 0, 1], [0x6D, 0x00]),
+    ] {
+        let mut rig = Rig::new();
+        rig.case_4(&[1], 0x9000);
+        assert_eq!(rig.fetch(header), sw);
+        assert_eq!(rig.card.held_len(), 0);
+        // And the card waits for the next header.
+        let next = [0x00, 0x20, 0, 0x80, 0];
+        assert_eq!(rig.chars(&next), CardStep::Header(next));
+    }
+}
+
+#[test]
+fn the_application_may_refuse_a_header() {
+    let mut rig = Rig::new();
+    let header = [0x00, 0xEE, 0, 0, 4];
+    assert_eq!(rig.chars(&header), CardStep::Header(header));
+    let step = rig.step(CardEvent::Refuse(StatusWord(0x6D00))).unwrap();
+    assert_eq!(rig.sent(step), [0x6D, 0x00]);
+    assert_eq!(rig.chars(&header), CardStep::Header(header));
+}
+
+#[test]
+fn null_is_sent_while_the_card_has_the_turn_and_only_then() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.step(CardEvent::Null), Err(CardError::NoCommand));
+    let header = [0x00, 0x20, 0, 0x80, 1];
+    rig.chars(&header);
+    let step = rig.step(CardEvent::Null).unwrap();
+    assert_eq!(rig.sent(step), [0x60]);
+    let step = rig.step(CardEvent::Transfer(Transfer::Incoming)).unwrap();
+    rig.sent(step);
+    assert_eq!(rig.step(CardEvent::Null), Err(CardError::NoCommand));
+    rig.chars(&[7]);
+    let step = rig.step(CardEvent::Null).unwrap();
+    assert_eq!(rig.sent(step), [0x60]);
+    assert_eq!(rig.respond(&[], 0x9000), [0x90, 0x00]);
+}
+
+#[test]
+fn a_refused_event_changes_nothing() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.step(CardEvent::Respond), Err(CardError::NoCommand));
+    assert_eq!(
+        rig.step(CardEvent::Transfer(Transfer::Incoming)),
+        Err(CardError::NoHeader)
+    );
+    assert_eq!(
+        rig.step(CardEvent::Refuse(StatusWord(0x6D00))),
+        Err(CardError::NoHeader)
+    );
+    let header = [0x00, 0x20, 0, 0x80, 2];
+    rig.chars(&header);
+    assert_eq!(
+        rig.step(CardEvent::Character(1)),
+        Err(CardError::UnexpectedCharacter(1))
+    );
+    for sw in [0x6000, 0x5000, 0x0090] {
+        assert_eq!(
+            rig.step(CardEvent::Refuse(StatusWord(sw))),
+            Err(CardError::InvalidStatus(StatusWord(sw)))
+        );
+    }
+    // Too small a command buffer, then too small a tx buffer, then both as they should be.
+    let mut short = [0; 6];
+    assert_eq!(
+        rig.card.step(
+            CardEvent::Transfer(Transfer::Incoming),
+            &[],
+            &mut rig.tx,
+            &mut short
+        ),
+        Err(CardError::CommandBufferTooSmall {
+            needed: 7,
+            available: 6
+        })
+    );
+    assert_eq!(
+        rig.card.step(
+            CardEvent::Transfer(Transfer::Incoming),
+            &[],
+            &mut [],
+            &mut rig.command
+        ),
+        Err(CardError::TxBufferTooSmall {
+            needed: 1,
+            available: 0
+        })
+    );
+}
+
+#[test]
+fn a_refused_response_changes_nothing() {
+    let mut rig = Rig::new();
+    let step = rig.header([0x00, 0x20, 0, 0x80, 2], Transfer::Incoming);
+    assert_eq!(rig.sent(step), [0x20]);
+    rig.chars(&[1, 2]);
+    rig.response = vec![0x90];
+    assert_eq!(
+        rig.step(CardEvent::Respond),
+        Err(CardError::ResponseTooShort(1))
+    );
+    rig.response = vec![1, 0x60, 0x00];
+    assert_eq!(
+        rig.step(CardEvent::Respond),
+        Err(CardError::InvalidStatus(StatusWord(0x6000)))
+    );
+    rig.response = apdu(&[5, 6], 0x9000);
+    assert_eq!(
+        rig.card.step(
+            CardEvent::Respond,
+            &rig.response,
+            &mut [0],
+            &mut rig.command
+        ),
+        Err(CardError::TxBufferTooSmall {
+            needed: 2,
+            available: 1
+        })
+    );
+    assert_eq!(rig.card.held_len(), 0);
+    let step = rig.step(CardEvent::Respond).unwrap();
+    assert_eq!(rig.sent(step), [0x61, 2]);
+    // Held data: another response slice, and a tx too small for it.
+    let fetch = get_response(0x00, 2);
+    for &b in &fetch[..4] {
+        rig.step(CardEvent::Character(b)).unwrap();
+    }
+    assert_eq!(
+        rig.card.step(
+            CardEvent::Character(2),
+            &[0x90, 0x00],
+            &mut rig.tx,
+            &mut rig.command
+        ),
+        Err(CardError::ResponseChanged)
+    );
+    assert_eq!(
+        rig.card.step(
+            CardEvent::Character(2),
+            &rig.response,
+            &mut [0; 4],
+            &mut rig.command
+        ),
+        Err(CardError::TxBufferTooSmall {
+            needed: 5,
+            available: 4
+        })
+    );
+    let step = rig.step(CardEvent::Character(2)).unwrap();
+    assert_eq!(rig.sent(step), outgoing(0xC0, &[5, 6], 0x9000));
+}
+
+#[test]
+fn a_get_response_for_the_application_needs_room_before_anything_changes() {
+    let mut rig = Rig::new();
+    let header = get_response(0x00, 16);
+    for &b in &header[..4] {
+        rig.step(CardEvent::Character(b)).unwrap();
+    }
+    assert_eq!(
+        rig.card
+            .step(CardEvent::Character(16), &[], &mut rig.tx, &mut [0; 4]),
+        Err(CardError::CommandBufferTooSmall {
+            needed: 5,
+            available: 4
+        })
+    );
+    let step = rig.step(CardEvent::Character(16)).unwrap();
+    assert_eq!(rig.command_apdu(step), header);
+}
+
+#[test]
+fn a_reset_drops_the_header_and_the_held_data() {
+    let mut rig = Rig::new();
+    rig.case_4(&[1, 2], 0x9000);
+    rig.chars(&[0x00, 0xC0]);
+    rig.card.reset();
+    assert_eq!(rig.card.held_len(), 0);
+    let header = [0x00, 0x20, 0, 0x80, 0];
+    assert_eq!(rig.chars(&header), CardStep::Header(header));
+}
+
+// ---- against the interface-device side --------------------------------------------------------
+
+/// Runs one command APDU through `T0Driver` against the card. `app` answers a command APDU; the card's
+/// application takes every command to carry data in, and data out when `outgoing` says so.
+fn through_the_driver(
+    rig: &mut Rig,
+    command: Command<'_>,
+    options: T0Options,
+    transfer: Transfer,
+    app: &mut dyn FnMut(&[u8]) -> Vec<u8>,
+) -> (Vec<u8>, u16) {
+    let mut scratch = [0; 1024];
+    let mut driver = T0Driver::new(command, options, &mut scratch).unwrap();
+    let mut tx = [0; 261];
+    let mut out = [0; 2048];
+    let mut queue = VecDeque::new();
+    let mut step = driver.step(Event::Start, &mut tx, &mut out).unwrap();
+    for _ in 0..4096 {
+        match step {
+            Step::Done { data_len, sw } => {
+                assert!(queue.is_empty(), "the card sent more than was read");
+                return (out[..data_len].to_vec(), sw.0);
+            }
+            Step::Send { len } => {
+                for &b in &tx[..len] {
+                    let mut got = rig.step(CardEvent::Character(b)).unwrap();
+                    loop {
+                        got = match got {
+                            CardStep::Receive => break,
+                            CardStep::Header(_) => rig.step(CardEvent::Transfer(transfer)).unwrap(),
+                            CardStep::Command { len } => {
+                                rig.response = app(&rig.command[..len]);
+                                rig.step(CardEvent::Respond).unwrap()
+                            }
+                            CardStep::Send { len } => {
+                                queue.extend(rig.tx[..len].iter().copied());
+                                break;
+                            }
+                        };
+                    }
+                }
+            }
+            Step::Receive => {}
+        }
+        let c = queue.pop_front().expect("the card is silent");
+        step = driver.step(Event::Character(c), &mut tx, &mut out).unwrap();
+    }
+    panic!("the exchange did not end");
+}
+
+#[test]
+fn every_short_case_goes_through_the_driver() {
+    let cla_ins = (0x00, 0xCB);
+    let data = pattern(255);
+    for get_response_le in [GetResponseLe::Sw2, GetResponseLe::MinNeNx] {
+        let options = T0Options::DEFAULT.with_get_response_le(get_response_le);
+        let mut rig = Rig::new();
+        let base = Command::new(cla_ins.0, cla_ins.1, 0x3F, 0xFF);
+
+        // Case 1.
+        let mut seen = Vec::new();
+        let got = through_the_driver(&mut rig, base, options, Transfer::Incoming, &mut |c| {
+            seen = c.to_vec();
+            apdu(&[], 0x9000)
+        });
+        assert_eq!(
+            (got, seen),
+            ((vec![], 0x9000), vec![0x00, 0xCB, 0x3F, 0xFF])
+        );
+
+        // Case 3S.
+        let got = through_the_driver(
+            &mut rig,
+            base.with_data(&data),
+            options,
+            Transfer::Incoming,
+            &mut |c| {
+                assert_eq!(c.len(), 5 + 255);
+                apdu(&[], 0x6A80)
+            },
+        );
+        assert_eq!(got, (vec![], 0x6A80));
+
+        // Case 2S, the application holding exactly Ne and fewer.
+        for (ne, len) in [(1, 1), (16, 16), (256, 256), (256, 40), (100, 40)] {
+            let value = pattern(len);
+            let mut runs = 0;
+            let got = through_the_driver(
+                &mut rig,
+                base.with_le(ne),
+                options,
+                Transfer::Outgoing,
+                &mut |_| {
+                    runs += 1;
+                    apdu(&value, 0x9000)
+                },
+            );
+            assert_eq!((got, runs), ((value.clone(), 0x9000), 1), "{ne} {len}");
+        }
+
+        // Case 4S, responses up to several GET RESPONSE long.
+        for len in [0, 1, 16, 255, 256, 257, 600] {
+            let value = pattern(len);
+            let mut runs = 0;
+            let got = through_the_driver(
+                &mut rig,
+                base.with_data(&data).with_le(256),
+                options,
+                Transfer::IncomingThenOutgoing,
+                &mut |c| {
+                    runs += 1;
+                    assert_eq!(c.len(), 5 + 255 + 1);
+                    apdu(&value, 0x9000)
+                },
+            );
+            // MinNeNx stops at Ne: 256 bytes, the rest announced.
+            let (want, sw) = if get_response_le == GetResponseLe::MinNeNx && len > 256 {
+                (
+                    value[..256].to_vec(),
+                    if len == 257 { 0x6101 } else { 0x6100 },
+                )
+            } else {
+                (value.clone(), 0x9000)
+            };
+            let sw = if len == 600 && get_response_le == GetResponseLe::MinNeNx {
+                0x6100
+            } else {
+                sw
+            };
+            assert_eq!((got, runs), ((want, sw), 1), "{len}");
+        }
+
+        // Case 4S with a smaller Ne than the data.
+        let value = pattern(64);
+        let got = through_the_driver(
+            &mut rig,
+            base.with_data(&[1]).with_le(16),
+            options,
+            Transfer::IncomingThenOutgoing,
+            &mut |_| apdu(&value, 0x9000),
+        );
+        let want = match get_response_le {
+            GetResponseLe::Sw2 => (value.clone(), 0x9000),
+            GetResponseLe::MinNeNx => (value[..16].to_vec(), 0x6130),
+        };
+        assert_eq!(got, want);
+    }
+}
+
+/// The application divides a long response itself: its own `61xx` and the GET RESPONSE that follows.
+#[test]
+fn an_applications_own_chain_goes_through_the_driver() {
+    let value = pattern(600);
+    let mut rig = Rig::new();
+    let mut calls = 0;
+    let got = through_the_driver(
+        &mut rig,
+        Command::new(0x00, 0xCB, 0x3F, 0xFF)
+            .with_data(&[1])
+            .with_le(256),
+        T0Options::DEFAULT,
+        Transfer::IncomingThenOutgoing,
+        &mut |c| {
+            calls += 1;
+            match calls {
+                1 => apdu(&value[..256], 0x6100),
+                2 => {
+                    assert_eq!(c, [0x00, 0xC0, 0, 0, 0]);
+                    apdu(&value[256..512], 0x6158)
+                }
+                _ => {
+                    assert_eq!(c, [0x00, 0xC0, 0, 0, 0x58]);
+                    apdu(&value[512..], 0x9000)
+                }
+            }
+        },
+    );
+    assert_eq!((got, calls), ((value, 0x9000), 3));
+}
+
+/// Lengths above 255 go by ENVELOPE, which this card does not build: the application sees `C2` and says so.
+#[test]
+fn an_envelope_reaches_the_application_as_any_command() {
+    let data = pattern(300);
+    let mut rig = Rig::new();
+    let got = through_the_driver(
+        &mut rig,
+        Command::new(0x00, 0xDB, 0x3F, 0xFF).with_data(&data),
+        T0Options::DEFAULT,
+        Transfer::Incoming,
+        &mut |c| {
+            assert_eq!(c[..2], [0x00, 0xC2]);
+            apdu(&[], 0x6D00)
+        },
+    );
+    assert_eq!(got, (vec![], 0x6D00));
+}
