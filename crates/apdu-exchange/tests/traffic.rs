@@ -220,6 +220,65 @@ fn wrong_le_answering_a_get_response_is_returned_with_the_data_so_far() {
     assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (h("AA"), 0x6C03));
 }
 
+#[test]
+fn a_6cxx_behind_a_readers_get_response_resends_the_command() {
+    // constructed: a T=0 APDU level reader got `61 xx`, sent GET RESPONSE itself and was answered `6C 10`,
+    // which it maps onto the response unchanged (ISO/IEC 7816-3:2006 §12.2.5 case 4S.3). The host sees only
+    // `6C 10` and sends the executed command again. This pins an [open] row of the ROADMAP, not a wish.
+    let script = || {
+        vec![
+            (h("00 87 07 9A 01 AA 00"), ok(h("6C 10"))),
+            (h("00 87 07 9A 01 AA 10"), ok(h("BB 90 00"))),
+        ]
+    };
+    let mut m = Mock::new(SHORT, script());
+    let out = run(&mut m, &ga(&[0xAA]), &D, 16).unwrap();
+    assert_eq!(out, (h("BB"), 0x9000));
+    // the caller's opt-out
+    let mut m = Mock::new(SHORT, script().into_iter().take(1).collect());
+    let report = D.with_wrong_le(WrongLe::Report);
+    let out = run(&mut m, &ga(&[0xAA]), &report, 16).unwrap();
+    assert_eq!(out, (vec![], 0x6C10));
+}
+
+#[test]
+fn get_response_asks_for_no_more_than_one_response_can_hold() {
+    // constructed
+    let a = payload(98);
+    let mut m = Mock::new(
+        SHORT.with_max_response(100),
+        vec![
+            (h("00 CA 01 02 00"), ok(h("61 00"))),
+            (h("00 C0 00 00 62"), ok(cat(&[&a, &h("61 05")]))),
+            (h("00 C0 00 00 05"), ok(h("01 02 03 04 05 90 00"))),
+        ],
+    );
+    let cmd = Command::new(0x00, 0xCA, 0x01, 0x02).with_le(256);
+    let out = run(&mut m, &cmd, &D, 300).unwrap();
+    assert_eq!(out, (cat(&[&a, &h("01 02 03 04 05")]), 0x9000));
+
+    let mut m = Mock::new(
+        SHORT.with_max_response(3),
+        vec![
+            (h("00 CA 01 02 00"), ok(h("61 02"))),
+            (h("00 C0 00 00 01"), ok(h("AA 61 01"))),
+            (h("00 C0 00 00 01"), ok(h("BB 90 00"))),
+        ],
+    );
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (h("AA BB"), 0x9000));
+}
+
+#[test]
+fn get_response_is_not_sent_when_a_response_holds_no_data_byte() {
+    // constructed
+    let mut m = Mock::new(
+        SHORT.with_max_response(2),
+        vec![(h("00 CA 01 02 00"), ok(h("61 05")))],
+    );
+    let cmd = Command::new(0x00, 0xCA, 0x01, 0x02).with_le(256);
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (vec![], 0x6105));
+}
+
 // ---- chaining ------------------------------------------------------------------------------
 
 #[test]

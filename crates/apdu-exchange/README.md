@@ -83,7 +83,8 @@ assert_eq!(reply.data, [1, 2]);
    not `61xx`, at most `max_get_response` times (default 256, which carries 64 KiB in 256-byte pieces); one more
    is `Error::GetResponseLimit`.
 4. **`6Cxx`.** On the final command, the same command is resent once with Le = SW2 (`00` meaning 256). A second
-   `6Cxx` is `Error::RepeatedWrongLe`. `WrongLe::Report` turns the resend off.
+   `6Cxx` is `Error::RepeatedWrongLe`. `WrongLe::Report` turns the resend off: it is the caller's opt-out where a
+   resend could run the command twice (see Idempotence).
 5. **Reader resolves.** With `Capabilities::reader_resolves` set (a transport that resolves both statuses itself) neither step 3 nor
    step 4 happens: whatever status the reader returns is returned.
 6. **Bounds and errors.** The caller's output buffer full is `Error::OutputFull`; the transport's own error is
@@ -128,10 +129,15 @@ assert_eq!(reply.data, [1, 2]);
 - **Chaining edits bit 5 of any CLA.** 7816-4 §5.1.1.1 defines it for the interindustry class only; on a proprietary
   class byte (`80` to `FE`) or a reserved one (`20` to `3F`) the bit is not a chaining flag. Not refused.
 - **Data of an intermediate `9000` is discarded.** SP 800-73-5 Part 2 A.4.1 Response 1 shows none.
-- **`6Cxx` is corrected only on the command, not on GET RESPONSE.** A `6Cxx` answering a GET RESPONSE is returned
-  as the status (7816-4 §5.1.3 would allow a resend; declining is policy). A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
+- **`6Cxx` is corrected only on the command, not on GET RESPONSE.** A `6Cxx` answering a GET RESPONSE that this
+  crate sent is returned as the status (7816-4 §5.1.3 would allow a resend; declining is policy). One that answered
+  a reader's GET RESPONSE cannot be told from one to the command and is treated as that (see Idempotence). A `6Cxx` answering a command with no Le is returned too, not resent (there is no Le to correct).
 - **Maximum sizes.** `Capabilities::max_command` and `max_response` bound the encoded command and the response; the
-  transport's response buffer is passed to it capped at `max_response`.
+  transport's response buffer is passed to it capped at `max_response`. The Le of GET RESPONSE is at most
+  `max_response` less 2, so that its answer fits one response (a short level CCID reader with a small
+  `dwMaxCCIDMessageLength`); with `max_response` of 2 or less nothing is fetched and the `61xx` is returned. A
+  smaller Le means more GET RESPONSE commands, counted against `max_get_response`. The Le of the command itself is
+  the caller's and is not cut.
 
 ## Idempotence: what can be repeated safely
 
@@ -148,6 +154,10 @@ assert_eq!(reply.data, [1, 2]);
   7816-3:2006 §12.2.1 (Table 14) also calls it "process aborted". The standards are silent on volatile state and on
   work a card may have done before aborting (a signature computed and discarded, a counter in RAM). For a command
   with such side effects set `WrongLe::Report` and handle `6Cxx` yourself.
+- **One `6Cxx` is not a refusal of the command.** A T=0 reader at an APDU level sends GET RESPONSE itself, and after a
+  `61xx` it maps the status of that second exchange onto the response APDU unchanged (ISO/IEC 7816-3:2006 §12.2.5
+  case 4S.3). If that status is `6Cxx`, the command has already run, the host sees only `6Cxx`, and the default
+  policy resends the command. `WrongLe::Report` is the opt-out; this is an `[open]` row in `ROADMAP.md`.
 - **Chaining is caller-controlled.** `Chaining::Never` guarantees a command is never split; one that needs it fails
   with `ChainingNotAllowed` before anything is sent.
 
@@ -571,29 +581,46 @@ with the file's test (`pps` or `card`) run, the original bytes written back.
 | M394 | the record is given no response data | `an_assigned_number_fetched_by_get_response_is_recorded` and another |
 | M395 | the command's own status is not noted | `the_record_takes_the_commands_own_status_not_get_responses` and others |
 
-### T=0 card side
+### The Le of GET RESPONSE
 
-`M396` to `M414`, applied once each to `src/t0_card.rs` by a script that checked the edited text occurs once, the tests
-`t0_card`, `e2e` of `piv-applet` or (`M414`) `fuzz` run, the original bytes written back; every mutation compiled.
+Ids `M410` and `M411`, applied once each to `src/exchange.rs`, `cargo test -p apdu-exchange --test traffic` run, the
+file restored from a copy outside the repository.
 
 | Id | Mutation | Caught by |
 |---|---|---|
-| M396 | case 4 data is sent at once, without `61xx` | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
-| M397 | no Le `00` appended to a case 4S command | `t0_card::case_3_is_acknowledged_and_hands_over_the_data_without_an_le` and others |
-| M398 | NULL sent in place of the ACK | `t0_card::case_3_is_acknowledged_and_hands_over_the_data_without_an_le` and others |
-| M399 | fewer bytes than Ne are not answered `6Cxx` | `t0_card::case_2_with_fewer_bytes_is_6cxx_and_the_reissue_does_not_run_again` and others |
-| M400 | `SW2` of `61xx` is not capped at 256 | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` |
-| M401 | a new command keeps the held data | `t0_card::another_command_drops_the_held_data` |
-| M402 | GET RESPONSE of any CLA fetches | `t0_card::another_command_drops_the_held_data` |
-| M403 | P1 P2 of GET RESPONSE not checked | `t0_card::a_get_response_with_p1_p2_is_6a86_and_the_data_stays` |
-| M404 | an aborted process sends its data | `t0_card::an_aborted_process_sends_no_data` |
-| M405 | nothing is held after a case 4 `9000` without data | `t0_card::a_case_4_command_with_9000_and_no_data_still_takes_a_get_response` and another |
-| M406 | `60` accepted as `SW1` | `t0_card::a_refused_event_changes_nothing` |
-| M407 | CLA `FF` and INS `6X`, `9X` accepted | `t0_card::cla_ff_and_ins_6x_9x_get_a_status_and_no_ack` |
-| M408 | a GET RESPONSE asking too much is served short | `t0_card::get_response_takes_less_with_61xx_and_more_is_6cxx` |
-| M409 | after a partial reissue the rest still waits for the reissue | `t0_card::case_2_reissued_with_less_than_na_leaves_the_rest_to_get_response` |
-| M410 | NULL sent at any time | `t0_card::null_is_sent_while_the_card_has_the_turn_and_only_then` |
-| M411 | the application status after the last byte becomes `9000` | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
-| M412 | GET RESPONSE stops for the caller to name its direction | `t0_card::an_application_that_says_61xx_is_asked_for_the_rest` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
-| M413 | a response APDU of another length serves the held data | `t0_card::a_refused_response_changes_nothing` |
-| M414 | no room check on `tx` when data is served | `fuzz::t0_card_survives_arbitrary_events_and_buffers` |
+| M410 | the Le of GET RESPONSE is not cut to `max_response` less 2 | `traffic::get_response_asks_for_no_more_than_one_response_can_hold` |
+| M411 | GET RESPONSE is sent although a response holds no data byte | `traffic::get_response_is_not_sent_when_a_response_holds_no_data_byte` |
+
+### T=0 card side
+
+`M412` to `M436`, applied once each to `src/t0_card.rs` by a script that checked the edited text occurs (`M434`: both
+places it stands), the tests `t0_card`, `e2e` of `piv-applet` or (`M429`) `fuzz` run, the original bytes written back;
+every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M412 | case 4 data is sent at once, without `61xx` | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
+| M413 | no Le `00` appended to a case 4S command | `t0_card::case_3_is_acknowledged_and_hands_over_the_data_without_an_le` and others |
+| M414 | NULL sent in place of the ACK | `t0_card::case_3_is_acknowledged_and_hands_over_the_data_without_an_le` and others |
+| M415 | fewer bytes than Ne are not answered `6Cxx` | `t0_card::case_2_with_fewer_bytes_is_6cxx_and_the_reissue_does_not_run_again` and others |
+| M416 | `SW2` of `61xx` is not capped at 256 | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` |
+| M417 | a new command keeps the held data | `t0_card::another_command_drops_the_held_data` |
+| M418 | GET RESPONSE of any CLA fetches | `t0_card::another_command_drops_the_held_data` |
+| M419 | P1 P2 of GET RESPONSE not checked | `t0_card::a_get_response_with_p1_p2_is_6a86_and_the_data_stays` |
+| M420 | an aborted process sends its data | `t0_card::an_aborted_process_sends_no_data` |
+| M421 | nothing is held after a case 4 `9000` without data | `t0_card::a_case_4_command_with_9000_and_no_data_still_takes_a_get_response` and another |
+| M422 | `60` accepted as `SW1` | `t0_card::a_refused_event_changes_nothing` |
+| M423 | CLA `FF` and INS `6X`, `9X` accepted | `t0_card::cla_ff_and_ins_6x_9x_get_a_status_and_no_ack` |
+| M424 | a GET RESPONSE asking too much is served short | `t0_card::get_response_takes_less_with_61xx_and_more_is_6cxx` |
+| M425 | NULL sent at any time | `t0_card::null_is_sent_while_the_card_has_the_turn_and_only_then` |
+| M426 | the application status after the last byte becomes `9000` | `t0_card::case_4_data_waits_for_get_response_and_the_status_follows_the_last_byte` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
+| M427 | GET RESPONSE stops for the caller to name its direction | `t0_card::an_application_that_says_61xx_is_asked_for_the_rest` and others, `e2e::a_tpdu_t0_reader_completes_the_flow` |
+| M428 | a response APDU of another length serves the held data | `t0_card::a_refused_response_changes_nothing` |
+| M429 | no room check on `tx` when data is served | `fuzz::t0_card_survives_arbitrary_events_and_buffers` |
+| M430 | a reissue of any `P3` gets the data held for `6Cxx` | `t0_card::only_the_same_header_with_p3_sw2_is_a_reissue` |
+| M431 | dropping held bytes is not recorded | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has`, `e2e::a_dropped_part_of_an_object_is_never_replaced_by_the_next_one` |
+| M432 | GET RESPONSE after a drop reaches the application | the same two tests and `t0_card::a_fixed_get_response_class_other_than_the_commands_fetches_nothing` |
+| M433 | a drop by CLA `FF` or INS `6X`, `9X` is forgotten | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has`, `e2e::a_dropped_part_of_an_object_is_never_replaced_by_the_next_one` |
+| M434 | a command that reaches the application does not end the refusal | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has` |
+| M435 | a drop by a header the application classifies is forgotten | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has` |
+| M436 | `61xx` announces at most 128 bytes, so the reader sends more GET RESPONSE TPDUs | `e2e::a_tpdu_t0_reader_completes_the_flow` and others |
