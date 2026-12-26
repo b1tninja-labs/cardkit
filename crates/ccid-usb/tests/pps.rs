@@ -264,18 +264,35 @@ fn a_deactivation_that_fails_is_the_failure_reported() {
 
 /// `TA1` 13h is `Fi` 372, `Di` 4, `f (max.)` 5 MHz: 40 000 bps at 4 MHz is 43 010 bps.
 fn within(atr: &str, clocks: &[u32], rates: &[u32], steps: Vec<Step>) -> PpsOutcome {
+    with_reader(info(PLAIN), atr, clocks, rates, steps)
+}
+
+fn with_reader(
+    info: ReaderInfo,
+    atr: &str,
+    clocks: &[u32],
+    rates: &[u32],
+    steps: Vec<Step>,
+) -> PpsOutcome {
     let bytes = h(atr);
     let atr = Atr::parse(&bytes).expect("constructed ATR parses");
     let mut scratch = [0u8; 271];
-    let mut reader = Reader::new(Script::new(steps), info(PLAIN), &mut scratch);
+    let mut reader = Reader::new(Script::new(steps), info, &mut scratch);
     let result = reader.negotiate_pps_within(&atr, None, FiDiChoice::Indicated, clocks, rates);
     reader.into_usb().finish();
     result.unwrap()
 }
 
+/// The exchange and `SetParameters` for a T=1 card that accepts `PPS1` = `pps1`; `pck` closes the
+/// frame `FF 11 PPS1`.
+fn proposed(pps1: u8, pck: u8) -> Vec<Step> {
+    let frame = format!("FF 11 {pps1:02X} {pck:02X}");
+    let [a, b] = set(1, t1_parameters(pps1));
+    vec![request(&frame), response(&frame), a, b]
+}
+
 fn agreed() -> Vec<Step> {
-    let [a, b] = set(1, t1_parameters(0x13));
-    vec![request("FF 11 13 FD"), response("FF 11 13 FD"), a, b]
+    proposed(0x13, 0xFD)
 }
 
 #[test]
@@ -284,7 +301,10 @@ fn ta1_is_proposed_only_when_a_listed_clock_and_rate_can_run_it() {
     // the highest rate decides, and it is met exactly
     let got = within(TA1_T1, &[4_000], &[9_600, 43_010], agreed());
     assert!(matches!(got, PpsOutcome::Negotiated { .. }));
-    assert_eq!(within(TA1_T1, &[4_000], &[43_009], vec![]), beyond);
+    // one below, Di 2 is proposed (21 505 bps), and below that nothing faster than Fd, Dd
+    within(TA1_T1, &[4_000], &[43_009], proposed(0x12, 0xFC));
+    within(TA1_T1, &[4_000], &[21_505], proposed(0x12, 0xFC));
+    assert_eq!(within(TA1_T1, &[4_000], &[21_504], vec![]), beyond);
     // f (max.) is 5 MHz, and 1 MHz is the least a card may be given
     let got = within(TA1_T1, &[5_000], &[115_200], agreed());
     assert!(matches!(got, PpsOutcome::Negotiated { .. }));
@@ -296,26 +316,71 @@ fn ta1_is_proposed_only_when_a_listed_clock_and_rate_can_run_it() {
 }
 
 #[test]
+fn a_ta1_beyond_the_reader_is_lowered_to_the_fastest_pair_it_can_run() {
+    // TA1 96h: Fi 512, Di 32, 5 MHz. At 4 MHz: 512/12 is 93 750 bps, 512/16 is 125 000.
+    let atr = "3B 90 96 01 07";
+    within(atr, &[4_000], &[115_200], proposed(0x98, 0x76));
+    // 372/8 (86 021) is faster than 512/8, and 512/12 is now too fast; F = 372 is the code 1
+    within(atr, &[4_000], &[90_000], proposed(0x14, 0xFA));
+    // TA1 38h: Fi 744, Di 12, 8 MHz. 558/8 (114 695) lies between Fd and Fi.
+    let atr = "3B 90 38 01 A9";
+    within(atr, &[8_000], &[120_000], proposed(0x24, 0xCA));
+    // 372/4 and 744/8 are one etu: the smaller F
+    within(atr, &[8_000], &[100_000], proposed(0x13, 0xFD));
+    // TA1 03h: the card's own code for 372 carries f (max.) 4 MHz and is kept
+    let atr = "3B 90 03 01 92";
+    within(atr, &[4_000], &[21_505], proposed(0x02, 0xEC));
+}
+
+#[test]
+fn no_pps_proposes_an_f_above_fi() {
+    // 1116/4 is faster than 372/1 and slow enough for 21 000 bps, but TA1 13h says Fi 372
+    let got = within(TA1_T1, &[4_000], &[21_000], vec![]);
+    assert_eq!(got, PpsOutcome::BeyondReader);
+}
+
+#[test]
+fn a_reader_without_automatic_baud_rate_keeps_the_etu_of_fd_and_dd() {
+    // 00000020h cleared: CCID 1.1 §5.1 footnote 3 leaves the rate to PC_to_RDR_Escape
+    let fixed = PLAIN & !0x20;
+    let got = with_reader(info(fixed), TA1_T1, &[], &[], vec![]);
+    assert_eq!(got, PpsOutcome::BeyondReader);
+    // TA1 32h is Fi 744, Di 2: the same 372 cycles
+    let got = with_reader(
+        info(fixed),
+        "3B 90 32 01 A3",
+        &[],
+        &[],
+        proposed(0x32, 0xDC),
+    );
+    assert!(matches!(got, PpsOutcome::Negotiated { .. }));
+}
+
+#[test]
+fn a_reader_without_automatic_clock_change_is_judged_at_its_default_clock() {
+    // 8 MHz is above f (max.), so a reader that can change to it cannot run TA1 13h
+    let got = with_reader(info(PLAIN), TA1_T1, &[8_000], &[], vec![]);
+    assert_eq!(got, PpsOutcome::BeyondReader);
+    // 00000010h cleared: the list is of no use, the card stays at 3 580 kHz
+    let got = with_reader(info(PLAIN & !0x10), TA1_T1, &[8_000], &[], agreed());
+    assert!(matches!(got, PpsOutcome::Negotiated { .. }));
+}
+
+#[test]
 fn without_lists_the_descriptor_limits_ta1() {
-    // dwDefaultClock 3580 kHz: TA1 13h is 38 494 bps; a dwMaxDataRate one below is beyond
+    // dwDefaultClock 3580 kHz: TA1 13h is 38 494 bps; a dwMaxDataRate one below gives Di 2
     let limited = |rate: u32| {
         let mut class = class_with(23, &rate.to_le_bytes());
         class[40..44].copy_from_slice(&PLAIN.to_le_bytes());
         ReaderInfo::from_tpdu_configuration(&blob_with_class(&class)).unwrap()
     };
-    assert_eq!(
-        negotiate(limited(38_493), TA1_T1, None, FiDiChoice::Indicated, vec![]),
-        Ok(PpsOutcome::BeyondReader)
-    );
+    let run =
+        |rate, steps| negotiate(limited(rate), TA1_T1, None, FiDiChoice::Indicated, steps).unwrap();
+    run(38_493, proposed(0x12, 0xFC));
+    assert_eq!(run(19_000, vec![]), PpsOutcome::BeyondReader);
     assert!(matches!(
-        negotiate(
-            limited(38_494),
-            TA1_T1,
-            None,
-            FiDiChoice::Indicated,
-            agreed()
-        ),
-        Ok(PpsOutcome::Negotiated { .. })
+        run(38_494, agreed()),
+        PpsOutcome::Negotiated { .. }
     ));
 }
 

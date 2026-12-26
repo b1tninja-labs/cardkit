@@ -9,6 +9,7 @@ use ccid_proto::{
 };
 
 use crate::queue::InFlight;
+use crate::speed::{DEFAULT_FINDEX_DINDEX, usable_findex_dindex};
 use crate::{
     ApduLevel, AtrParametersError, Error, FiDiChoice, ReaderInfo, SetupError, SlotEvent,
     SlotTracker, UsbBulk, UsbControl, UsbControlIn, UsbInterrupt, parameters_from_atr,
@@ -117,6 +118,15 @@ pub enum AtrParametersOutcome {
     /// `dwFeatures` has 00000040h: the reader picks the parameters and the host must not change
     /// them. Nothing was sent. CCID 1.1 §5.1.
     LeftToReader,
+    /// The card is in specific mode (`TA2` present), so it already uses the `Fi`, `Di` of `TA1`,
+    /// and the reader cannot run them (see [`Reader::set_parameters_from_atr_within`]). Nothing
+    /// was sent: telling the reader other values would not change the card. ISO/IEC 7816-3:2006
+    /// §6.3.1, §8.3 has the interface device then warm reset the card when `can_change_mode` is
+    /// true, and deactivate it when not; neither is done here.
+    BeyondReader {
+        /// Bit 8 of `TA2` is 0: the card can leave specific mode. ISO/IEC 7816-3:2006 §8.3.
+        can_change_mode: bool,
+    },
     /// `SetParameters` was sent and accepted.
     Applied {
         /// The structure that went out.
@@ -398,6 +408,10 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     /// is [`select_protocol`]'s and must be in `dwProtocols`. `bClockStop` is 00h unless
     /// `dwFeatures` has 00000100h.
     ///
+    /// `bmFindexDindex` never names a pair the reader cannot run: this is
+    /// [`set_parameters_from_atr_within`](Self::set_parameters_from_atr_within) with the clocks
+    /// and data rate of the class descriptor.
+    ///
     /// # Errors
     ///
     /// [`Error::AtrParameters`] (nothing sent) when the ATR gives no structure or the reader
@@ -406,6 +420,30 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         &mut self,
         atr: &Atr<'_>,
         fi_di: FiDiChoice,
+    ) -> Result<AtrParametersOutcome, Error<U::Error>> {
+        self.set_parameters_from_atr_within(atr, fi_di, &[], &[])
+    }
+
+    /// [`set_parameters_from_atr`](Self::set_parameters_from_atr) judged against the clock
+    /// frequencies (kHz) and data rates (bps) the reader lists, as
+    /// [`negotiate_pps_within`](Self::negotiate_pps_within) judges a PPS proposal: the same test,
+    /// the same meaning of an empty list, the same effect of `dwFeatures` 00000010h and 00000020h.
+    ///
+    /// In negotiable mode with [`FiDiChoice::Indicated`], a `TA1` the reader cannot run is
+    /// replaced by the fastest pair it can run that a PPS may propose (from `Fd` to `Fi` and
+    /// from `Dd` to `Di`, ISO/IEC 7816-3:2006 §9.2), which is what a reader with 00000080h then
+    /// proposes, or by `11h` when there is none. In specific mode nothing can be replaced:
+    /// [`AtrParametersOutcome::BeyondReader`].
+    ///
+    /// # Errors
+    ///
+    /// As [`set_parameters_from_atr`](Self::set_parameters_from_atr).
+    pub fn set_parameters_from_atr_within(
+        &mut self,
+        atr: &Atr<'_>,
+        fi_di: FiDiChoice,
+        clocks_khz: &[u32],
+        data_rates_bps: &[u32],
     ) -> Result<AtrParametersOutcome, Error<U::Error>> {
         let features = self.info.features;
         if features.auto_param_negotiation() {
@@ -422,8 +460,28 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
                 AtrParametersError::ProtocolNotSupportedByReader { t },
             ));
         }
-        let sent = parameters_from_atr(atr, t, fi_di, features.clock_stop())
+        let mut sent = parameters_from_atr(atr, t, fi_di, features.clock_stop())
             .map_err(Error::AtrParameters)?;
+        let findex_dindex = match &mut sent {
+            ProtocolParameters::T0(p) => &mut p.findex_dindex,
+            ProtocolParameters::T1(p) => &mut p.findex_dindex,
+        };
+        if *findex_dindex != DEFAULT_FINDEX_DINDEX {
+            let indicated = atr
+                .fi_di()
+                .map_err(|e| Error::AtrParameters(AtrParametersError::ReservedFiDi(e)))?;
+            let ta1 = *findex_dindex;
+            let usable =
+                usable_findex_dindex(&self.info, ta1, indicated, clocks_khz, data_rates_bps);
+            match atr.specific_mode() {
+                Some(mode) if usable != Some(ta1) => {
+                    return Ok(AtrParametersOutcome::BeyondReader {
+                        can_change_mode: mode.can_change_mode,
+                    });
+                }
+                _ => *findex_dindex = usable.unwrap_or(DEFAULT_FINDEX_DINDEX),
+            }
+        }
         let reported = self.set_parameters(sent)?;
         Ok(AtrParametersOutcome::Applied { sent, reported })
     }

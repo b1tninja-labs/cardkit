@@ -50,7 +50,7 @@ Path dependencies on cardkit crates only, and nothing else:
   `ifsd_offer`, `info`, `into_reader`; `Transmit`); errors `TpduLevel`, `T1`, `WarmResetRequired`, and in `SetupError`
   `NotTpduLevel`, `T1NotSupported`, `T1`, `BlockTooSmall`.
 - TPDU T=0, PPS, PIN entry: `T0Reader` (`new`, `with_envelope_buffer`, `info`, `into_reader`; `Transmit`),
-  `Reader::negotiate_pps`, `negotiate_pps_within` and `PpsOutcome`, `T1Reader::secure`; errors `CommandApdu`, `T0`, `T0Response`, `Pps`,
+  `Reader::negotiate_pps`, `negotiate_pps_within` and `PpsOutcome`, `set_parameters_from_atr_within`, `T1Reader::secure`; errors `CommandApdu`, `T0`, `T0Response`, `Pps`,
   `PinOperationUnsupported`, `SetupError::T0NotSupported`, `AtrParametersError::ProtocolNotOfferedByCard`.
 - Errors: `SetupError` (`Descriptor`, `NoCcidInterface`, `IccdInterface`, `NoIccdInterface`, `NoClassDescriptor`, `EndpointCount`,
   `MissingBulkOut`, `MissingBulkIn`, `InvalidDescriptor`, `UnsupportedExchangeLevel`, `MaxMessageLengthTooSmall`,
@@ -107,8 +107,10 @@ through `Error::Transport` unchanged.
 - **PPS.** After `power_on`, `Reader::negotiate_pps(&atr, protocol, fi_di)` performs the exchange when the TPDU reader
   declares neither 00000040h nor 00000080h, then `SetParameters`. On `PpsOutcome::NotNeeded`, or a reader with
   00000080h, use `set_parameters_from_atr`. A failed exchange deactivates the card (ISO/IEC 7816-3:2006 §9.1). `TA1`
-  is proposed only if the reader has a clock and data rate that run it (`negotiate_pps_within` takes the reader's
-  lists); on `PpsOutcome::BeyondReader` use `set_parameters_from_atr` with `FiDiChoice::Default`. A `T0Reader` also
+  is proposed if the reader has a clock and data rate that run it, else the fastest permitted pair below it that does
+  (§9.2); on `PpsOutcome::BeyondReader` use `set_parameters_from_atr`. Neither names a pair the reader cannot run
+  (`negotiate_pps_within` and `set_parameters_from_atr_within` take the reader's lists); a specific mode card beyond
+  the reader gives `AtrParametersOutcome::BeyondReader`. A `T0Reader` also
   deactivates a card that goes mute (§6.4).
 - **PIN entry, T=1.** `T1Reader::secure(&PinOperation, out)` sends verification or modification, fills
   `bTeoPrologue` from the session, and continues with 06h and 05h (CCID 1.1 §6.1.11).
@@ -257,3 +259,4 @@ test fail. The ids appear in `ROADMAP.md`.
 | M300-M308, M321 | PPS against the reader: `f (max.)` / 1 MHz bound dropped; rate `<=` became `<`; `TA1` proposed anyway; `BeyondReader` reported as `NotNeeded`; listed clocks / rates ignored; lowest listed rate used; `dwMaxDataRate` ignored; `dwDefaultClock` read from `dwMaximumClock` | the tests named beside the id in `ROADMAP.md` |
 | M309-M314 | deactivation: none after a failed PPS / a failed `IccPowerOff` swallowed (PPS); none after a mute card / sent with no card / failure swallowed / sent for any failed TPDU | the tests named beside the id in `ROADMAP.md` |
 | M315-M320 | ICCD Interrupt-IN: present and changed swapped; `HardwareError` accepted; version A check removed; overlong count clamped; endpoint read for version A / the wrong transfer type | the tests named beside the id in `ROADMAP.md` |
+| M330-M345 | the reader's limits: `TA1` taken or dropped unconditionally; no lower pair looked for; `F` above `Fi`; the card's code for 372 lost; code 0 used for 372; tie and order reversed; 00000010h / 00000020h ignored or over-applied; a pair no faster than `Fd`, `Dd` taken; specific mode sent anyway; `can_change_mode` fixed; `bmFindexDindex` left at `TA1`; listed rates ignored. M333 (the `Di` bound removed) survives: it cannot change a result | the tests named beside the id in `ROADMAP.md` |

@@ -10,9 +10,7 @@ use core::fmt;
 use apdu_core::{Atr, ClockStop as CardClockStop, FiDiError};
 use ccid_proto::{ClockStop, ProtocolParameters, T0Parameters, T1Parameters};
 
-/// The `bmFindexDindex` of the default `Fi` = 372 and `Di` = 1: Table 7 code `0001` (372, 5 MHz,
-/// the default `f (max.)`) and Table 8 code `0001`. ISO/IEC 7816-3:2006 §8.3.
-const DEFAULT_FINDEX_DINDEX: u8 = 0x11;
+use crate::speed::DEFAULT_FINDEX_DINDEX;
 
 /// `WI` when `TC2` is absent. ISO/IEC 7816-3:2006 §10.2.
 const DEFAULT_WI: u8 = 10;

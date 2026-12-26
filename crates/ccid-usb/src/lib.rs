@@ -20,7 +20,8 @@
 //!   [`Error`] says why a command failed.
 //!
 //! * [`parameters_from_atr`] and [`Reader::set_parameters_from_atr`] derive the T=0 / T=1 `SetParameters`
-//!   structure from a parsed ATR and send it unless the reader negotiates by itself.
+//!   structure from a parsed ATR and send it unless the reader negotiates by itself. Neither that
+//!   nor the PPS names an `Fi`, `Di` the reader cannot run.
 //!
 //! [`Reader`] exchanges APDUs at the short and extended APDU levels. A TPDU level reader
 //! ([`ReaderInfo::from_tpdu_configuration`]) is driven for a T=0 card by [`T0Reader`], which maps
@@ -46,6 +47,7 @@ mod pps;
 mod queue;
 mod reader;
 mod slots;
+mod speed;
 mod t0_reader;
 mod t1_reader;
 

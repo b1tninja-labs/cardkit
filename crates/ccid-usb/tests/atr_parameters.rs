@@ -402,3 +402,61 @@ fn clock_stop_is_requested_only_of_a_reader_that_declares_it() {
         .unwrap();
     r.usb().finish();
 }
+
+// ---- what the reader can run ---------------------------------------------------------------
+
+/// constructed: the T=1 `SetParameters` and `Parameters` of a card without bytes for T=1.
+fn t1_exchange(seq: u8, findex_dindex: u8) -> [Step; 2] {
+    let f = findex_dindex;
+    [
+        Step::Out(h(&format!(
+            "61 07 00 00 00 00 {seq:02X} 01 00 00 {f:02X} 10 00 4D 00 20 00"
+        ))),
+        Step::In(h(&format!(
+            "82 07 00 00 00 00 {seq:02X} 00 00 01 {f:02X} 10 00 4D 00 20 00"
+        ))),
+    ]
+}
+
+/// What the standard blob (3580 kHz, `dwMaxDataRate` 115 200 bps) does with `text`, `steps`
+/// being all that may be sent.
+fn apply(text: &str, rates: &[u32], steps: Vec<Step>) -> AtrParametersOutcome {
+    let mut scratch = [0u8; 300];
+    let mut r = reader(&blob(), steps, &mut scratch);
+    let bytes = atr(text);
+    let parsed = Atr::parse(&bytes).unwrap();
+    let got = if rates.is_empty() {
+        r.set_parameters_from_atr(&parsed, FiDiChoice::Indicated)
+    } else {
+        r.set_parameters_from_atr_within(&parsed, FiDiChoice::Indicated, &[], rates)
+    };
+    r.usb().finish();
+    got.unwrap()
+}
+
+/// constructed: `TA1` 96h (Fi 512, Di 32: 223 750 bps at 3580 kHz), negotiable, T=1.
+const FAST_ATR: &str = "3B 90 96 01 07";
+
+#[test]
+fn a_ta1_the_reader_cannot_run_is_not_sent_in_negotiable_mode() {
+    // 512/16 is 111 875 bps, the fastest a PPS may propose under 115 200
+    apply(FAST_ATR, &[], t1_exchange(0, 0x95).into());
+    // the listed rates replace dwMaxDataRate
+    apply(FAST_ATR, &[9_600, 90_000], t1_exchange(0, 0x98).into());
+    // nothing above Fd, Dd fits: 11h
+    apply(FAST_ATR, &[9_600], t1_exchange(0, 0x11).into());
+}
+
+#[test]
+fn a_card_in_specific_mode_the_reader_cannot_run_is_sent_nothing() {
+    // constructed: TA2 01h (can change mode) and 81h (cannot), TA1 96h
+    for (text, can_change_mode) in [("3B 90 96 11 01 16", true), ("3B 90 96 11 81 96", false)] {
+        assert_eq!(
+            apply(text, &[], vec![]),
+            AtrParametersOutcome::BeyondReader { can_change_mode },
+            "{text}"
+        );
+    }
+    // one it can run is sent as it is
+    apply(SPECIFIC_T1_ATR, &[], t1_exchange(0, 0x13).into());
+}
