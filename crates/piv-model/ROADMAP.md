@@ -41,7 +41,7 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | `53 00` is an empty object. Anchor is P1 §4.1.1 (pre-issuance objects "SHALL be set to zero-length value") with P2 §3.1.2 for the `53` wrapper, not a Part 2 statement (claim 10 of the old ROADMAP). Only the pre-issuance case is in the standard | P1 §4.1.1; P2 §3.1.2 | `wire::empty_object_is_53_00` |
 | [ok] | PIN Usage Policy: b8, b2, b1 of the first byte rejected; bits 7 to 3 as named | P1 §3.3.2 | `wire::pin_usage_policy_bits` |
 | [ok] | Table 1, all twelve rows and five check-mark columns (PIV Card Application PIN, Global PIN, OCC, VCI, Pairing Code Required). The check marks are Wingdings glyphs dropped by both text extractions; read from the PDF by x position (174, 260, 312, 357, 413) with a `pypdf` visitor. Every row agrees with the bit meanings of §3.3.2; "Pairing Code Required" is VCI and not bit 3. No other first byte is a row | P1 §3.3.2 Table 1 | `wire::table_1_every_row_and_every_check_mark`, `wire::pin_usage_policy_bits` |
-| [ok] | PIN is 6 to 8 ASCII digits, padded with `FF` to 8 bytes | P2 §2.4.3 | `wire::pin_is_padded_with_ff_to_eight_bytes` |
+| [ok] | PIN is 6 to 8 ASCII digits, padded with `FF` to 8 bytes | P2 §2.4.3 | `wire::pin_is_padded_with_ff_to_eight_bytes`, `pin::tests::pad_pin_rejects_bad_lengths_and_non_digits` |
 | [ok] | Data model number `0x10`, version `0x01` | P1 §3.1.1; App. A | `wire::data_model_numbers` |
 | [ok] | GENERATE response: tag `86` L 65 or 97; tags `7F49`, `81`, `82`, `AC` | P2 §3.3.2 Tables 11 to 13 | `wire::generate_ec_response_point_tag_and_length` |
 | [ok] | ECDH on `9D`: P1 `11`, P2 `9D`, point in tag `85`, 32-byte shared secret | P2 App. A.5.2.1.1 | `wire::ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85` |
