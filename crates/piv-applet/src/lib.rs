@@ -8,8 +8,9 @@
 //! * `ISO/IEC 7816-3:2006 §x` and `ISO/IEC 7816-4:2005 §x` are read through the `primarysource` `iso_*`
 //!   tools. The 2020 edition of 7816-4 was not read.
 //!
-//! This is rung V1 of the virtual smart card ladder: SELECT of the PIV application and GET DATA of the
-//! CHUID and of objects that exist but are empty. Every other command is refused with a status word: from
+//! This is rung V2 of the virtual smart card ladder: SELECT of the PIV application, GET DATA under the
+//! object's read rule, VERIFY of the PIV Card Application PIN with its retry counter, and GET RESPONSE of a
+//! response longer than 256 bytes. Every other command is refused with a status word: from
 //! the SP 800-73-5 Part 2 tables where they list one, else from Part 1 Table 7 or ISO/IEC 7816; the
 //! ROADMAP marks each word the standard does not give. See `docs/design/piv-applet.md`.
 //!
@@ -17,7 +18,7 @@
 //! use piv_applet::PivApplet;
 //! use piv_model::PIV_AID;
 //!
-//! let mut applet = PivApplet::new();
+//! let mut applet = PivApplet::new().with_pin(b"000000", 3).unwrap();
 //! let mut select = vec![0x00, 0xA4, 0x04, 0x00, 11];
 //! select.extend_from_slice(&PIV_AID);
 //! select.push(0x00);
@@ -25,10 +26,18 @@
 //! let n = applet.process(&select, &mut out).unwrap();
 //! assert_eq!(&out[n - 2..n], [0x90, 0x00]);
 //! assert!(applet.is_selected());
+//!
+//! // VERIFY with no data asks for the retry counter: `63 C3`.
+//! let n = applet.process(&[0x00, 0x20, 0x00, 0x80], &mut out).unwrap();
+//! assert_eq!(&out[..n], [0x63, 0xC3]);
 //! ```
 
 #![no_std]
 
 mod applet;
+mod pending;
+mod pin;
 
 pub use applet::{APT_LEN, MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN, ObjectTooLong, PivApplet};
+pub use pending::MAX_RESPONSE_DATA_LEN;
+pub use pin::{MAX_PIN_RETRIES, PinConfigError};
