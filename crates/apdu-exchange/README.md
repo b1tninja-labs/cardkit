@@ -23,7 +23,7 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 - Transport: `Transmit` (`type Error`, `capabilities`, `transmit`), `Capabilities` (`max_command`, `max_response`,
   `extended`, `reader_resolves`; `SHORT_APDU`, `EXTENDED_APDU`, `with_*`; `Default` is `SHORT_APDU`).
 - Procedure: `exchange`, `Buffers` (`command`, `response`).
-- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`, `oversize`; `DEFAULT`, `with_*`), `Chaining`
+- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`, `oversize`, `short_fields_only`; `DEFAULT`, `with_*`, `for_card`), `Chaining`
   (`Never`, `WhenNeeded`), `Oversize` (`Chain`, `Envelope`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
   `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
 - T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
@@ -103,7 +103,7 @@ assert_eq!(reply.data, [1, 2]);
   up to `n`, `max_command` less 9 and 65535, on a transport that declares `extended` only (a short-only transport
   is clamped to 255). ISO/IEC 7816-4:2005 §5.1.1.1 says nothing of the length of a chunk and does not forbid the
   extended form in a chain, and §5.1 lets a card take extended fields only if it states the capability (Table 88);
-  the chunk length is this crate's policy and the capability is not read: use it only for a card known to take them.
+  the chunk length is this crate's policy and the capability is applied only if the caller passes it to `Policy::for_card`: otherwise use it only for a card known to take them.
 - **ENVELOPE is opt-in.** `Policy::with_oversize(Oversize::Envelope)` splits a command that does not fit one APDU
   by ENVELOPE (INS `C2`) instead of by chaining: the command is encoded in the extended form and cut into segments
   of at most 255 bytes, each the data field of `CLA C2 00 00 Lc`. ISO/IEC 7816-3:2006 §12.2.7 and §12.2.8 describe
@@ -489,3 +489,27 @@ the file's test (`pps`, `reset`, `t1_card`), saw it fail, and wrote the original
 | M264 | a turn is given although an abort is waiting | `t1_card::an_abort_asked_before_the_block_arrives_is_sent_without_a_turn` |
 | M265 | the turn is not used up | `t1_card::a_turn_in_a_chained_command_is_given_back_with_the_r_block` and others |
 | M266 | with turns on, the next response piece is sent despite an abort | `t1_card::an_abort_can_be_asked_during_a_turn` |
+
+### PPS refusals, card capabilities and ENVELOPE `C3`
+
+`M270` to `M284`, applied once each to `src/pps.rs` (`M270` to `M276`), `src/policy.rs` (`M277` to `M280`, `M284`),
+`src/exchange.rs` (`M281`, `M282`) or `apdu-core/src/envelope.rs` (`M283`), `cargo test -p apdu-exchange --test`
+with the file's test (`pps` or `card`) run, the original bytes written back.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M270 | a type the card does not offer is proposed | `pps::a_protocol_the_card_does_not_offer_is_not_proposed` |
+| M271 | `T=15` is proposed when the card indicates it | `pps::t15_is_not_a_protocol_to_propose` |
+| M272 | `F` above `Fi` is let pass | `pps::pps1_lies_within_the_values_of_ta1` and others |
+| M273 | `D` above `Di` is let pass | `pps::pps1_lies_within_the_values_of_ta1` and others |
+| M274 | the range is taken over the `Fi` codes | `pps::the_pps1_range_is_over_values_not_codes` |
+| M275 | a reserved `TA1` is read as the defaults | `pps::a_reserved_pps1_or_ta1_is_not_proposed` |
+| M276 | a reserved `PPS1` is read as the defaults | `pps::a_reserved_pps1_or_ta1_is_not_proposed` |
+| M277 | no extended length does not restrict the fields | `card::a_card_without_extended_length_gets_short_fields_and_a_chain` and others |
+| M278 | no extended length leaves ENVELOPE chosen | `card::a_card_without_extended_length_gets_short_fields_and_a_chain` |
+| M279 | no chaining forbids ENVELOPE too | `card::a_card_without_chaining_is_not_sent_a_chain` |
+| M280 | no chaining does not forbid the chain | `card::a_card_without_chaining_is_not_sent_a_chain` and others |
+| M281 | `exchange` ignores `short_fields_only` | `card::short_fields_only_chains_on_an_extended_transport` |
+| M282 | the chaining bit is not set | `card::a_long_data_object_goes_by_envelope_c3_under_command_chaining` and others |
+| M283 | ENVELOPE of BER-TLV has INS `C2` | `card::a_data_object_that_fits_goes_in_one_envelope_c3` and others |
+| M284 | `for_card` always restricts to short fields | `card::a_card_stating_both_leaves_the_policy_alone` and others |
