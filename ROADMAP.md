@@ -15,7 +15,7 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 | `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 127 | 6 | 13 | 260 |
 | `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 127 | 24 | 24 | 324 |
 | `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 140 | 14 | 12 | 257 |
-| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA, VERIFY, GENERAL AUTHENTICATE, GENERATE ASYMMETRIC KEY PAIR), SP 800-78-5, ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 §5.1, §7.6.1 (served as `iso:7816-4@2005`); ITU-T X.690 (02/2021) §8.1.3 | `crates/piv-applet/ROADMAP.md` | 66 | 0 | 41 | 104 |
+| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA, VERIFY, GENERAL AUTHENTICATE, GENERATE ASYMMETRIC KEY PAIR), SP 800-78-5, ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 §5.1, §7.6.1 (served as `iso:7816-4@2005`); ITU-T X.690 (02/2021) §8.1.3 | `crates/piv-applet/ROADMAP.md` | 69 | 0 | 47 | 116 |
 
 ## Across the crates
 
