@@ -1,0 +1,23 @@
+[package]
+name = "piv-applet"
+description = "The card side of the PIV application of NIST SP 800-73-5 Part 2: a command-in, response-out state machine; no I/O, no allocation, no keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The command parser and the response encoder (`Command::parse`, `Response::encode_into`).
+apdu-core = { path = "../apdu-core" }
+# The AID, the data-object table, the status words and the per-command CLA and INS values.
+piv-model = { path = "../piv-model" }
+
+[dev-dependencies]
+# The host peer of the tests: `exchange` drives the applet over an in-memory `Transmit`. Tests only; the library
+# does not depend on the host side.
+apdu-exchange = { path = "../apdu-exchange" }

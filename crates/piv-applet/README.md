@@ -1,0 +1,26 @@
+# piv-applet
+
+The card side of the PIV Card Application of NIST SP 800-73-5 Part 2: one command APDU in, one response APDU out.
+`#![no_std]`, no allocation, no keys, `unsafe` forbidden by the workspace lint table. Specified by
+`docs/design/piv-applet.md`; the status of every obligation is in `ROADMAP.md`.
+
+This is rung V1 only: SELECT of the PIV application, and GET DATA for the CHUID and for objects that exist but are
+empty (`53 00`). Every other PIV command is refused with `6A 81`, secure messaging with `68 82`, an unknown
+instruction with `6D 00`. No PIN, no key operation, no GET RESPONSE buffer, no CCID side.
+
+## Dependencies
+
+`apdu-core` (`Command::parse`, `Response::encode_into`) and `piv-model` (the AID, the object table, the per-command
+CLA and INS values, the status words). The dev-dependency `apdu-exchange` is the host peer of the tests: the real
+`exchange` loop talks to the applet over an in-memory `Transmit`. No TPM, no `tpmkit`.
+
+## Use
+
+```rust
+use piv_applet::PivApplet;
+let mut applet = PivApplet::new();
+let mut out = [0u8; piv_applet::MAX_RESPONSE_LEN];
+let n = applet.process(&[0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02, 0x00], &mut out).unwrap();
+// not selected yet: 6A 82
+assert_eq!(&out[..n], [0x6A, 0x82]);
+```
