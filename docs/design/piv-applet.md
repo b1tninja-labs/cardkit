@@ -1,6 +1,6 @@
-# piv-applet: the card side of the PIV application (rung V0 design, rungs V1 and V2 built)
+# piv-applet: the card side of the PIV application (rung V0 design, rungs V1 to V3 built)
 
-Written 2026-12-15. Source of the idea: `tpmkit/docs/notes/virtual-smartcard.md` (a research note outside this
+Written 2026-12-15, V3 added 2026-12-25. Source of the idea: `tpmkit/docs/notes/virtual-smartcard.md` (a research note outside this
 repository, ladder rungs V0 and V1) and `tpmkit/docs/notes/shared-signing-interface.md`. Nothing about a TPM is stated
 here, and `piv-applet` has no dependency on `tpmkit`.
 
@@ -13,8 +13,8 @@ it holds no key: private-key work goes through a `KeyBackend` trait (section 5) 
 
 Rung V1 built the skeleton: SELECT of the PIV application and GET DATA of the CHUID and of objects that exist but
 are empty. Rung V2 (section 4.1) adds VERIFY of the PIV Card Application PIN with its retry counter and security
-status, GET DATA under the object's read rule, and GET RESPONSE of a response over 256 bytes. The key operations are
-V3; a `ccid-device` crate and any reader the OS can see are later rungs and not part of this crate.
+status, GET DATA under the object's read rule, and GET RESPONSE of a response over 256 bytes. Rung V3 (section 4.2)
+adds GENERAL AUTHENTICATE and GENERATE ASYMMETRIC KEY PAIR; a `ccid-device` crate and any reader the OS can see are later rungs and not part of this crate.
 
 ## 2. What it reuses
 
@@ -37,7 +37,7 @@ Checked on 2026-12-15 by reading `crates/apdu-core/src`, and again on 2026-12-25
 * **Responses larger than 256 bytes** are built by the applet, not by `apdu-core`: it needs state (the bytes not yet
   delivered). V1 avoided it with a 250-byte limit; V2 has the `61 xx` path (section 4.1). The pending response is not a
   copy: it is the `53` header and a borrow of the caller's value with an offset, so there is no buffer and no
-  allocation. A response computed on the card (a V3 signature) has no such value to borrow and will need storage.
+  allocation. A response computed on the card (V3) has no such value to borrow and is held in a 400-byte buffer of the applet.
   Extended-length responses are still not built.
 * **Added by `main`, and not used by the applet:** a BER-TLV reader (`tlv_objects`; it reads and does not build, so the
   applet still writes `53 L value` and reads the tag list itself), the structure of the class byte (`Class`), the
@@ -55,7 +55,7 @@ The table is the V1 design as V2 left it; section 4.1 is what V2 added.
 | GET DATA (`00 CB 3F FF`, `5C L tag`) | an object with a value: `53 L value`; an object declared empty: `53 00`; a read rule the security status does not satisfy: refused | `90 00`, or `61 xx` (section 4.1); not held: `6A 82`; rule not satisfied: `69 82` (Part 2 §3.1.2 table) |
 | GET DATA, tag list length in a long BER form | read like the short form | ISO/IEC 7816-4:2005 §5.2.2.2, Table 8; Part 2 footnote 6 gives Lc `05`, the short form |
 | GET DATA, malformed | wrong P1 P2 `6A 86`, bad tag list `6A 80` | Part 1 Table 7; **not in** the GET DATA table of Part 2 §3.1.2, so open |
-| CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE ASYMMETRIC KEY PAIR | refused | `6A 81` (in the tables of §3.2.1 to §3.2.3, §3.3.1, §3.3.2; **not in** the §3.2.4 table, so open) |
+| CHANGE REFERENCE DATA, RESET RETRY COUNTER, PUT DATA | refused | `6A 81` (in the tables of §3.2.2, §3.2.3, §3.3.1) |
 | an interindustry CLA that indicates secure messaging (`04`, `08`, `0C` and their variants) | refused | `68 82` (Part 2 §4.2.7; ISO/IEC 7816-4:2005 §5.1.1) |
 | any INS that is not one of the eight, nor GET RESPONSE `C0` | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
 | CLA the command does not allow | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading, and **open**: §5.1.1.1 gives `68 84` for chaining that is not supported) |
@@ -104,32 +104,47 @@ Where this design and the standard differed, the standard is followed: V1 answer
 because it has no OCC. CHANGE REFERENCE DATA and RESET
 RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
 
-## 5. The `KeyBackend` seam (a sketch; nothing is built in V1)
+### 4.2 V3: keys, GENERAL AUTHENTICATE, GENERATE
 
-Carried from the research note, section 5, with the TPM removed: the applet needs four operations and nothing that
-names a device.
+| Case | Behaviour | Source |
+|---|---|---|
+| GENERAL AUTHENTICATE `00 87 alg key`, `7C { 82 00, 81 x }` | RSA: `x` as long as the modulus, the private operation (signature, authentication, key transport). ECDSA: `x` a hash, never with a key management key | Part 2 §3.2.4, Appendix A.4, A.5.1 |
+| the same with `85 point` | ECDH, `9D` and retired keys only | Part 2 §3.2.4, Appendix A.5.2 |
+| access | `9E` always; `9A`, `9D`, `82` to `95` after VERIFY; `9C` needs a VERIFY with no command between but chain links | Part 1 §3.2.1, §5.1 Table 5 |
+| CLA `10` links | collected (512 bytes at most); another INS, P1 or P2, any other command or a reset drops them | Part 2 §3.2.4; ISO/IEC 7816-4:2005 §5.1.1.1 |
+| GENERATE `00 47 00 key`, `AC { 80 mechanism }` | `7F49` with `86`, or `81` and `82`; needs the administrator's status | Part 2 §3.3.2 |
+
+**Administrator authentication is not built and nothing stands in for it.** This design gave none. Part 2 Appendix A.1
+and A.2 use symmetric challenge protocols with `9B`, which need a symmetric operation and random numbers that the seam
+below does not have. GENERATE is therefore always `69 82` to any caller of the crate; its success path is tested inside
+the crate by setting the status field. Adding it is an owner decision: a symmetric operation and a challenge source on
+the backend, or a personalisation entry point. Until then an applet's keys are whatever its backend was given.
+
+Also not built: `9B` in GENERAL AUTHENTICATE, secure messaging key establishment with `04`, the witness and
+challenge requests of Table 7, `public` (no command of this crate reads a public key without generating it). The words
+chosen where the standard names none are the `[open]` rows of the ROADMAP.
+
+## 5. The `KeyBackend` seam
+
+The applet holds no key and does no cryptography; it decides who may use a key, and the backend uses it.
 
 ```rust
-/// Owned by the card side; implemented by a software backend first and a TPM adapter much later.
-trait KeyBackend {
-    type Error;
-    fn generate(&mut self, key: KeyRef, alg: AlgorithmId) -> Result<PublicKey, Self::Error>;
-    fn public(&self, key: KeyRef) -> Result<PublicKey, Self::Error>;
-    fn sign(&mut self, key: KeyRef, digest: &[u8]) -> Result<Output, Self::Error>;
-    fn agree(&mut self, key: KeyRef, peer: &[u8]) -> Result<Output, Self::Error>;
+pub trait KeyBackend {
+    fn generate(&mut self, key: KeyRef, mechanism: MechanismId, public: &mut [u8]) -> Result<usize, KeyError>;
+    fn sign(&mut self, key: KeyRef, algorithm: AlgorithmId, input: &[u8], out: &mut [u8]) -> Result<usize, KeyError>;
+    fn agree(&mut self, key: KeyRef, algorithm: AlgorithmId, peer: &[u8], out: &mut [u8]) -> Result<usize, KeyError>;
 }
 ```
 
-* `KeyRef` and `AlgorithmId` are `piv-model` types. `PublicKey` and `Output` are caller-owned byte buffers, not
-  `Vec`, because the crates allocate nothing; whether the trait fills a caller's slice or returns a fixed-capacity
-  type is undecided.
-* PIN verification stays in the applet (the state machine, the retry counter, `63 Cx`); whether the PIN also
-  derives something the backend needs is the open question V4. `sign` takes no authorisation parameter in this
-  sketch for that reason.
-* Which algorithms exist is the applet's concern through `piv-model`'s SP 800-78-5 table, and the backend reports
-  `Unsupported` for the rest. The intersection with any hardware is not decided here.
-* **No dependency on a crypto crate in V1 or V2.** A software backend in V3 needs one (`cardkit` crates take no
-  dependencies today); that is decision V3, and the backend would live outside `piv-applet`.
+It departs from the sketch of the research note in four places: the outputs fill a caller's slice (the sketch left
+this undecided); `sign` and `agree` take the algorithm of P1, so the backend can refuse a key of another one; the error
+is the enum `KeyError` rather than an associated type, because the applet has to turn it into a status word; and
+`public` is left out, having no caller. `NoKeys` is the backend of an applet given none.
+
+* PIN verification stays in the applet; whether the PIN also derives something the backend needs is the open question
+  V4. `sign` takes no authorisation parameter for that reason.
+* No crypto dependency: a software backend would live outside `piv-applet` (decision V3, open). The test backends are
+  mocks.
 
 ## 6. Sources: read and not read
 
@@ -154,7 +169,9 @@ with that date, on 2026-12-25:
 * For V2, on 2026-12-25: SP 800-73-5 Part 2 §2.4, §2.5, §3 (Table 2), §3.2.1 to §3.2.1.3, §4.2.6, Appendix A.4.1 and
   the VERIFY retry query of A.6; Part 1 §3.3.2, §3.5 (Table 2, extracted with its rows split; the rules are taken
   from `piv-model`), §5.1 and §5.6; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3 and §7.6.1; ISO/IEC 7816-3:2006 §12.2.1.
-* Not read: SP 800-76 (the CHUID signature and the BIT group); SP 800-78-5 for algorithms (V3).
+* For V3, on 2026-12-25: SP 800-73-5 Part 2 §2.4, §3 (Table 2), §3.2.4, §3.3.2, Appendix A.1 to A.5; Part 1 §3.1.3,
+  §3.1.4, §3.2.1, §3.2.2, §5.1 to §5.3; SP 800-78-5 §3.1; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3.
+* Not read: SP 800-76 (the CHUID signature and the BIT group).
 * The response tables of Part 2 §3.1.2 and §3.2.4 were first extracted with their SW1 and SW2 cells shifted between
   rows; the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns (§3.2.4 read cleanly since).
   No page image was viewed.
@@ -177,5 +194,5 @@ None of them is needed by V1. The note's own list, recorded here so that the des
 ## 8. What this design does not settle
 
 Persistence of objects and of the retry counter across power cycles; PUT DATA and the object store; CHANGE REFERENCE
-DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; GENERAL AUTHENTICATE chaining and the roll-back rule of §3.2.4; secure messaging; the contactless
+DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; administrator authentication (§4.2); secure messaging; the contactless
 interface; the Discovery Object. Each is a later row, not a gap in V1.

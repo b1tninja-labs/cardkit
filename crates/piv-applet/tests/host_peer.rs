@@ -184,8 +184,8 @@ fn a_malformed_get_data_has_the_part_1_table_7_words() {
 fn every_other_piv_command_is_6a81() {
     let mut c = card(&[]);
     send(&mut c, &select(&PIV_AID));
-    // CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE.
-    for ins in [0x24, 0x2C, 0x87, 0xDB, 0x47] {
+    // CHANGE REFERENCE DATA, RESET RETRY COUNTER, PUT DATA.
+    for ins in [0x24, 0x2C, 0xDB] {
         let cmd = Command::new(0x00, ins, 0x00, 0x80).with_data(&[1, 2, 3]);
         assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6A81), "INS {ins:02X}");
     }

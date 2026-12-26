@@ -4,6 +4,7 @@ use apdu_core::{Command, Error, Response, StatusWord};
 use piv_model::StatusWord as PivStatus;
 
 use crate::applet::{PivApplet, refuse, word};
+use crate::backend::KeyBackend;
 
 /// The most data bytes this applet puts in one response APDU, 256: what a short Le of `00` asks for.
 ///
@@ -15,15 +16,24 @@ pub const MAX_RESPONSE_DATA_LEN: usize = 256;
 /// ITU-T X.690 (02/2021) §8.1.3.5.
 pub(crate) const MAX_HEADER_LEN: usize = 4;
 
-/// The response data not yet delivered: a short header held here, then a value borrowed from the caller, so
-/// nothing is copied and nothing is allocated.
+/// Where the bytes after the header are.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// A value borrowed from the caller.
+    Object(&'a [u8]),
+    /// This many bytes of the applet's computed-response buffer.
+    Computed(usize),
+}
+
+/// The response data not yet delivered: a short header held here, then a value borrowed from the caller or
+/// held in the applet's computed buffer, so nothing is allocated.
 ///
 /// SP 800-73-5 Part 2 §3.1.2 and footnote 5 (GET RESPONSE reads larger data objects).
 #[derive(Clone, Copy)]
 pub(crate) struct Pending<'a> {
     header: [u8; MAX_HEADER_LEN],
     header_len: usize,
-    value: &'a [u8],
+    source: Source<'a>,
     sent: usize,
 }
 
@@ -35,14 +45,33 @@ impl<'a> Pending<'a> {
         Self {
             header,
             header_len: header_bytes.len(),
-            value,
+            source: Source::Object(value),
             sent: 0,
         }
     }
 
+    /// The first `len` bytes of the computed buffer, none of them sent.
+    pub(crate) const fn computed(len: usize) -> Self {
+        Self {
+            header: [0; MAX_HEADER_LEN],
+            header_len: 0,
+            source: Source::Computed(len),
+            sent: 0,
+        }
+    }
+
+    /// Whether the bytes are in the computed buffer.
+    pub(crate) const fn is_computed(&self) -> bool {
+        matches!(self.source, Source::Computed(_))
+    }
+
     /// The number of bytes still to send.
     pub(crate) const fn remaining(&self) -> usize {
-        self.header_len + self.value.len() - self.sent
+        let value_len = match self.source {
+            Source::Object(value) => value.len(),
+            Source::Computed(len) => len,
+        };
+        self.header_len + value_len - self.sent
     }
 
     /// Writes the next `ne` bytes, or all that are left, with `9000` or `61 xx`, and counts them as sent.
@@ -50,11 +79,20 @@ impl<'a> Pending<'a> {
     /// `xx` is the number of bytes left, and `00` when 256 or more are left (ISO/IEC 7816-4:2005 §5.1.3: SW2
     /// is used as the short Le of the next GET RESPONSE; SP 800-73-5 Part 2 Appendix A.6, Table 25, shows
     /// `61 00`).
-    pub(crate) fn send(&mut self, ne: usize, out: &mut [u8]) -> Result<usize, Error> {
+    pub(crate) fn send(
+        &mut self,
+        ne: usize,
+        computed: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
         let n = ne.min(MAX_RESPONSE_DATA_LEN).min(self.remaining());
         let mut chunk = [0; MAX_RESPONSE_DATA_LEN];
         let header = &self.header[..self.header_len];
-        let bytes = header.iter().chain(self.value).skip(self.sent);
+        let value = match self.source {
+            Source::Object(value) => value,
+            Source::Computed(len) => &computed[..len],
+        };
+        let bytes = header.iter().chain(value).skip(self.sent);
         for (to, from) in chunk[..n].iter_mut().zip(bytes) {
             *to = *from;
         }
@@ -70,7 +108,7 @@ impl<'a> Pending<'a> {
     }
 }
 
-impl PivApplet<'_> {
+impl<B: KeyBackend> PivApplet<'_, B> {
     /// GET RESPONSE, ISO/IEC 7816-4:2005 §7.6.1, Table 81; SP 800-73-5 Part 2 Appendix A.4.1, Command 3.
     pub(crate) fn get_response(
         &mut self,
@@ -87,7 +125,7 @@ impl PivApplet<'_> {
         let Some(mut pending) = self.state.pending else {
             return refuse(word::CONDITIONS_NOT_SATISFIED, out);
         };
-        let len = pending.send(le as usize, out)?;
+        let len = pending.send(le as usize, &self.computed, out)?;
         self.state.pending = (pending.remaining() > 0).then_some(pending);
         Ok(len)
     }
