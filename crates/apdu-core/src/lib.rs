@@ -19,6 +19,8 @@
 //!   chaining on the CLA byte.
 //! * [`get_response`] and [`get_response_for`] build the GET RESPONSE command, [`reissue_with_exact_le`]
 //!   the command repeated after `6Cxx`, and [`envelope`] and [`EnvelopeSplitter`] the ENVELOPE command.
+//! * [`ManageChannel`] builds MANAGE CHANNEL (open and close) and [`assigned_channel`] reads the number a card
+//!   assigns.
 //! * [`Class`] reads a class byte (chaining, secure messaging, logical channel) and
 //!   [`try_set_chaining`] and [`try_clear_chaining`] edit the chaining bit only where it is one.
 //! * [`t1`] is the T=1 block framing of ISO/IEC 7816-3:2006 §11: [`t1::Block`], the classified
@@ -56,6 +58,7 @@
 
 mod atr;
 mod chain;
+mod channel;
 mod class;
 mod command;
 mod dir;
@@ -82,6 +85,9 @@ pub use atr::{
 pub use chain::{
     CHAINING_BIT, DEFAULT_CHUNK_LEN, Fragmenter, MAX_CHUNK_LEN, clear_chaining, is_chaining,
     set_chaining,
+};
+pub use channel::{
+    ChannelError, MANAGE_CHANNEL_INS, MAX_CHANNEL, ManageChannel, assigned_channel, is_completed,
 };
 pub use class::{Class, SecureMessaging, ins_is_valid, try_clear_chaining, try_set_chaining};
 pub use command::{

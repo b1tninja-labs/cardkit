@@ -18,6 +18,8 @@
 //!   it chains data that does not fit one APDU, follows `61xx` with GET RESPONSE and resends once
 //!   after `6Cxx`, all under a [`Policy`] and into caller-supplied [`Buffers`]. A command too
 //!   large for one APDU is split by command chaining or, if the policy says so, by ENVELOPE.
+//! * [`LogicalChannels`] is an opt-in record of the open logical channels, and [`exchange_tracked`] is [`exchange`]
+//!   refusing a command on a channel that is not open. [`exchange`] itself keeps no such record.
 //! * [`t1`] is a sans-IO T=1 engine for the interface-device side (chaining, IFSC and IFSD, waiting time
 //!   extension, error recovery) over the block framing of `apdu_core::t1`. It sits below [`Transmit`], is
 //!   not called by [`exchange`], and is not wired to a reader.
@@ -69,6 +71,7 @@
 #![no_std]
 
 mod capabilities;
+mod channels;
 mod error;
 mod exchange;
 mod policy;
@@ -82,6 +85,7 @@ pub mod timing;
 mod transmit;
 
 pub use capabilities::Capabilities;
+pub use channels::{ChannelNotOpen, LogicalChannels, exchange_tracked};
 pub use error::Error;
 pub use exchange::{Buffers, exchange};
 pub use policy::{

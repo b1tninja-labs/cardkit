@@ -528,3 +528,41 @@ with the file's test (`pps` or `card`) run, the original bytes written back.
 | M289 | the driver sends more than 255 data bytes although short fields only | `t0_driver::short_fields_only_refuses_the_extended_cases` |
 | M290 | the driver takes an Le above 256 although short fields only | the same test |
 | M291 | the driver sends a command for any channel | `t0_driver::the_driver_refuses_a_channel_the_policy_does_not_allow` |
+
+`M369` to `M390`, applied once each to `src/channels.rs` (`M390` to `src/exchange.rs`) by a script, `cargo test --test channels` run, the original bytes written back; every mutation compiled. `M381` and `M387` first survived; the test of each was extended until it caught it.
+
+| Id | Mutation | Caught by (`tests/channels.rs`) |
+|---|---|---|
+| M369 | the record refuses no channel | `a_command_on_a_channel_never_opened_is_refused_and_nothing_is_sent` and others |
+| M370 | SELECT is refused like any command | `select_opens_the_channel_in_its_class_byte` |
+| M371 | MANAGE CHANNEL is let through on a closed channel | `manage_channel_from_a_channel_that_is_not_open_is_refused` |
+| M372 | channel 1 is never refused | `a_command_on_a_channel_never_opened_is_refused_and_nothing_is_sent` |
+| M373 | a SELECT with the chaining bit opens | `a_select_that_is_not_completed_opens_nothing` |
+| M374 | any status is taken for completion | `a_refused_manage_channel_changes_nothing` |
+| M375 | SELECT opens nothing | `select_opens_the_channel_in_its_class_byte` |
+| M376 | the assigned number is dropped | `a_card_assigned_channel_is_open_until_it_is_closed` |
+| M377 | a numbered open records nothing | `a_numbered_channel_is_opened_and_closed_by_p2` |
+| M378 | close by CLA records nothing | `a_card_assigned_channel_is_open_until_it_is_closed` |
+| M379 | close by P2 records nothing | `a_numbered_channel_is_opened_and_closed_by_p2` |
+| M380 | the basic channel can be marked closed | `closing_the_basic_channel_by_any_route_leaves_it_open` |
+| M381 | channel 20 leaves a bit set | `reset_and_marks` |
+| M382 | `reset` does nothing | `reset_and_marks` |
+| M383 | `exchange_tracked` records nothing | `the_record_takes_the_commands_own_status_not_get_responses` and others |
+| M384 | `exchange_tracked` does not check | `a_command_on_a_channel_never_opened_is_refused_and_nothing_is_sent` and others |
+| M385 | `exchange_tracked` ignores the caller's policy | `the_policy_limit_still_applies_to_a_tracked_exchange` |
+| M386 | a class without a channel is taken for channel 2 | `reserved_p1_p2_and_classes_without_a_channel_record_nothing` |
+| M387 | reserved P1-P2 closes the channel in CLA | the same test |
+| M388 | a class without a channel is refused | `the_basic_channel_and_classes_without_a_channel_are_never_refused` |
+| M389 | success is recorded before the exchange | `a_transport_failure_changes_nothing` |
+| M390 | `exchange` refuses a channel on its own | `plain_exchange_keeps_no_record_and_sends_any_channel` |
+
+`M391` to `M395`, applied the same way to `src/channels.rs` (`M391` to `M394`) or `src/exchange.rs` (`M395`); every mutation compiled.
+
+| Id | Mutation | Caught by (`tests/channels.rs`) |
+|---|---|---|
+| M391 | without an answer to the last piece, the returned status is recorded | `a_chain_that_stops_early_records_nothing`, `an_envelope_string_that_stops_early_records_nothing` |
+| M392 | the returned status replaces the command's own | `the_record_takes_the_commands_own_status_not_get_responses` |
+| M393 | nothing is recorded when the exchange errs | `a_completed_command_is_recorded_even_when_get_response_fails` |
+| M394 | the record is given no response data | `an_assigned_number_fetched_by_get_response_is_recorded` and another |
+| M395 | the command's own status is not noted | `the_record_takes_the_commands_own_status_not_get_responses` and others |
+

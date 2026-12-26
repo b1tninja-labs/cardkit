@@ -24,6 +24,8 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - GET RESPONSE and re-issue after `6Cxx`: `GET_RESPONSE_INS`, `get_response`, `get_response_for`, `reissue_with_exact_le`.
 - EF.DIR: `EfDir`, `DirEntry`, `ApplicationTemplate`, `AppSelection`, `SelectionError`, `DirError`, `select_by_df_name`, `select_path` (`PathSelects`, `PathTarget`, `PathError`), `read_dir_atr`, the `TAG_APPLICATION_*`, `TAG_FILE_REFERENCE`, `TAG_COMMAND_APDU` and `TAG_URL` constants.
 - ENVELOPE: `ENVELOPE_INS_APDU`, `ENVELOPE_INS_BER_TLV`, `EnvelopeKind`, `envelope`, `EnvelopeSplitter`, `MAX_SEGMENT_LEN`.
+- MANAGE CHANNEL (`channel.rs`): `ManageChannel` (`from_p1_p2`, `command`), `assigned_channel`, `is_completed`,
+  `ChannelError`, `MANAGE_CHANNEL_INS`, `MAX_CHANNEL`.
 - Class byte and INS: `Class` (`decode`, `encode`, `chaining`, `channel`, `is_interindustry`), `SecureMessaging`,
   `try_set_chaining`, `try_clear_chaining`, `ins_is_valid`.
 - Status words, beyond the classes: `StatusWord::validity` with `Validity`, and the named values `WRONG_LENGTH`,
@@ -381,6 +383,20 @@ Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-cor
 | M159 | `Params::cwt_etu` shifts without the check (`11 + (1u32 << cwi)`) | the same test |
 
 ### Card capabilities from two places, logical channels and ENVELOPE `C3`
+
+`M360` to `M368`, applied once each to `src/channel.rs` by a script, `cargo test -p apdu-core -p apdu-exchange --test channels` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by (`tests/channels.rs`) |
+|---|---|---|
+| M360 | the card-assigned open carries no Le | `the_five_forms_of_table_41` |
+| M361 | channel numbers are not bounded below, and 20 is taken | `channel_numbers_outside_1_to_19_are_refused` |
+| M362 | close by CLA is built on the basic channel | `closing_the_channel_of_cla_needs_a_non_basic_one` |
+| M363 | a class without a channel builds a command | `only_interindustry_classes_have_channels` |
+| M364 | `80nn` is read as an open | `every_p1_p2_is_one_form_or_reserved_and_the_builder_round_trips` |
+| M365 | assigned channel 0 is accepted | `the_assigned_channel_is_one_byte_from_01_to_13` |
+| M366 | the status of the open is not looked at | the same test |
+| M367 | a warning is not a completion | `completed_is_normal_or_warning_processing` |
+| M368 | the first of several bytes is taken | `the_assigned_channel_is_one_byte_from_01_to_13` |
 
 `M160` to `M170`, applied once each to `src/envelope.rs` (`M160` to `M163`), `src/historical.rs` (`M164` to `M166`, `M168` to `M170`) or `src/ef_atr.rs` (`M167`) by a script, `cargo test` run for the file's test (`iso7816_4` or `fcp_initial` here, `card` of `apdu-exchange` for `M168` to `M170`), the original bytes written back; every mutation compiled.
 
