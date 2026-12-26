@@ -1,5 +1,5 @@
 //! The card side of the PIV Card Application: command bytes in, response bytes out. No I/O, no
-//! allocation, no keys, `unsafe` forbidden.
+//! allocation, no keys and no cryptography (they are behind [`KeyBackend`]), `unsafe` forbidden.
 //!
 //! Sources, cited in every item's documentation:
 //!
@@ -8,9 +8,11 @@
 //! * `ISO/IEC 7816-3:2006 §x` and `ISO/IEC 7816-4:2005 §x` are read through the `primarysource` `iso_*`
 //!   tools. The 2020 edition of 7816-4 was not read.
 //!
-//! This is rung V2 of the virtual smart card ladder: SELECT of the PIV application, GET DATA under the
-//! object's read rule, VERIFY of the PIV Card Application PIN with its retry counter, and GET RESPONSE of a
-//! response longer than 256 bytes. Every other command is refused with a status word: from
+//! This is rung V3 of the virtual smart card ladder: SELECT of the PIV application, GET DATA under the
+//! object's read rule, VERIFY of the PIV Card Application PIN with its retry counter, GENERAL AUTHENTICATE
+//! with the asymmetric keys (with command chaining), GENERATE ASYMMETRIC KEY PAIR (always refused: no
+//! administrator authentication), and GET RESPONSE of a response longer than 256 bytes. Every other command is
+//! refused with a status word: from
 //! the SP 800-73-5 Part 2 tables where they list one, else from Part 1 Table 7 or ISO/IEC 7816; the
 //! ROADMAP marks each word the standard does not give. See `docs/design/piv-applet.md`.
 //!
@@ -35,9 +37,14 @@
 #![no_std]
 
 mod applet;
+mod backend;
+mod keys;
 mod pending;
 mod pin;
+mod wipe;
 
 pub use applet::{APT_LEN, MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN, ObjectTooLong, PivApplet};
+pub use backend::{KeyBackend, KeyError, NoKeys};
+pub use keys::MAX_CHAINED_DATA_LEN;
 pub use pending::MAX_RESPONSE_DATA_LEN;
 pub use pin::{MAX_PIN_RETRIES, PinConfigError};

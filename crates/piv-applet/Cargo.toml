@@ -1,6 +1,6 @@
 [package]
 name = "piv-applet"
-description = "The card side of the PIV application of NIST SP 800-73-5 Part 2: a command-in, response-out state machine; no I/O, no allocation, no keys"
+description = "The card side of the PIV application of NIST SP 800-73-5 Part 2: a command-in, response-out state machine; no I/O, no allocation, no cryptography"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

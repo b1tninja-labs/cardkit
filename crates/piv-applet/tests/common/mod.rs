@@ -5,17 +5,17 @@
 
 use apdu_core::{Command, StatusWord};
 use apdu_exchange::{Buffers, Capabilities, Policy, Transmit, exchange};
-use piv_applet::PivApplet;
+use piv_applet::{KeyBackend, NoKeys, PivApplet};
 
 pub const CHUID_TAG_LIST: [u8; 5] = [0x5C, 0x03, 0x5F, 0xC1, 0x02];
 
 /// An in-memory card: the host's bytes go straight into the applet, and every APDU is recorded.
-pub struct Card<'a> {
-    pub applet: PivApplet<'a>,
+pub struct Card<'a, B: KeyBackend = NoKeys> {
+    pub applet: PivApplet<'a, B>,
     pub sent: Vec<Vec<u8>>,
 }
 
-impl Transmit for Card<'_> {
+impl<B: KeyBackend> Transmit for Card<'_, B> {
     type Error = apdu_core::Error;
 
     fn capabilities(&self) -> Capabilities {
@@ -29,7 +29,7 @@ impl Transmit for Card<'_> {
 }
 
 /// Sends `cmd` and returns the data and the status word.
-pub fn send(card: &mut Card<'_>, cmd: &Command<'_>) -> (Vec<u8>, StatusWord) {
+pub fn send<B: KeyBackend>(card: &mut Card<'_, B>, cmd: &Command<'_>) -> (Vec<u8>, StatusWord) {
     let (mut tx, mut rx, mut out) = ([0u8; 300], [0u8; 300], vec![0u8; 70_000]);
     let r = exchange(
         card,

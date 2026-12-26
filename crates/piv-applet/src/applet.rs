@@ -8,8 +8,11 @@ use piv_model::{
     StatusWord as PivStatus, header,
 };
 
+use crate::backend::{KeyBackend, NoKeys};
+use crate::keys::{Chain, MAX_CHAINED_DATA_LEN, MAX_COMPUTED_LEN};
 use crate::pending::{MAX_HEADER_LEN, MAX_RESPONSE_DATA_LEN, Pending};
 use crate::pin::{Pin, PinConfigError};
+use crate::wipe::wipe;
 
 /// The longest value a configured object may have, 65,535 bytes: the longest that this applet's `53 82 HH LL`
 /// header can state. A response over 256 data bytes is delivered by `61 xx` and GET RESPONSE.
@@ -39,6 +42,8 @@ pub(crate) mod word {
     pub const INS_NOT_SUPPORTED: StatusWord = StatusWord(0x6D00);
     /// `6E 00`: class not supported. ISO/IEC 7816-4:2005 §5.1.3, Table 5; not in ISO/IEC 7816-3:2006 §12.2.1.
     pub const CLA_NOT_SUPPORTED: StatusWord = StatusWord(0x6E00);
+    /// `6F 00`: no precise diagnosis. ISO/IEC 7816-4:2005 §5.1.3, Table 5.
+    pub const NO_PRECISE_DIAGNOSIS: StatusWord = StatusWord(0x6F00);
 }
 
 /// The configured value of an object was longer than [`MAX_OBJECT_VALUE_LEN`].
@@ -50,6 +55,18 @@ pub struct ObjectTooLong {
     pub max: usize,
 }
 
+/// The security status of the application. SP 800-73-5 Part 2 §2.4.2.
+#[derive(Clone, Copy)]
+pub(crate) struct Security {
+    /// The application security status indicator of key reference `80`.
+    pub(crate) pin_verified: bool,
+    /// A successful VERIFY with no other command since: what a "PIN Always" key asks.
+    pub(crate) pin_fresh: bool,
+    /// The application security status indicator of the administration key `9B`. Nothing in this applet
+    /// sets it: it has no administrator authentication.
+    pub(crate) admin_authenticated: bool,
+}
+
 /// What a command can change. It is `Copy` so that [`PivApplet::process`] can put it back when the response
 /// could not be written.
 ///
@@ -57,10 +74,10 @@ pub struct ObjectTooLong {
 #[derive(Clone, Copy)]
 pub(crate) struct State<'a> {
     pub(crate) selected: bool,
-    /// The application security status indicator of key reference `80`.
-    pub(crate) pin_verified: bool,
+    pub(crate) security: Security,
     pub(crate) retries_left: u8,
     pub(crate) pending: Option<Pending<'a>>,
+    pub(crate) chain: Option<Chain>,
 }
 
 /// The PIV Card Application as a pure state machine.
@@ -71,52 +88,82 @@ pub(crate) struct State<'a> {
 /// CHUID value ([`PivApplet::with_chuid`]), other values ([`PivApplet::with_objects`]) and a list of objects
 /// that exist but are empty ([`PivApplet::with_empty_objects`]).
 ///
+/// The private keys are behind `B`, a [`KeyBackend`]; an applet given none has [`NoKeys`].
+///
 /// The retry counter lives in this value only: an applet built again starts with a full counter. It is
 /// deliberately not `Copy`, so that a snapshot of the counter is not taken by accident.
 ///
 /// SP 800-73-5 Part 2 §2.4 (security architecture), §3 (the command interface), §3.1.1 (SELECT), §3.1.2
-/// (GET DATA), §3.2.1 (VERIFY).
+/// (GET DATA), §3.2.1 (VERIFY), §3.2.4 (GENERAL AUTHENTICATE), §3.3.2 (GENERATE ASYMMETRIC KEY PAIR).
 #[derive(Clone)]
-pub struct PivApplet<'a> {
+pub struct PivApplet<'a, B = NoKeys> {
     pub(crate) state: State<'a>,
     pub(crate) pin: Option<Pin>,
     chuid: Option<&'a [u8]>,
     objects: &'a [(DataObject, &'a [u8])],
     empty: &'a [DataObject],
+    pub(crate) backend: B,
+    /// The data of an unfinished chain.
+    pub(crate) chain_data: [u8; MAX_CHAINED_DATA_LEN],
+    /// A response computed on the card that GET RESPONSE has yet to fetch.
+    pub(crate) computed: [u8; MAX_COMPUTED_LEN],
 }
 
-/// Shows the state, not the PIN reference data nor any object value.
-impl fmt::Debug for PivApplet<'_> {
+/// Shows the state, not the PIN reference data, any object value, any key operation's data nor the backend.
+impl<B: KeyBackend> fmt::Debug for PivApplet<'_, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PivApplet")
             .field("selected", &self.state.selected)
-            .field("pin_verified", &self.state.pin_verified)
+            .field("pin_verified", &self.state.security.pin_verified)
             .field("pin_retries_left", &self.pin_retries_left())
             .finish_non_exhaustive()
     }
 }
 
-impl Default for PivApplet<'_> {
+impl Default for PivApplet<'_, NoKeys> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<'a> PivApplet<'a> {
+impl<'a> PivApplet<'a, NoKeys> {
     /// An applet that is not selected, holds no object and has no PIN.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             state: State {
                 selected: false,
-                pin_verified: false,
+                security: Security {
+                    pin_verified: false,
+                    pin_fresh: false,
+                    admin_authenticated: false,
+                },
                 retries_left: 0,
                 pending: None,
+                chain: None,
             },
             pin: None,
             chuid: None,
             objects: &[],
             empty: &[],
+            backend: NoKeys,
+            chain_data: [0; MAX_CHAINED_DATA_LEN],
+            computed: [0; MAX_COMPUTED_LEN],
+        }
+    }
+
+    /// Gives the applet its keys. Call it after the other `with_` methods.
+    #[must_use]
+    pub fn with_backend<B: KeyBackend>(self, backend: B) -> PivApplet<'a, B> {
+        PivApplet {
+            state: self.state,
+            pin: self.pin,
+            chuid: self.chuid,
+            objects: self.objects,
+            empty: self.empty,
+            backend,
+            chain_data: self.chain_data,
+            computed: self.computed,
         }
     }
 
@@ -134,7 +181,7 @@ impl<'a> PivApplet<'a> {
         match Pin::new(pin, retries) {
             Ok(pin) => {
                 self.state.retries_left = pin.retries;
-                self.state.pin_verified = false;
+                self.state.security.pin_verified = false;
                 self.pin = Some(pin);
                 Ok(self)
             }
@@ -199,6 +246,14 @@ impl<'a> PivApplet<'a> {
         self.empty = objects;
         self
     }
+}
+
+impl<'a, B: KeyBackend> PivApplet<'a, B> {
+    /// The backend that holds the keys.
+    #[must_use]
+    pub const fn backend(&self) -> &B {
+        &self.backend
+    }
 
     /// Whether the PIV Card Application is the currently selected application.
     #[must_use]
@@ -211,7 +266,7 @@ impl<'a> PivApplet<'a> {
     /// SP 800-73-5 Part 2 §2.4.2.
     #[must_use]
     pub const fn is_pin_verified(&self) -> bool {
-        self.state.pin_verified
+        self.state.security.pin_verified
     }
 
     /// The retry counter of the PIN, or `None` if the applet has no PIN. `Some(0)` means blocked.
@@ -225,19 +280,26 @@ impl<'a> PivApplet<'a> {
         }
     }
 
-    /// Returns to the state after a card reset: nothing selected, the PIN not verified, no response pending.
-    /// The retry counter is kept.
-    pub const fn reset(&mut self) {
+    /// Returns to the state after a card reset: nothing selected, the PIN not verified, no response pending, no
+    /// chain begun. The retry counter is kept.
+    pub fn reset(&mut self) {
         self.state.selected = false;
-        self.state.pin_verified = false;
+        self.state.security.pin_verified = false;
+        self.state.security.pin_fresh = false;
+        self.state.security.admin_authenticated = false;
         self.state.pending = None;
+        self.state.chain = None;
+        wipe(&mut self.computed);
+        wipe(&mut self.chain_data);
     }
 
     /// Answers one command APDU. The response APDU, data then `SW1 SW2`, is written to the start of `out`
     /// and its length returned. A refusal is a response with a status word, not an error.
     ///
     /// `out` of [`MAX_RESPONSE_LEN`] bytes is always enough. Any command but GET RESPONSE discards the
-    /// response data still pending.
+    /// response data still pending, and any command but the next link of a chain discards the chain. A key
+    /// operation is refused with [`Error::BufferTooSmall`] before the backend is called unless `out` holds Le
+    /// (at most 256) bytes and the status word.
     ///
     /// # Errors
     ///
@@ -248,11 +310,23 @@ impl<'a> PivApplet<'a> {
         let result = self.dispatch(command, out);
         if result.is_err() {
             self.state = before;
+        } else {
+            // What is no longer awaited is not kept.
+            if !self.state.pending.is_some_and(|p| p.is_computed()) {
+                wipe(&mut self.computed);
+            }
+            if self.state.chain.is_none() {
+                wipe(&mut self.chain_data);
+            }
         }
         result
     }
 
     fn dispatch(&mut self, command: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+        // Both are taken here: a path that does not put them back has ended the chain (SP 800-73-5 Part 2
+        // §3.2.4) and come between VERIFY and a "PIN Always" operation.
+        let chain = self.state.chain.take();
+        let pin_fresh = core::mem::take(&mut self.state.security.pin_fresh);
         let Ok((cmd, _form)) = Command::parse(command) else {
             self.state.pending = None;
             return refuse(word::WRONG_LENGTH, out);
@@ -286,9 +360,11 @@ impl<'a> PivApplet<'a> {
             piv_model::Command::Select => self.select(&cmd, out),
             piv_model::Command::GetData => self.get_data(&cmd, out),
             piv_model::Command::Verify => self.verify(&cmd, out),
-            // Part 2 §3.2 and §3.3 commands arrive in later rungs. `6A 81` is in the response tables of
-            // §3.2.1, §3.2.2, §3.2.3, §3.3.1 and §3.3.2 and in Part 1 Table 7; the table of §3.2.4 does
-            // not list it.
+            piv_model::Command::GeneralAuthenticate | piv_model::Command::GenerateKeyPair => {
+                self.chained(&cmd, known, chain, pin_fresh, out)
+            }
+            // The other commands are not built. `6A 81` is in the response tables of §3.2.2, §3.2.3 and
+            // §3.3.1 and in Part 1 Table 7.
             _ => refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out),
         }
     }
@@ -362,7 +438,7 @@ impl<'a> PivApplet<'a> {
     const fn may_read(&self, rule: Access) -> bool {
         match rule {
             Access::Always => true,
-            Access::Pin | Access::PinOrOcc => self.state.pin_verified,
+            Access::Pin | Access::PinOrOcc => self.state.security.pin_verified,
             _ => false,
         }
     }
@@ -382,7 +458,7 @@ impl<'a> PivApplet<'a> {
             return refuse_le(total, out);
         }
         let ne = le.map_or(MAX_RESPONSE_DATA_LEN, |le| le as usize);
-        let len = pending.send(ne, out)?;
+        let len = pending.send(ne, &[], out)?;
         self.state.pending = (pending.remaining() > 0).then_some(pending);
         Ok(len)
     }

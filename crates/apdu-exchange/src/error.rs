@@ -44,6 +44,14 @@ pub enum Error<E> {
         /// The channel number in the class byte.
         channel: u8,
     },
+    /// [`exchange_tracked`](crate::exchange_tracked) was given a command on a logical channel that
+    /// its [`LogicalChannels`](crate::LogicalChannels) does not record as open. Nothing was sent.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.2.
+    ChannelNotOpen {
+        /// The channel number in the class byte.
+        channel: u8,
+    },
     /// The caller's output buffer cannot hold the response data received so far plus the next
     /// piece. Data already copied stays in the buffer.
     OutputFull {
@@ -97,6 +105,9 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             }
             Self::LogicalChannelNotAllowed { channel } => {
                 write!(f, "logical channel {channel} is not allowed for this card")
+            }
+            Self::ChannelNotOpen { channel } => {
+                write!(f, "logical channel {channel} is not open")
             }
             Self::OutputFull { capacity } => {
                 write!(f, "output buffer of {capacity} bytes is full")
