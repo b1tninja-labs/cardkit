@@ -1,7 +1,7 @@
 # cardkit roadmap
 
-Three dependency-free crates for the layers under a USB smart-card reader, each built from a primary source and
-specified in `docs/design/`. The rows for each crate live in that crate's own `ROADMAP.md`, in the same
+Seven crates for the layers under a USB smart-card reader and the two sides of the PIV application, each built from a
+primary source (`docs/design/`), with no dependencies outside the workspace. The rows for each crate live in that crate's own `ROADMAP.md`, in the same
 `Status | Obligation | Anchor | Test` form; this file holds only what spans crates, so no row is written twice.
 
 Status: `[ok]` the named test exists, passes, and failed when the code it covers was deliberately broken;
@@ -9,13 +9,13 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 
 | Crate | Source | Roadmap | `[ok]` | `[unread]` | `[open]` | Tests |
 |---|---|---|---|---|---|---|
-| `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 67 | 4 | 1 | 120 |
-| `ccid-proto` | USB CCID 1.1 §6 | `crates/ccid-proto/ROADMAP.md` | 79 | 1 | 12 | 93 |
-| `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 55 | 1 | 1 | 93 |
-| `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 127 | 6 | 13 | 260 |
-| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 127 | 24 | 24 | 324 |
-| `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 140 | 14 | 12 | 257 |
-| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA, VERIFY, GENERAL AUTHENTICATE, GENERATE ASYMMETRIC KEY PAIR), SP 800-78-5, ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 §5.1, §7.6.1 (served as `iso:7816-4@2005`); ITU-T X.690 (02/2021) §8.1.3 | `crates/piv-applet/ROADMAP.md` | 66 | 0 | 41 | 104 |
+| `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 68 | 4 | 1 | 121 |
+| `ccid-proto` | USB CCID 1.1 §6 | `crates/ccid-proto/ROADMAP.md` | 83 | 1 | 12 | 97 |
+| `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 56 | 1 | 1 | 94 |
+| `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 131 | 6 | 13 | 264 |
+| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (read from a local copy of the text); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 131 | 24 | 23 | 328 |
+| `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 146 | 14 | 11 | 263 |
+| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA, VERIFY, GENERAL AUTHENTICATE, GENERATE ASYMMETRIC KEY PAIR), SP 800-78-5, ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 §5.1, §7.6.1 (served as `iso:7816-4@2005`); ITU-T X.690 (02/2021) §8.1.3 | `crates/piv-applet/ROADMAP.md` | 70 | 0 | 46 | 117 |
 
 ## Across the crates
 

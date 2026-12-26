@@ -269,9 +269,20 @@ Code: `src/atr.rs` (`Fi`, `Di`, `FiDi`, `ClockCycles`) and `src/pps.rs`.
 | [open] | Acting on `61xx` (GET RESPONSE loop) and `6Cxx` (resend with the exact Le) | SP 800-73-5 Part 2 §3.1.2 footnote 5, Appendix A.4.1; ISO/IEC 7816-4:2005 §5.1.3 | none: the job of `apdu-exchange`; this crate only classifies and builds the command (`get_response_for`, `reissue_with_exact_le`) |
 | [open] | Secure messaging: building and checking `0C`/`1C` commands, C-MAC, R-MAC | SP 800-73-5 Part 2 §4.2 | none: needs a cipher and the key schedule of §4.1; out of scope for a framing crate (the `0C`/`1C` class bytes are only carried) |
 | [ok] | T=1 block framing (block frame, PCB, LRC, parameters from the Answer-to-Reset) | ISO/IEC 7816-3:2006 §11.3, §11.4 | see the T=1 block framing section above; the state machine (chaining, WTX, IFS, error recovery) is in the `apdu-exchange` roadmap |
-| [open] | T=0 procedure bytes and the T=0 APDU mapping | ISO/IEC 7816-3:2006 §10 (T=0), §12.2; CCID 1.1 §7.2, §7.4 | none: not built |
+| [open] | T=0 procedure bytes and the T=0 APDU mapping are not in this crate, by design: `apdu-exchange` has them (modules `t0` and `t0_driver`) | ISO/IEC 7816-3:2006 §10 (T=0), §12.2; CCID 1.1 §7.2, §7.4 | none here: the rows are in the `apdu-exchange` ROADMAP |
 | [ok] | ENVELOPE (INS `C2`, `C3`): command construction and the T=0 split into segments; the exchange (sending the segments, reading the response) is `apdu-exchange` | ISO/IEC 7816-4:2005 §7.6.2 (Table 82); ISO/IEC 7816-3:2006 §12.2.7, §12.2.8 | see the ENVELOPE section below |
 | [ok] | Class bytes beyond the first interindustry range (logical channels 4 to 19, secure-messaging indication, chaining): decoded by `Class::decode` | ISO/IEC 7816-4:2005 §5.1.1 (Tables 2 and 3) | see the class byte section below. What a card accepts (it must announce five or more channels for Table 3 to apply, §5.1.1.2) is not judged here; MANAGE CHANNEL (§7.1.2) is in its own section above |
 | [open] | The APDUs are checked against bytes captured from a real card or reader | none | none: every vector is from the standard's tables or constructed |
 | [open] | The source tables were read from a rendered page | none | none: the worked APDUs were read from the layout text and `pdftotext -raw`, which share one text layer; no page image was viewed |
 | [ok] | Status words `64xx` to `66xx` are execution errors and `67xx` to `6Fxx` checking errors | ISO/IEC 7816-4:2005 §5.1.3, Figure 1 (re-read through the `primarysource` ISO collection 2026-12-15; later editions not checked) | `tests/response_status.rs::sw1_66_is_an_execution_error_with_the_rest_of_64_to_66`, `classification_table` (failed on the old `66xx` classification) |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Data object lists, EF.DIR, FCP, EF.ATR and paths built and then damaged are read without panic, what is handed out lies inside the input, and no iterator yields more items than there are bytes | ISO/IEC 7816-4:2005 §5.2, §5.3, §8 | `crates/apdu-core/tests/mutate.rs::damaged_card_structures_stay_inside_their_bytes` |
+| [ok] | A generated and damaged Answer-to-Reset is refused, or every byte of it is accounted for | ISO/IEC 7816-3:2006 §8.2 | `crates/apdu-core/tests/mutate.rs::damaged_answers_to_reset_parse_or_are_refused` |
+| [ok] | A damaged command APDU, T=1 block or PPS frame that parses encodes back to the same bytes | ISO/IEC 7816-3:2006 §9.2, §11.3, §12.1 | `crates/apdu-core/tests/mutate.rs::damaged_frames_round_trip_when_they_parse` |
+| [ok] | Command chaining and ENVELOPE splitting lose and repeat no byte for any length and segment size | ISO/IEC 7816-4:2005 §5.1.1.1 | `crates/apdu-core/tests/mutate.rs::what_is_split_comes_back_whole` |

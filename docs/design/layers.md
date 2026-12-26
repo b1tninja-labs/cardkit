@@ -4,6 +4,11 @@ Sources (local text extractions of the PDFs): N2 = NIST SP 800-73-5 Part 2 (`sp8
 C = USB CCID 1.1 (`usb-ccid-1-1.txt`) ; I = ICCD 1.0 (`smart-card-iccd-version-10.txt`). All line numbers are
 lines of those pdftotext -layout files (not PDF pages). Code: A = crates/piv-card/src/apdu.rs, R = reader.rs, P = piv.rs.
 
+This note is kept as written. The crate map has since moved on: ISO/IEC 7816-3 and 7816-4 have been read, `piv-data` was
+built as `piv-model`, `piv-applet` (the card side) was added, `iccd-proto` became modules of `ccid-usb`, and `ccid-usb` also
+drives TPDU-level readers (`T0Reader`, `T1Reader`). `pcsc-transport` is not written. For the current state read the
+roadmaps and the root README.
+
 ## 1. Requirement vs code
 
 | # | Requirement | Source (line range) | Code | Verdict |

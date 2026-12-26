@@ -112,3 +112,11 @@ column are those of the standards; `design` means `docs/design/usb-descriptors.m
 | [ok] | Device_Qualifier `bcdUSB` at least 0200h; `bcdUSB` of a device or qualifier is BCD (every nibble 0-9); no floor on a device's `bcdUSB`, since a full-speed device may report 1.1 | USB 2.0 §9.6.1, §9.6.2 | S `device_bcd_usb_is_checked_for_decimal_digits_and_not_for_a_floor`, `qualifier_bcd_usb_must_be_at_least_0200`, `qualifier_distinguishes_packet_size_from_configuration_count` (broke: floor `<=`; nibble limit 10; qualifier BCD check dropped) |
 | [ok] | `Configuration::global_descriptors()` yields the descriptors between the configuration header and the first interface or Interface Association descriptor, which are "global" to every function (they also appear in `descriptors()` as `Other`) | Interface Association Descriptor ECN Rev 1.0 §2, paragraph under Figure 2-1 (read from the raw text 2026-12-15); design §5.2 | S `global_descriptors_are_those_between_the_header_and_the_first_interface`, `global_descriptors_end_at_an_association_as_well`, `global_descriptors_report_a_framing_error_once_and_stop`, `a_configuration_with_no_interface_has_everything_after_the_header_as_global` (broke: README mutations 21 to 23 and 36) |
 | [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV); it avoids let chains (1.88) | `docs/msrv.md` | `cargo +1.85.0 test -p usb-descriptors` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | No walker panics on a valid smart-card configuration that was then damaged: flipped, cut, lengthened, repeated, or with a `bLength` or `wTotalLength` that lies | USB 2.0 §9.5, §9.6.3; CCID 1.1 §5.1 | `crates/usb-descriptors/tests/fuzz.rs::damaged_valid_configurations_never_panic_the_walkers` |

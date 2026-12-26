@@ -644,6 +644,21 @@ fn r_n_r_equal_to_our_ns_makes_us_send_the_i_block_again() {
 }
 
 #[test]
+fn the_third_r_n_r_equal_to_our_ns_in_succession_resynchronises_instead() {
+    // the crate's reading (see the roadmap): an R(N(R) = N(S)) counts toward the limit of three, so a card
+    // that only ever asks again is not answered with the I-block for ever
+    let mut l = Link::new();
+    let first = l.block(&SELECT, Event::Start);
+    let ask = blk(&[0x00, 0x80, 0x00]);
+    assert_eq!(l.block(&SELECT, Event::Received(&ask)), first);
+    assert_eq!(l.block(&SELECT, Event::Received(&ask)), first);
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&ask)),
+        [0x00, 0xC0, 0x00, 0xC0]
+    );
+}
+
+#[test]
 fn a_repeated_r_block_is_sent_again_when_it_is_not_answered() {
     // rule 7.2: "When an R-block was transmitted and an invalid block is received or a BWT time-out occurs,
     // this R-block is retransmitted."

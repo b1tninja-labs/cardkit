@@ -21,3 +21,6 @@ piv-model = { path = "../piv-model" }
 # The host peer of the tests: `exchange` drives the applet over an in-memory `Transmit`. Tests only; the library
 # does not depend on the host side.
 apdu-exchange = { path = "../apdu-exchange" }
+# The host side of tests/e2e.rs: the CCID readers over a mock USB device, and the messages that device speaks.
+ccid-usb = { path = "../ccid-usb" }
+ccid-proto = { path = "../ccid-proto" }

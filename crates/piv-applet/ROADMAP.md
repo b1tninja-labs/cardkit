@@ -158,3 +158,26 @@ is `apdu-exchange::exchange` over an in-memory `Transmit`, so the applet sees en
 | [open] | Not built: CHANGE REFERENCE DATA, RESET RETRY COUNTER and PUT DATA (no rung names them, so a blocked PIN stays blocked); extended-length responses; the Global PIN, OCC and pairing code | SP 800-73-5 Part 2 §3.2, §3.3 | none: not built |
 | [open] | The applet is checked against a real card trace or a real PIV client | none | none: every vector is constructed from the syntax tables |
 | [open] | The bytes of the standard were read from a rendered page | none | none: read through the `nist_*` text tools only; the GET DATA table came out with cells shifted between rows and was reassembled by row order (re-read 2026-12-15: the VERIFY and GENERAL AUTHENTICATE tables extracted cleanly); no page image was viewed |
+
+## End to end with the host side
+
+`tests/e2e.rs`: `apdu-exchange`, over the applet directly or over a `ccid-usb` reader whose USB device is a mock in the test, with `apdu_exchange::t1_card::T1Card` in front of the applet at TPDU level. The keys are a mock and every byte is CONSTRUCTED. No real reader or card was used.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Over `apdu-exchange` directly: select, verify, a 1,856-byte object by `61 xx` and GET RESPONSE, signature (RSA 2048 and 3072 and ECDSA P-384), RSA key transport and ECDH, with command chaining for short APDUs, the "PIN Always" status of `9C` holding across the links of its chain, and long commands sent whole over extended ones | SP 800-73-5 Part 2 §3.1, §3.2.1, §3.2.4, Appendix A.4 and A.5; ISO/IEC 7816-4:2005 §5.1.1.1, §7.6.1 | e2e::direct_short_apdus_complete_the_whole_flow, e2e::direct_extended_apdus_send_long_commands_whole_and_still_fetch_long_responses, e2e::a_key_agreement_is_chained_in_small_pieces [broke: pin_fresh dropped by a link; chain length ignored; no GET RESPONSE; no chaining bit; failed] |
+| [ok] | The same flow over `ccid-usb` at short and at extended APDU level (command and response split over several CCID messages at extended level), the host following `61xx` | CCID 1.1 §6.1.4, §6.2.1; ISO/IEC 7816-3:2006 §12.3 | e2e::a_short_apdu_reader_completes_the_flow, e2e::an_extended_apdu_reader_completes_the_flow [broke: wrong wLevelParameter on the last block; response blocks not joined; `reader_resolves` true; failed] |
+| [ok] | The same flow over `T1Reader` with `T1Card`, IFSC 32 and 254, LRC and CRC, waiting time extensions, and a corrupted card block recovered without any command running twice | ISO/IEC 7816-3:2006 §11.6, §12.3; CCID 1.1 §6.1.4, §7.4 | e2e::a_tpdu_t1_reader_completes_the_flow_with_ifsc_32_and_254_and_with_crc, e2e::waiting_time_extensions_of_the_card_reach_the_reader_as_bbwi, e2e::a_corrupted_t1_block_is_recovered_without_running_a_command_twice [broke: bBWI always 0; card never resends; failed] |
+| [open] | T=0 has no card side. Given the TPDU as it is, the applet answers data to a command with data, where a T=0 card answers a status and holds the data for GET RESPONSE; so SELECT, GET DATA and GENERAL AUTHENTICATE do not complete over `T0Reader`. VERIFY does | ISO/IEC 7816-3:2006 §12.2.5 | e2e::a_t0_reader_carries_verify_but_not_a_response_to_command_data [broke: T0Reader accepts data it did not ask for; failed] |
+| [open] | A chain whose link was lost on the line and is begun again with no other command between is taken as its continuation: the first retry is `6A 80`, the second succeeds. The standard rolls a chain back when another command arrives and says nothing of this case | SP 800-73-5 Part 2 §3.2.4 | e2e::a_chain_retried_at_once_after_a_line_failure_fails_once_more [broke: held length ignored; failed] |
+| [open] | Not built on the card side, so the host cannot use them: MANAGE CHANNEL and logical channels (`6D 00`, `6E 00`), and ENVELOPE (`6D 00`) | ISO/IEC 7816-4:2005 §5.1.1.2, §7.1.2, §7.6.2 | e2e::what_the_card_does_not_build_is_refused_to_the_host_that_tries_it [broke: unknown INS answered 6E 00; failed] |
+| [open] | No card side of the Answer-to-Reset or of PPS: the ATRs of the tests are written by hand and no PPS is exchanged | ISO/IEC 7816-3:2006 §8, §9 | none: not built |
+| [open] | `piv-model` has no builder or parser for the SELECT answer, the `7C` and `AC` templates or the `7F49` public key: a host writes them by hand, as the test does | SP 800-73-5 Part 2 §3.1.1, §3.2.4, §3.3.2 | none: not built |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Over random command sequences, whole, chained and damaged, a key is used only with the application selected and the PIN state the key asks for, only the right PIN verifies, a wrong one costs one retry, a blocked PIN stays blocked, and nothing is written past the response | SP 800-73-5 Part 1 §5.1, Table 5; Part 2 §3.2.1, §3.2.4 | `crates/piv-applet/tests/robust.rs::arbitrary_command_sequences_never_reach_a_key_without_its_pin_state` |

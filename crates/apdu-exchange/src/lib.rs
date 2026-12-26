@@ -22,13 +22,13 @@
 //!   refusing a command on a channel that is not open. [`exchange`] itself keeps no such record.
 //! * [`t1`] is a sans-IO T=1 engine for the interface-device side (chaining, IFSC and IFSD, waiting time
 //!   extension, error recovery) over the block framing of `apdu_core::t1`. It sits below [`Transmit`], is
-//!   not called by [`exchange`], and is not wired to a reader.
+//!   not called by [`exchange`]; this crate does not wire it to a reader (`ccid-usb`'s `T1Reader` does).
 //! * [`t0`] is a sans-IO T=0 engine for the interface-device side: the five-byte header, the procedure bytes
 //!   (NULL, `SW1`, ACK) and the data transfer of one command TPDU, and the mapping of a short command APDU onto the
-//!   header. It leaves `61xx` and `6Cxx` to [`exchange`], sits below [`Transmit`], and is not wired to a reader.
+//!   header. It leaves `61xx` and `6Cxx` to [`exchange`], sits below [`Transmit`]; `ccid-usb` reaches it through [`t0_driver`].
 //! * [`t0_driver`] carries one command APDU over the T=0 engine: cases 1, 2S, 3S, 4S and the extended cases by
 //!   ENVELOPE (ISO/IEC 7816-3:2006 §12.2), with GET RESPONSE and the `6Cxx` re-issue. It is sans-IO too, sits below
-//!   [`Transmit`], and is not wired to a reader.
+//!   [`Transmit`]; this crate does not wire it to a reader (`ccid-usb`'s `T0Reader` does).
 //! * [`pps`] is the sans-IO PPS exchange of the interface device (ISO/IEC 7816-3:2006 §9), and [`reset`] what
 //!   the standard says about a warm reset (§6.2.3).
 //! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
