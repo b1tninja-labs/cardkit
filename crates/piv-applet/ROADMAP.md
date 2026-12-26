@@ -174,3 +174,11 @@ is `apdu-exchange::exchange` over an in-memory `Transmit`, so the applet sees en
 | [open] | Not built on the card side, so the host cannot use them: MANAGE CHANNEL and logical channels (`6D 00`, `6E 00`), and ENVELOPE (`6D 00`) | ISO/IEC 7816-4:2005 §5.1.1.2, §7.1.2, §7.6.2 | e2e::what_the_card_does_not_build_is_refused_to_the_host_that_tries_it [broke: unknown INS answered 6E 00; failed] |
 | [open] | No card side of the Answer-to-Reset or of PPS: the ATRs of the tests are written by hand and no PPS is exchanged | ISO/IEC 7816-3:2006 §8, §9 | none: not built |
 | [open] | `piv-model` has no builder or parser for the SELECT answer, the `7C` and `AC` templates or the `7F49` public key: a host writes them by hand, as the test does | SP 800-73-5 Part 2 §3.1.1, §3.2.4, §3.3.2 | none: not built |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Over random command sequences, whole, chained and damaged, a key is used only with the application selected and the PIN state the key asks for, only the right PIN verifies, a wrong one costs one retry, a blocked PIN stays blocked, and nothing is written past the response | SP 800-73-5 Part 1 §5.1, Table 5; Part 2 §3.2.1, §3.2.4 | `crates/piv-applet/tests/robust.rs::arbitrary_command_sequences_never_reach_a_key_without_its_pin_state` |

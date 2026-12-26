@@ -287,3 +287,13 @@ Mutations `M91` to `M122` are listed in `README.md`.
 | [open] | Chaining sets and clears bit 5 of whatever CLA the caller gives, including `20` to `3F` (reserved) and `80` to `FE` (proprietary: "the application-context defines the other bits"). ISO/IEC 7816-4:2005 §5.1.1.1 defines the chaining bit for the interindustry class only (`00` to `1F`, `40` to `7F`); on another class byte the chain edits a bit that the standard does not call chaining. Not changed: refusing it would need a new error and a caller opt-in. Read 2026-12-15 | ISO/IEC 7816-4:2005 §5.1.1, §5.1.1.1 | none |
 | [ok] | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p apdu-exchange` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
 | [ok] | The crate is `#![no_std]` and builds for bare-metal targets: the `no_std` job of `.github/workflows/ci.yml` runs `cargo build --workspace --lib` for `thumbv7em-none-eabi` and `thumbv6m-none-eabi`, which includes this crate | `docs/layout.md` | `cargo build -p apdu-exchange --lib --target thumbv6m-none-eabi` and `--target thumbv7em-none-eabi` pass (run by hand on 2026-12-23); no mutation, a build check |
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Against a card that follows the protocol, over random policies and transport limits, a successful exchange gave the card the command data and the caller the response, whole | ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3 | `crates/apdu-exchange/tests/robust.rs::a_card_that_follows_the_protocol_gets_the_command_and_gives_the_response_whole` |
+| [ok] | A card that answers anything ends every exchange in a bounded number of commands, nothing is written past the output, and the channel record keeps the basic channel open and none above 19 | ISO/IEC 7816-4:2005 §5.1.1.2 | `crates/apdu-exchange/tests/robust.rs::a_card_that_answers_anything_ends_the_exchange_and_opens_no_channel_outside_the_range` |
+| [ok] | The PPS engine reads at most one PPS frame whatever arrives, then proceeds with the type asked for or deactivates | ISO/IEC 7816-3:2006 §9 | `crates/apdu-exchange/tests/robust.rs::the_pps_engine_ends_within_six_characters_whatever_arrives` |

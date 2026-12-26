@@ -146,3 +146,11 @@ below made at least one test fail.
 
 Not mutation-proven, and so not marked `[ok]` above: `KeyRef::kind`, the `names_are_distinct_and_non_empty` test and
 the `[unread]` rows' derived values.
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Arbitrary bytes given as an object tag, a `CertInfo` value or a PIN are refused or come back as they went in | SP 800-73-5 Part 1 Appendix A; Part 2 §2.4.3 | `crates/piv-model/tests/robust.rs::arbitrary_bytes_are_refused_or_come_back_as_they_went_in` |

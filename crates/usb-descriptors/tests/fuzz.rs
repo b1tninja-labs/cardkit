@@ -489,3 +489,95 @@ fn differential_grouping(cfg: &Configuration<'_>) {
         assert_eq!(g.class_specific().count(), w.len() - eps);
     }
 }
+
+/// Valid configurations, then damaged: bit flips, cuts, insertions, and `bLength` and `wTotalLength`
+/// values that lie. Random bytes rarely get as far as a whole smart-card interface; these start from one.
+#[test]
+fn damaged_valid_configurations_never_panic_the_walkers() {
+    let mut rng = Rng(0x0CC1_D000_5EED_0001);
+    // constructed: an association, a CCID interface with its class descriptor and three endpoints
+    let mut out = [0u8; 200];
+    let header = ConfigurationFields {
+        num_interfaces: 1,
+        configuration_value: 1,
+        attributes: 0x80,
+        max_power: 50,
+        ..Default::default()
+    };
+    let mut b = ConfigurationBuilder::new(&mut out, &header).unwrap();
+    b.push(&AssociationFields {
+        interface_count: 1,
+        function_class: 0x0B,
+        ..Default::default()
+    })
+    .unwrap();
+    b.push(&InterfaceFields {
+        class: 0x0B,
+        num_endpoints: 3,
+        ..Default::default()
+    })
+    .unwrap();
+    b.push(&CcidFields {
+        bcd_ccid: 0x0110,
+        voltage_support: 7,
+        protocols: 3,
+        default_clock_khz: 4000,
+        maximum_clock_khz: 8000,
+        data_rate_bps: 10_753,
+        max_data_rate_bps: 344_105,
+        max_ifsd: 254,
+        features: 0x0001_00BE,
+        max_message_length: 271,
+        ..Default::default()
+    })
+    .unwrap();
+    for (address, attributes) in [(0x02, 2), (0x82, 2), (0x81, 3)] {
+        b.push(&EndpointFields {
+            address,
+            attributes,
+            max_packet_size: 64,
+            interval: 8,
+        })
+        .unwrap();
+    }
+    let valid = b.finish().to_vec();
+    let mut smart_cards = 0;
+    for _ in 0..60_000 {
+        let mut blob = valid.clone();
+        for _ in 0..=rng.below(3) {
+            let at = rng.below(blob.len());
+            match rng.below(6) {
+                0 => blob[at] ^= 1 << rng.below(8),
+                1 => blob[at] = rng.byte(),
+                2 => blob.truncate(at.max(1)),
+                3 => blob.insert(at, rng.byte()),
+                4 => {
+                    blob.remove(at);
+                }
+                // a descriptor again, somewhere else
+                _ => {
+                    let end = (at + 2 + rng.below(60)).min(blob.len());
+                    let copy = blob[at..end].to_vec();
+                    let to = rng.below(blob.len() + 1);
+                    blob.splice(to..to, copy);
+                }
+            }
+            if blob.is_empty() {
+                blob.push(9);
+            }
+        }
+        if rng.below(4) != 0 && blob.len() >= 4 {
+            let total = blob.len() as u16;
+            blob[2..4].copy_from_slice(&total.to_le_bytes());
+        }
+        if let Ok(cfg) = Configuration::parse(&blob) {
+            smart_cards += cfg
+                .interfaces()
+                .filter_map(Result::ok)
+                .filter(|v| matches!(v.smart_card(), Some(Ok(_))))
+                .count();
+        }
+        exercise_config(&blob);
+    }
+    assert!(smart_cards > 10_000, "{smart_cards}");
+}
