@@ -10,9 +10,7 @@ use core::fmt;
 use apdu_core::{Atr, ClockStop as CardClockStop, FiDiError};
 use ccid_proto::{ClockStop, ProtocolParameters, T0Parameters, T1Parameters};
 
-/// The `bmFindexDindex` of the default `Fi` = 372 and `Di` = 1: Table 7 code `0001` (372, 5 MHz,
-/// the default `f (max.)`) and Table 8 code `0001`. ISO/IEC 7816-3:2006 §8.3.
-const DEFAULT_FINDEX_DINDEX: u8 = 0x11;
+use crate::speed::{DEFAULT_FINDEX_DINDEX, default_findex_dindex};
 
 /// `WI` when `TC2` is absent. ISO/IEC 7816-3:2006 §10.2.
 const DEFAULT_WI: u8 = 10;
@@ -36,7 +34,8 @@ pub enum FiDiChoice {
     /// The values `TA1` indicates (the defaults when `TA1` is absent). A reader with automatic PPS
     /// (CCID 1.1 §5.1, 00000080h) performs the PPS exchange "according to the active parameters".
     Indicated,
-    /// `Fi` = 372, `Di` = 1, whatever `TA1` says. ISO/IEC 7816-3:2006 §8.3.
+    /// `Fi` = 372, `Di` = 1, whatever `TA1` says: `11h`, or `01h` when `TA1` says `f (max.)` is
+    /// 4 MHz (bits 8 to 5 `0000`). ISO/IEC 7816-3:2006 §8.3.
     Default,
 }
 
@@ -130,7 +129,7 @@ fn findex_dindex(atr: &Atr<'_>, choice: FiDiChoice) -> Result<u8, AtrParametersE
     }
     // a card in specific mode fixes the values, whatever the caller prefers
     if choice == FiDiChoice::Default && specific.is_none() {
-        return Ok(DEFAULT_FINDEX_DINDEX);
+        return Ok(default_findex_dindex(atr));
     }
     atr.fi_di().map_err(AtrParametersError::ReservedFiDi)?;
     Ok(atr.ta1().unwrap_or(DEFAULT_FINDEX_DINDEX))
@@ -156,7 +155,7 @@ fn clock_stop(atr: &Atr<'_>, reader_can_stop: bool) -> ClockStop {
 ///
 /// | Field | From |
 /// |---|---|
-/// | `bmFindexDindex` | `TA1`, see [`FiDiChoice`]; `11h` when absent |
+/// | `bmFindexDindex` | `TA1`, see [`FiDiChoice`] (also for `01h`); `11h` when `TA1` is absent |
 /// | `bmTCCKST0` | `00h`; `bmTCCKST1` `10h` plus bit 0 = bit 1 of the first `TC` for T=1 (CRC) |
 /// | `bGuardTime` | `TC1` (`N`) as it is (`FFh`: CCID 1.1 and §11.2 agree on 12 etu for T=0, 11 etu for T=1) |
 /// | `bWaitingIntegerT0` | `TC2` (`WI`), 10 when absent |
