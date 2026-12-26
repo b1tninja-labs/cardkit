@@ -32,18 +32,22 @@ pub enum SetupError {
     /// The class descriptor breaks a rule of CCID 1.1; the first finding of
     /// `CcidDescriptor::validate` is carried. Only reported by the strict parse.
     InvalidDescriptor(CcidViolation),
-    /// The reader is not at the short or extended APDU level, so it needs a T=0 / T=1 engine this
-    /// crate does not have (ISO/IEC 7816-3:2006 clauses 10 and 11, 12.2 and 12.3). CCID 1.1 §5.1 (`dwFeatures`).
+    /// The reader is not at the exchange level the constructor reads: the APDU levels, or with
+    /// `ReaderInfo::from_tpdu_configuration` the TPDU level. Character level readers are not
+    /// supported. CCID 1.1 §5.1 (`dwFeatures`).
     UnsupportedExchangeLevel(ExchangeLevel),
     /// [`T1Reader`](crate::T1Reader) was given a reader that is not at the TPDU level.
     /// CCID 1.1 §5.1.
     NotTpduLevel,
     /// The TPDU level reader does not list T=1 in `dwProtocols`. CCID 1.1 §5.1.
     T1NotSupported,
+    /// The TPDU level reader does not list T=0 in `dwProtocols`. CCID 1.1 §5.1.
+    T0NotSupported,
     /// The T=1 parameters are not ones the engine takes. ISO/IEC 7816-3:2006 §11.4.
     T1(apdu_exchange::t1::T1Error),
     /// One message (the reader's size or the scratch buffer, less the header) cannot hold a
-    /// block of the initial IFSD of 32. ISO/IEC 7816-3:2006 §11.4.2; CCID 1.1 §6.1.4.
+    /// block of the initial IFSD of 32 (T=1, ISO/IEC 7816-3:2006 §11.4.2) or a 260 byte TPDU
+    /// (T=0). CCID 1.1 §6.1.4.
     BlockTooSmall {
         /// Bytes of block one message holds.
         room: usize,
@@ -77,9 +81,10 @@ impl fmt::Display for SetupError {
             }
             Self::NotTpduLevel => f.write_str("not a TPDU level reader"),
             Self::T1NotSupported => f.write_str("the reader does not list T=1"),
+            Self::T0NotSupported => f.write_str("the reader does not list T=0"),
             Self::T1(e) => write!(f, "T=1 parameters: {e}"),
             Self::BlockTooSmall { room } => {
-                write!(f, "a message holds {room} bytes, too few for a T=1 block")
+                write!(f, "a message holds {room} bytes, too few for a TPDU")
             }
             Self::MaxMessageLengthTooSmall(n) => {
                 write!(f, "dwMaxCCIDMessageLength {n} leaves no room for data")
@@ -271,8 +276,27 @@ pub enum Error<E> {
     /// `poll_response` was called with no command in flight.
     NothingPending,
     /// An APDU was given to [`Reader`](crate::Reader) for a TPDU level reader; wrap it in a
-    /// [`T1Reader`](crate::T1Reader). CCID 1.1 §3.2.1.
+    /// [`T0Reader`](crate::T0Reader) or a [`T1Reader`](crate::T1Reader). CCID 1.1 §3.2.1.
     TpduLevel,
+    /// The bytes given to [`T0Reader`](crate::T0Reader) are not a command APDU.
+    /// ISO/IEC 7816-4:2005 §5.1.
+    CommandApdu(apdu_core::Error),
+    /// The T=0 mapping failed. ISO/IEC 7816-3:2006 §12.2.
+    T0(apdu_exchange::t0_driver::DriverError),
+    /// The `DataBlock` answering a T=0 TPDU is not data (no more than the TPDU asks for) and
+    /// `SW1 SW2`. CCID 1.1 §3.2.1.
+    T0Response {
+        /// Bytes of `abData`.
+        len: usize,
+    },
+    /// The PPS exchange failed; the card is to be deactivated. ISO/IEC 7816-3:2006 §9.1.
+    Pps(apdu_exchange::pps::PpsFailure),
+    /// [`T1Reader::secure`](crate::T1Reader::secure) does not take this operation: only 00h, and
+    /// 01h with a tail this crate can read. CCID 1.1 §6.1.11.1.
+    PinOperationUnsupported {
+        /// `bPINOperation`.
+        operation: u8,
+    },
     /// The T=1 exchange failed. ISO/IEC 7816-3:2006 §11.6.
     T1(apdu_exchange::t1::T1Error),
     /// T=1 recovery is exhausted: the card needs a warm reset or deactivation, and a new
@@ -283,6 +307,33 @@ pub enum Error<E> {
         /// The `bSlot` of the message.
         slot: u8,
     },
+}
+
+impl<E> Error<E> {
+    /// `Display` of the failures of the card, the ATR and the TPDU level.
+    fn fmt_card(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AtrNotParsed { error, len } => {
+                write!(f, "the {len} byte ATR does not parse: {error}")
+            }
+            Self::AtrParameters(e) => write!(f, "no SetParameters from the ATR: {e}"),
+            Self::CommandApdu(e) => write!(f, "not a command APDU: {e}"),
+            Self::T0(e) => write!(f, "T=0: {e}"),
+            Self::T0Response { len } => {
+                write!(f, "{len} bytes do not answer the T=0 TPDU")
+            }
+            Self::Pps(why) => write!(f, "PPS failed: {why:?}"),
+            Self::PinOperationUnsupported { operation } => {
+                write!(
+                    f,
+                    "bPINOperation {operation:#04x} is not one secure() takes"
+                )
+            }
+            Self::T1(e) => write!(f, "T=1: {e}"),
+            // the caller passes no other variant
+            _ => Ok(()),
+        }
+    }
 }
 
 impl<E: fmt::Display> fmt::Display for Error<E> {
@@ -358,10 +409,6 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Self::ListLength { received } => {
                 write!(f, "list of {received} bytes is not whole double-words")
             }
-            Self::AtrNotParsed { error, len } => {
-                write!(f, "the {len} byte ATR does not parse: {error}")
-            }
-            Self::AtrParameters(e) => write!(f, "no SetParameters from the ATR: {e}"),
             Self::SlotOutOfRange {
                 slot,
                 max_slot_index,
@@ -375,7 +422,14 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             }
             Self::NothingPending => f.write_str("no command in flight"),
             Self::TpduLevel => f.write_str("a TPDU level reader takes blocks, not APDUs"),
-            Self::T1(e) => write!(f, "T=1: {e}"),
+            Self::AtrNotParsed { .. }
+            | Self::AtrParameters(_)
+            | Self::CommandApdu(_)
+            | Self::T0(_)
+            | Self::T0Response { .. }
+            | Self::Pps(_)
+            | Self::PinOperationUnsupported { .. }
+            | Self::T1(_) => self.fmt_card(f),
             Self::WarmResetRequired => f.write_str("the card needs a warm reset"),
             Self::NotPending { slot } => {
                 write!(
@@ -393,6 +447,8 @@ impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
             Self::Transport(e) => Some(e),
             Self::Frame(e) | Self::Encode(e) => Some(e),
             Self::T1(e) => Some(e),
+            Self::T0(e) => Some(e),
+            Self::CommandApdu(e) => Some(e),
             Self::AtrNotParsed { error, .. } => Some(error),
             Self::AtrParameters(e) => Some(e),
             _ => None,

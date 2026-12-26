@@ -18,8 +18,8 @@ Path dependencies on cardkit crates only, and nothing else:
   `abort_request_setup`. This crate adds the protocol around the codec (sequence numbers, echo checks, time
   extension, chaining), not another codec.
 - `usb-descriptors`: `Configuration`, `classify` (CCID against ICCD), `CcidDescriptor` and its `validate`.
-- `apdu-exchange`: the `Transmit` trait and `Capabilities`, which this crate implements and derives, and the T=1 engine
-  `T1Reader` drives.
+- `apdu-exchange`: the `Transmit` trait and `Capabilities`, which this crate implements and derives, the T=1 engine
+  `T1Reader` drives, the T=0 driver `T0Reader` feeds and the PPS exchange of `Reader::negotiate_pps`.
 - `apdu-core`: `Atr`, which `power_on_atr` parses the answer to `IccPowerOn` with (ISO/IEC 7816-3:2006 §8). It was
   a dev dependency (the `Command` the end-to-end tests give to `exchange`) and is already in the graph through
   `apdu-exchange`.
@@ -47,6 +47,9 @@ Path dependencies on cardkit crates only, and nothing else:
 - TPDU T=1: `ReaderInfo::from_tpdu_configuration` (and the field `max_ifsd`), `ApduLevel::Tpdu`, `T1Reader` (`new`,
   `ifsd_offer`, `info`, `into_reader`; `Transmit`); errors `TpduLevel`, `T1`, `WarmResetRequired`, and in `SetupError`
   `NotTpduLevel`, `T1NotSupported`, `T1`, `BlockTooSmall`.
+- TPDU T=0, PPS, PIN entry: `T0Reader` (`new`, `with_envelope_buffer`, `info`, `into_reader`; `Transmit`),
+  `Reader::negotiate_pps` and `PpsOutcome`, `T1Reader::secure`; errors `CommandApdu`, `T0`, `T0Response`, `Pps`,
+  `PinOperationUnsupported`, `SetupError::T0NotSupported`, `AtrParametersError::ProtocolNotOfferedByCard`.
 - Errors: `SetupError` (`Descriptor`, `NoCcidInterface`, `IccdInterface`, `NoIccdInterface`, `NoClassDescriptor`, `EndpointCount`,
   `MissingBulkOut`, `MissingBulkIn`, `InvalidDescriptor`, `UnsupportedExchangeLevel`, `MaxMessageLengthTooSmall`,
   `SlotOutOfRange`), `Error<E>` (`Transport`, `TransportLength`, `ZeroLengthTransfer`, `Interrupted`, `Frame`,
@@ -94,8 +97,16 @@ through `Error::Transport` unchanged.
   true: the reader performs GET RESPONSE and answers `6Cxx` itself (CCID 1.1 §7.3).
 - **TPDU level, T=1.** `ReaderInfo::from_tpdu_configuration` reads such a reader; power the card on with `Reader`, then
   wrap it in `T1Reader::new(reader, params)` (`Params::from_atr`), which implements `Transmit` with
-  `apdu_exchange::t1::T1Engine` (CCID 1.1 §3.2.1, §7.4). `reader_resolves` is false there. No PPS is performed, T=0 TPDU
-  is not supported, and `Reader::transmit` / `secure` / `submit` answer `TpduLevel`.
+  `apdu_exchange::t1::T1Engine` (CCID 1.1 §3.2.1, §7.4). `reader_resolves` is false there, and `Reader::transmit` /
+  `secure` / `submit` answer `TpduLevel`.
+- **TPDU level, T=0.** `T0Reader::new(reader, T0Options::DEFAULT)` maps each APDU onto command TPDUs (CCID 1.1
+  §3.2.1) with `apdu_exchange::t0_driver`, which follows `61xx` and `6Cxx` itself, so `reader_resolves` is true.
+  More than 255 data bytes go by ENVELOPE and need `with_envelope_buffer`.
+- **PPS.** After `power_on`, `Reader::negotiate_pps(&atr, protocol, fi_di)` performs the exchange when the TPDU reader
+  declares neither 00000040h nor 00000080h, then `SetParameters`. On `PpsOutcome::NotNeeded`, or a reader with
+  00000080h, use `set_parameters_from_atr`. A failure leaves deactivation to the caller.
+- **PIN entry, T=1.** `T1Reader::secure(&PinOperation, out)` sends verification or modification, fills
+  `bTeoPrologue` from the session, and continues with 06h and 05h (CCID 1.1 §6.1.11).
 - **Chaining (extended level).** A command larger than one message (`dwMaxCCIDMessageLength` minus 10, or the scratch
   buffer minus 10 if that is smaller) is sent as `XfrBlock`s with `wLevelParameter` 0001h, 0003h, ..., 0002h; the
   reader answers each but the last with `bChainParameter` 10h. A response in several `DataBlock`s (01h, 03h, ..., 02h)
@@ -233,3 +244,7 @@ test fail. The ids appear in `ROADMAP.md`.
 | M215, M219, M220 | no resynchronisation after a failure; IFS not repeated after one; IFS request repeated every command | the tests named beside the id in `ROADMAP.md` |
 | M216-M218 | warm reset forgotten; `ResponseTooLarge` sizes swapped; empty command check removed | the tests named beside the id in `ROADMAP.md` |
 | M222 | ICCD version B: 10h asked only after the first response part | the tests named beside the id in `ROADMAP.md` |
+| M230-M249, M251 | `T0Reader`: case 1 sent with five bytes; TPDU direction rules; Le 00 read as none; data ACKed all at once; answer checks relaxed; status bytes swapped; response buffer errors; options ignored; capabilities; setup checks; APDU parse error; ENVELOPE buffer ignored; `bBWI` 1; a failed TPDU ignored | the tests named beside the id in `ROADMAP.md` |
+| M250 | one time extension counts as a thousand | `a_time_extension_is_followed_by_the_final_answer`, 5 more |
+| M255-M274 | PPS: each reason not to send removed; `PPS1` and `SetParameters` wrong or dropped; trailing bytes, mute, parity and incomplete responses misread; request cut short | the tests named beside the id in `ROADMAP.md` |
+| M280-M291 | PIN entry: prologue not filled or at the wrong offset; 05h / 06h swapped; I-blocks sent by `XfrBlock`; refusals removed; `Secure` sent as `XfrBlock`; no resynchronisation after a failure | the tests named beside the id in `ROADMAP.md` |
