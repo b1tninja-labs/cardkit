@@ -14,6 +14,8 @@ const MAX_BLOCK: usize = 259;
 const PROLOGUE: usize = 3;
 /// The largest information field size. ISO/IEC 7816-3:2006 §11.4.2.
 const MAX_IFS: usize = 254;
+/// The longest response APDU: 65 536 data bytes and SW1-SW2. ISO/IEC 7816-4:2005 §5.1.
+const MAX_RESPONSE: usize = 65_538;
 /// The initial IFSD. ISO/IEC 7816-3:2006 §11.4.2.
 const INITIAL_IFSD: u8 = 32;
 /// The node address byte when addressing is not used. ISO/IEC 7816-3:2006 §11.3.2.1.
@@ -75,7 +77,11 @@ impl PinEntry {
 ///   block (ISO/IEC 7816-3:2006 §11.6.3); that reading of the two CCID codes is this crate's.
 /// * After any other failure the next command resynchronises first (§11.6.3.2 rule 6). A
 ///   command is never sent twice by this type on its own.
-/// * The card's S requests in one command are bounded by [`Reader::max_time_extensions`].
+/// * The card's S requests in one command (WTX, IFS and ABORT) are bounded by
+///   [`Reader::max_time_extensions`].
+/// * The information bytes the card chains in one command, those thrown away after an abortion
+///   included, are bounded by the longest response APDU. Both bounds are this crate's: rule 9
+///   describes one abortion and sets no number.
 #[derive(Debug)]
 pub struct T1Reader<'b, U> {
     reader: Reader<'b, U>,
@@ -164,6 +170,7 @@ impl<'b, U: UsbBulk> T1Reader<'b, U> {
     ) -> Result<usize, Error<U::Error>> {
         let mut tx = [0u8; MAX_BLOCK];
         let mut requests = 0u32;
+        let mut received = 0usize;
         let mut step = self.engine.step(command, start, &mut tx, out);
         loop {
             let (len, multiplier) = match step.map_err(engine_error)? {
@@ -195,7 +202,7 @@ impl<'b, U: UsbBulk> T1Reader<'b, U> {
                     match Block::parse(block, self.params.edc).map(|b| (b.pcb, b.inf.len())) {
                         Ok((
                             Pcb::S {
-                                kind: SKind::Wtx | SKind::Ifs,
+                                kind: SKind::Wtx | SKind::Ifs | SKind::Abort,
                                 response: false,
                             },
                             _,
@@ -207,6 +214,16 @@ impl<'b, U: UsbBulk> T1Reader<'b, U> {
                             }
                         }
                         Ok((Pcb::I { more: true, .. }, 0)) => return Err(Error::EmptyChainBlock),
+                        // after an abortion the engine discards these, so `out` does not bound them
+                        Ok((Pcb::I { .. }, len)) => {
+                            received += len;
+                            if received > MAX_RESPONSE {
+                                return Err(Error::ResponseTooLarge {
+                                    needed: received,
+                                    capacity: MAX_RESPONSE,
+                                });
+                            }
+                        }
                         _ => {}
                     }
                     Event::Received(block)

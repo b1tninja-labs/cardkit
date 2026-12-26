@@ -248,3 +248,4 @@ test fail. The ids appear in `ROADMAP.md`.
 | M250 | one time extension counts as a thousand | `a_time_extension_is_followed_by_the_final_answer`, 5 more |
 | M255-M274 | PPS: each reason not to send removed; `PPS1` and `SetParameters` wrong or dropped; trailing bytes, mute, parity and incomplete responses misread; request cut short | the tests named beside the id in `ROADMAP.md` |
 | M280-M291 | PIN entry: prologue not filled or at the wrong offset; 05h / 06h swapped; I-blocks sent by `XfrBlock`; refusals removed; `Secure` sent as `XfrBlock`; no resynchronisation after a failure | the tests named beside the id in `ROADMAP.md` |
+| M292-M295 | `T1Reader`: S(ABORT request) or S(IFS request) not counted; the chain bound removed; an abortion treated as a failure that needs resynchronisation | the tests added for them in `tests/tpdu.rs` |

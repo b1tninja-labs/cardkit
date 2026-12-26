@@ -513,3 +513,4 @@ with the file's test (`pps` or `card`) run, the original bytes written back.
 | M282 | the chaining bit is not set | `card::a_long_data_object_goes_by_envelope_c3_under_command_chaining` and others |
 | M283 | ENVELOPE of BER-TLV has INS `C2` | `card::a_data_object_that_fits_goes_in_one_envelope_c3` and others |
 | M284 | `for_card` always restricts to short fields | `card::a_card_stating_both_leaves_the_policy_alone` and others |
+| M285 | a turn is offered in a chained response although an abortion was asked | `t1_card::an_abort_asked_before_a_response_is_acknowledged_is_sent_without_a_turn` |
