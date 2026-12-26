@@ -65,7 +65,13 @@ pub enum AtrParametersError {
     /// Bits 8 to 5 of the first `TB` for T=1 are above 9: "`A` to `F` are reserved".
     /// ISO/IEC 7816-3:2006 §11.4.3.
     ReservedBwi(u8),
-    /// The reader's `dwProtocols` does not list the protocol the card starts with. CCID 1.1 §5.1.
+    /// The card's Answer-to-Reset does not offer the protocol asked of
+    /// `Reader::negotiate_pps`. ISO/IEC 7816-3:2006 §8.2.3.
+    ProtocolNotOfferedByCard {
+        /// The type `T`.
+        t: u8,
+    },
+    /// The reader's `dwProtocols` does not list the protocol. CCID 1.1 §5.1.
     ProtocolNotSupportedByReader {
         /// The type `T`.
         t: u8,
@@ -81,6 +87,7 @@ impl fmt::Display for AtrParametersError {
             Self::ReservedWi => f.write_str("TC2 is 00h, reserved"),
             Self::ReservedIfsc(v) => write!(f, "IFSC {v:#04x} is reserved"),
             Self::ReservedBwi(v) => write!(f, "BWI {v} is reserved"),
+            Self::ProtocolNotOfferedByCard { t } => write!(f, "the card does not offer T={t}"),
             Self::ProtocolNotSupportedByReader { t } => {
                 write!(f, "the reader's dwProtocols lacks T={t}")
             }
