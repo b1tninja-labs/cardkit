@@ -23,7 +23,7 @@ and PIV meaning belongs to `piv-card`. It does not depend on `piv-model`.
 - Transport: `Transmit` (`type Error`, `capabilities`, `transmit`), `Capabilities` (`max_command`, `max_response`,
   `extended`, `reader_resolves`; `SHORT_APDU`, `EXTENDED_APDU`, `with_*`; `Default` is `SHORT_APDU`).
 - Procedure: `exchange`, `Buffers` (`command`, `response`).
-- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`, `oversize`, `short_fields_only`; `DEFAULT`, `with_*`, `for_card`), `Chaining`
+- Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`, `oversize`, `short_fields_only`, `channels`; `DEFAULT`, `with_*`, `for_card`, `for_stated`), `Chaining`
   (`Never`, `WhenNeeded`), `Oversize` (`Chain`, `Envelope`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
   `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
 - T=1 engine, in the module `t1` (`apdu_exchange::t1`): `T1Engine` (`new`, `step`, `ifsc`, `ifsd`), `Event` (`Start`, `StartIfsRequest`,
@@ -103,7 +103,7 @@ assert_eq!(reply.data, [1, 2]);
   up to `n`, `max_command` less 9 and 65535, on a transport that declares `extended` only (a short-only transport
   is clamped to 255). ISO/IEC 7816-4:2005 §5.1.1.1 says nothing of the length of a chunk and does not forbid the
   extended form in a chain, and §5.1 lets a card take extended fields only if it states the capability (Table 88);
-  the chunk length is this crate's policy and the capability is applied only if the caller passes it to `Policy::for_card`: otherwise use it only for a card known to take them.
+  the chunk length is this crate's policy and the capability is applied only if the caller passes it to `Policy::for_card` or `Policy::for_stated`: otherwise use it only for a card known to take them.
 - **ENVELOPE is opt-in.** `Policy::with_oversize(Oversize::Envelope)` splits a command that does not fit one APDU
   by ENVELOPE (INS `C2`) instead of by chaining: the command is encoded in the extended form and cut into segments
   of at most 255 bytes, each the data field of `CLA C2 00 00 Lc`. ISO/IEC 7816-3:2006 §12.2.7 and §12.2.8 describe
@@ -114,7 +114,8 @@ assert_eq!(reply.data, [1, 2]);
   forbids it too. What the standard leaves to this crate: CLA is the command's own on every ENVELOPE, P1-P2 are
   `00`, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
   APDU (a card that wants the data fetched by GET RESPONSE after a `9000`, 7816-3 §12.2.8 case 4E.1 b, is not served).
-  Not built: INS `C3` (a BER-TLV object), ENVELOPE for secure messaging (7816-4 Annex B.5).
+  A BER-TLV object (INS `C3`) goes as one `apdu_core::envelope` command through `exchange`, chained when it is long.
+  Not built: ENVELOPE for secure messaging (7816-4 Annex B.5).
 - **GET RESPONSE is not bounded by Ne.** The crate sends Le = SW2 (7816-4 §5.1.3, SP 800-73-5 Part 2 §4.2.6).
   ISO/IEC 7816-3:2006 §12.2.5 case 4S.3 and §12.2.6 d) send `min(Nx, Ne less what was received)` and stop at Ne,
   which would cut a PIV object read with Le `00` at 256 bytes. The profile and the TPDU mapping differ; the crate
@@ -512,5 +513,18 @@ with the file's test (`pps` or `card`) run, the original bytes written back.
 | M281 | `exchange` ignores `short_fields_only` | `card::short_fields_only_chains_on_an_extended_transport` |
 | M282 | the chaining bit is not set | `card::a_long_data_object_goes_by_envelope_c3_under_command_chaining` and others |
 | M283 | ENVELOPE of BER-TLV has INS `C2` | `card::a_data_object_that_fits_goes_in_one_envelope_c3` and others |
-| M284 | `for_card` always restricts to short fields | `card::a_card_stating_both_leaves_the_policy_alone` and others |
+| M284 | `for_card` always restricts to short fields | `card::a_card_stating_all_three_leaves_the_policy_alone` and others |
 | M285 | a turn is offered in a chained response although an abortion was asked | `t1_card::an_abort_asked_before_a_response_is_acknowledged_is_sent_without_a_turn` |
+
+### Card capabilities: channels, and the T=0 driver
+
+`M286` to `M291`, applied once each to `src/exchange.rs` (`M286`), `src/policy.rs` (`M287`, `M288`) or `src/t0_driver.rs` (`M289` to `M291`) by a script, `cargo test -p apdu-exchange --test` with the file's test (`card` or `t0_driver`) run, the original bytes written back; every mutation compiled. `M288` first survived; the policy limited to the basic channel was added to the test that now catches it.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M286 | `exchange` sends a command for any channel | `card::a_channel_the_card_does_not_offer_is_refused_before_anything_is_sent` |
+| M287 | the card's channel bits do not narrow the policy | the same test and `card::the_third_table_is_read_from_the_historical_bytes_of_an_atr` |
+| M288 | the card's channel bits widen the policy | `card::a_card_stating_all_three_leaves_the_policy_alone` |
+| M289 | the driver sends more than 255 data bytes although short fields only | `t0_driver::short_fields_only_refuses_the_extended_cases` |
+| M290 | the driver takes an Le above 256 although short fields only | the same test |
+| M291 | the driver sends a command for any channel | `t0_driver::the_driver_refuses_a_channel_the_policy_does_not_allow` |

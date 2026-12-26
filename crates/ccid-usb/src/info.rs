@@ -30,7 +30,7 @@ pub struct EndpointInfo {
 }
 
 impl EndpointInfo {
-    fn from_descriptor(e: &EndpointDescriptor<'_>) -> Self {
+    pub(crate) fn from_descriptor(e: &EndpointDescriptor<'_>) -> Self {
         Self {
             address: e.address(),
             max_packet_size: e.max_packet_size(),
@@ -88,6 +88,12 @@ pub struct ReaderInfo {
     /// `bNumDataRatesSupported`, offset 27: how many data rates `GET_DATA_RATES` lists; 0 means
     /// the request need not be supported. CCID 1.1 §5.1, §5.3.3.
     pub num_data_rates_supported: u8,
+    /// `dwDefaultClock`, offset 10, in kHz: the clock that reads the ATR. CCID 1.1 §5.1, §1.2.
+    pub default_clock_khz: u32,
+    /// `dwMaximumClock`, offset 14, in kHz. CCID 1.1 §5.1.
+    pub max_clock_khz: u32,
+    /// `dwMaxDataRate`, offset 23, in bits per second. CCID 1.1 §5.1.
+    pub max_data_rate_bps: u32,
 }
 
 impl ReaderInfo {
@@ -228,6 +234,9 @@ impl ReaderInfo {
             max_ifsd: descriptor.max_ifsd(),
             num_clocks_supported: descriptor.num_clocks_supported(),
             num_data_rates_supported: descriptor.num_data_rates_supported(),
+            default_clock_khz: descriptor.default_clock_khz(),
+            max_clock_khz: descriptor.maximum_clock_khz(),
+            max_data_rate_bps: descriptor.max_data_rate_bps(),
         })
     }
 

@@ -36,6 +36,14 @@ pub enum Error<E> {
         /// Length of the command data.
         data_len: usize,
     },
+    /// The class byte refers to a logical channel that [`Policy::channels`](crate::Policy::channels)
+    /// does not allow. Nothing was sent.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.2.
+    LogicalChannelNotAllowed {
+        /// The channel number in the class byte.
+        channel: u8,
+    },
     /// The caller's output buffer cannot hold the response data received so far plus the next
     /// piece. Data already copied stays in the buffer.
     OutputFull {
@@ -86,6 +94,9 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                     f,
                     "{data_len} data bytes need chaining, which the policy forbids"
                 )
+            }
+            Self::LogicalChannelNotAllowed { channel } => {
+                write!(f, "logical channel {channel} is not allowed for this card")
             }
             Self::OutputFull { capacity } => {
                 write!(f, "output buffer of {capacity} bytes is full")

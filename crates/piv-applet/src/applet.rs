@@ -1,14 +1,21 @@
 //! The applet state machine.
 
-use apdu_core::{Command, Error, Response, StatusWord};
+use core::fmt;
+
+use apdu_core::{Class, Command, Error, GET_RESPONSE_INS, Response, SecureMessaging, StatusWord};
 use piv_model::{
     Access, DataObject, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, ResponseWrapper,
     StatusWord as PivStatus, header,
 };
 
-/// The longest value a configured object may have, so that `53 L value` plus `SW1 SW2` fits one short
-/// response of 256 data bytes. There is no GET RESPONSE buffer in this rung (see the design note).
-pub const MAX_OBJECT_VALUE_LEN: usize = 250;
+use crate::pending::{MAX_HEADER_LEN, MAX_RESPONSE_DATA_LEN, Pending};
+use crate::pin::{Pin, PinConfigError};
+
+/// The longest value a configured object may have, 65,535 bytes: the longest that this applet's `53 82 HH LL`
+/// header can state. A response over 256 data bytes is delivered by `61 xx` and GET RESPONSE.
+///
+/// ITU-T X.690 (02/2021) §8.1.3.5 (the long form of the length); SP 800-73-5 Part 2 §3.1.2 (tag `53`).
+pub const MAX_OBJECT_VALUE_LEN: usize = 0xFFFF;
 
 /// The length of the application property template this applet returns: `61 16`, `4F 0B` and the 11-byte
 /// AID, `79 07`, `4F 05` and the 5-byte RID.
@@ -18,13 +25,16 @@ pub const APT_LEN: usize = 24;
 /// of this size never causes [`apdu_core::Error::BufferTooSmall`].
 pub const MAX_RESPONSE_LEN: usize = 258;
 
-/// Interindustry status words that SP 800-73-5 does not define; each is read from ISO/IEC 7816-3:2006
-/// §12.2.1 unless the doc says otherwise.
-mod iso {
+/// Interindustry status words that SP 800-73-5 does not define.
+pub(crate) mod word {
     use apdu_core::StatusWord;
 
     /// `67 00`: wrong length. ISO/IEC 7816-3:2006 §12.2.1, Table 14.
     pub const WRONG_LENGTH: StatusWord = StatusWord(0x6700);
+    /// `68 84`: command chaining is not supported. ISO/IEC 7816-4:2005 §5.1.1.1 and §5.1.3, Table 6.
+    pub const CHAINING_NOT_SUPPORTED: StatusWord = StatusWord(0x6884);
+    /// `69 85`: conditions of use not satisfied. ISO/IEC 7816-4:2005 §5.1.3, Table 6.
+    pub const CONDITIONS_NOT_SATISFIED: StatusWord = StatusWord(0x6985);
     /// `6D 00`: invalid or not supported instruction code. ISO/IEC 7816-3:2006 §12.2.1, Table 14.
     pub const INS_NOT_SUPPORTED: StatusWord = StatusWord(0x6D00);
     /// `6E 00`: class not supported. ISO/IEC 7816-4:2005 §5.1.3, Table 5; not in ISO/IEC 7816-3:2006 §12.2.1.
@@ -40,19 +50,50 @@ pub struct ObjectTooLong {
     pub max: usize,
 }
 
+/// What a command can change. It is `Copy` so that [`PivApplet::process`] can put it back when the response
+/// could not be written.
+///
+/// SP 800-73-5 Part 2 §2.4.2 (security status) and §2.5 (the state of the application).
+#[derive(Clone, Copy)]
+pub(crate) struct State<'a> {
+    pub(crate) selected: bool,
+    /// The application security status indicator of key reference `80`.
+    pub(crate) pin_verified: bool,
+    pub(crate) retries_left: u8,
+    pub(crate) pending: Option<Pending<'a>>,
+}
+
 /// The PIV Card Application as a pure state machine.
 ///
 /// The applet owns no I/O: [`PivApplet::process`] takes one command APDU and writes one response APDU. Its
-/// only state is whether the application is currently selected. The objects it can serve are borrowed from
-/// the caller: a CHUID value ([`PivApplet::with_chuid`]) and a list of objects that exist but are empty
-/// ([`PivApplet::with_empty_objects`]).
+/// state is whether the application is selected, the security status of the PIN, the PIN retry counter and
+/// the response data GET RESPONSE has yet to fetch. The objects it serves are borrowed from the caller: a
+/// CHUID value ([`PivApplet::with_chuid`]), other values ([`PivApplet::with_objects`]) and a list of objects
+/// that exist but are empty ([`PivApplet::with_empty_objects`]).
 ///
-/// SP 800-73-5 Part 2 §3 (the command interface), §3.1.1 (SELECT), §3.1.2 (GET DATA).
-#[derive(Clone, Copy, Debug)]
+/// The retry counter lives in this value only: an applet built again starts with a full counter. It is
+/// deliberately not `Copy`, so that a snapshot of the counter is not taken by accident.
+///
+/// SP 800-73-5 Part 2 §2.4 (security architecture), §3 (the command interface), §3.1.1 (SELECT), §3.1.2
+/// (GET DATA), §3.2.1 (VERIFY).
+#[derive(Clone)]
 pub struct PivApplet<'a> {
-    selected: bool,
+    pub(crate) state: State<'a>,
+    pub(crate) pin: Option<Pin>,
     chuid: Option<&'a [u8]>,
+    objects: &'a [(DataObject, &'a [u8])],
     empty: &'a [DataObject],
+}
+
+/// Shows the state, not the PIN reference data nor any object value.
+impl fmt::Debug for PivApplet<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PivApplet")
+            .field("selected", &self.state.selected)
+            .field("pin_verified", &self.state.pin_verified)
+            .field("pin_retries_left", &self.pin_retries_left())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for PivApplet<'_> {
@@ -62,14 +103,71 @@ impl Default for PivApplet<'_> {
 }
 
 impl<'a> PivApplet<'a> {
-    /// An applet that is not selected and holds no object.
+    /// An applet that is not selected, holds no object and has no PIN.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            selected: false,
+            state: State {
+                selected: false,
+                pin_verified: false,
+                retries_left: 0,
+                pending: None,
+            },
+            pin: None,
             chuid: None,
+            objects: &[],
             empty: &[],
         }
+    }
+
+    /// Sets the PIV Card Application PIN (key reference `80`) and its retry value, which is both the initial
+    /// value of the retry counter and the value a successful VERIFY restores. `pin` is the unpadded PIN, 6 to 8
+    /// decimal digits.
+    ///
+    /// SP 800-73-5 Part 2 §2.4.3 (the format) and §3.2.1.1 (the retry value, 10 or less). The standard names
+    /// an initial value and a reset value separately; this applet uses one number for both.
+    ///
+    /// # Errors
+    ///
+    /// [`PinConfigError`] if the PIN or the retry value is outside those limits.
+    pub const fn with_pin(mut self, pin: &[u8], retries: u8) -> Result<Self, PinConfigError> {
+        match Pin::new(pin, retries) {
+            Ok(pin) => {
+                self.state.retries_left = pin.retries;
+                self.state.pin_verified = false;
+                self.pin = Some(pin);
+                Ok(self)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Gives data objects their values; GET DATA returns each as `53 L value`, subject to the object's read
+    /// rule. An object also given to [`PivApplet::with_chuid`] takes that value. Objects that are not wrapped
+    /// in tag `53` are not served.
+    ///
+    /// SP 800-73-5 Part 1 §3.5, Table 2 (the read rules) and Part 2 §3.1.2.
+    ///
+    /// # Errors
+    ///
+    /// [`ObjectTooLong`] if a value is longer than [`MAX_OBJECT_VALUE_LEN`].
+    pub const fn with_objects(
+        mut self,
+        objects: &'a [(DataObject, &'a [u8])],
+    ) -> Result<Self, ObjectTooLong> {
+        let mut i = 0;
+        while i < objects.len() {
+            let len = objects[i].1.len();
+            if len > MAX_OBJECT_VALUE_LEN {
+                return Err(ObjectTooLong {
+                    len,
+                    max: MAX_OBJECT_VALUE_LEN,
+                });
+            }
+            i += 1;
+        }
+        self.objects = objects;
+        Ok(self)
     }
 
     /// Gives the CHUID object (`5FC102`) the value `value`; GET DATA returns it as `53 L value`.
@@ -105,40 +203,89 @@ impl<'a> PivApplet<'a> {
     /// Whether the PIV Card Application is the currently selected application.
     #[must_use]
     pub const fn is_selected(&self) -> bool {
-        self.selected
+        self.state.selected
     }
 
-    /// Returns to the state after a card reset: nothing selected.
+    /// The security status of the PIV Card Application PIN: whether it has been verified.
+    ///
+    /// SP 800-73-5 Part 2 §2.4.2.
+    #[must_use]
+    pub const fn is_pin_verified(&self) -> bool {
+        self.state.pin_verified
+    }
+
+    /// The retry counter of the PIN, or `None` if the applet has no PIN. `Some(0)` means blocked.
+    ///
+    /// SP 800-73-5 Part 2 §3.2.1.
+    #[must_use]
+    pub const fn pin_retries_left(&self) -> Option<u8> {
+        match self.pin {
+            Some(_) => Some(self.state.retries_left),
+            None => None,
+        }
+    }
+
+    /// Returns to the state after a card reset: nothing selected, the PIN not verified, no response pending.
+    /// The retry counter is kept.
     pub const fn reset(&mut self) {
-        self.selected = false;
+        self.state.selected = false;
+        self.state.pin_verified = false;
+        self.state.pending = None;
     }
 
     /// Answers one command APDU. The response APDU, data then `SW1 SW2`, is written to the start of `out`
     /// and its length returned. A refusal is a response with a status word, not an error.
     ///
-    /// `out` of [`MAX_RESPONSE_LEN`] bytes is always enough.
+    /// `out` of [`MAX_RESPONSE_LEN`] bytes is always enough. Any command but GET RESPONSE discards the
+    /// response data still pending.
     ///
     /// # Errors
     ///
     /// [`Error::BufferTooSmall`] if `out` cannot hold the response; nothing is written and the state is
     /// unchanged.
     pub fn process(&mut self, command: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+        let before = self.state;
+        let result = self.dispatch(command, out);
+        if result.is_err() {
+            self.state = before;
+        }
+        result
+    }
+
+    fn dispatch(&mut self, command: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         let Ok((cmd, _form)) = Command::parse(command) else {
-            return refuse(iso::WRONG_LENGTH, out);
+            self.state.pending = None;
+            return refuse(word::WRONG_LENGTH, out);
         };
+        // GET RESPONSE is not one of the eight PIV commands (Part 2 §3, Table 2).
+        let is_get_response = cmd.ins == GET_RESPONSE_INS;
+        if !is_get_response {
+            // ISO/IEC 7816-4:2005 §5.1.3: GET RESPONSE is issued "before issuing any other command".
+            self.state.pending = None;
+        }
+        if is_get_response {
+            if indicates_secure_messaging(cmd.cla) {
+                return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
+            }
+            if cmd.cla != header::CLA_PLAIN {
+                return refuse(word::CLA_NOT_SUPPORTED, out);
+            }
+            return self.get_response(&cmd, out);
+        }
         let Some(known) = piv_command(cmd.ins) else {
-            return refuse(iso::INS_NOT_SUPPORTED, out);
+            return refuse(word::INS_NOT_SUPPORTED, out);
         };
-        if cmd.cla == header::CLA_SM || cmd.cla == header::CLA_SM_CHAINING {
+        if indicates_secure_messaging(cmd.cla) {
             // Part 2 §4.2.7: "'68 82' - Secure messaging not supported".
             return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
         }
         if !known.cla_values().contains(&cmd.cla) {
-            return refuse(iso::CLA_NOT_SUPPORTED, out);
+            return refuse(word::CLA_NOT_SUPPORTED, out);
         }
         match known {
             piv_model::Command::Select => self.select(&cmd, out),
             piv_model::Command::GetData => self.get_data(&cmd, out),
+            piv_model::Command::Verify => self.verify(&cmd, out),
             // Part 2 §3.2 and §3.3 commands arrive in later rungs. `6A 81` is in the response tables of
             // §3.2.1, §3.2.2, §3.2.3, §3.3.1 and §3.3.2 and in Part 1 Table 7; the table of §3.2.4 does
             // not list it.
@@ -163,14 +310,14 @@ impl<'a> PivApplet<'a> {
         // The selection takes effect only when the card completes the command: a `6C xx` answer
         // means "not processed" and a buffer that is too small is an error.
         if out[..len].ends_with(&StatusWord::SUCCESS.to_bytes()) {
-            self.selected = true;
+            self.state.selected = true;
         }
         Ok(len)
     }
 
     /// GET DATA, SP 800-73-5 Part 2 §3.1.2.
-    fn get_data(&self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
-        if !self.selected {
+    fn get_data(&mut self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
+        if !self.state.selected {
             // Part 2 defines no word for a command to an unselected application; `6A 82` is the
             // "not found" word of the SELECT and GET DATA tables.
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
@@ -186,23 +333,58 @@ impl<'a> PivApplet<'a> {
             return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
         };
         let object = DataObject::from_tag(tag);
-        let value = match object {
-            Some(DataObject::Chuid) if self.chuid.is_some() => self.chuid,
-            Some(o) if self.empty.contains(&o) => Some(&[][..]),
-            _ => None,
-        };
-        let (Some(object), Some(value)) = (object, value) else {
+        let Some((object, value)) = object.and_then(|o| Some((o, self.value_of(o)?))) else {
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         };
         if object.response_wrapper() != ResponseWrapper::Tag53 {
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         }
-        if object.read_access().contact != Access::Always {
+        if !self.may_read(object.read_access().contact) {
             return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
         }
-        let mut tlv = [0u8; MAX_OBJECT_VALUE_LEN + 3];
-        let len = wrap_53(value, &mut tlv);
-        answer(&tlv[..len], cmd.le, out)
+        self.answer_object(value, cmd.le, out)
+    }
+
+    fn value_of(&self, object: DataObject) -> Option<&'a [u8]> {
+        if object == DataObject::Chuid && self.chuid.is_some() {
+            return self.chuid;
+        }
+        if let Some((_, value)) = self.objects.iter().find(|(o, _)| *o == object) {
+            return Some(value);
+        }
+        self.empty.contains(&object).then_some(&[])
+    }
+
+    /// Whether the security status satisfies a read rule of the contact interface. A rule this applet cannot
+    /// satisfy (OCC alone, VCI, secure messaging, never) is not satisfied.
+    ///
+    /// SP 800-73-5 Part 1 §3.5, Table 2; Part 2 §2.4.1.
+    const fn may_read(&self, rule: Access) -> bool {
+        match rule {
+            Access::Always => true,
+            Access::Pin | Access::PinOrOcc => self.state.pin_verified,
+            _ => false,
+        }
+    }
+
+    /// Answers with `53 L value`: whole if it fits 256 data bytes, else the first part and `61 xx`.
+    fn answer_object(
+        &mut self,
+        value: &'a [u8],
+        le: Option<u32>,
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        let mut header = [0; MAX_HEADER_LEN];
+        let header_len = header_53(value.len(), &mut header);
+        let mut pending = Pending::new(&header[..header_len], value);
+        let total = pending.remaining();
+        if total <= MAX_RESPONSE_DATA_LEN && le.is_some_and(|le| (le as usize) < total) {
+            return refuse_le(total, out);
+        }
+        let ne = le.map_or(MAX_RESPONSE_DATA_LEN, |le| le as usize);
+        let len = pending.send(ne, out)?;
+        self.state.pending = (pending.remaining() > 0).then_some(pending);
+        Ok(len)
     }
 }
 
@@ -223,32 +405,58 @@ fn piv_command(ins: u8) -> Option<piv_model::Command> {
     .find(|c| c.ins() == ins)
 }
 
-/// The tag in a data field that is exactly `5C L tag` with one to three tag bytes.
+/// Whether an interindustry class byte indicates secure messaging of any kind: `04`, `08` and `0C` with their
+/// chaining and channel variants, and bit 6 of the further interindustry class. A proprietary class byte
+/// says nothing about it.
 ///
-/// SP 800-73-5 Part 2 §3.1.2, Table 6 and footnote 6 (Lc is `05` for a three-byte tag, `03` for `7E`, `04`
-/// for `7F61`).
-fn tag_list_tag(data: &[u8]) -> Option<&[u8]> {
-    let [0x5C, len, tag @ ..] = data else {
-        return None;
-    };
-    (usize::from(*len) == tag.len() && (1..=3).contains(&tag.len())).then_some(tag)
+/// ISO/IEC 7816-4:2005 §5.1.1, Tables 2 and 3.
+const fn indicates_secure_messaging(cla: u8) -> bool {
+    match Class::decode(cla) {
+        Class::FirstInterindustry {
+            secure_messaging, ..
+        }
+        | Class::FurtherInterindustry {
+            secure_messaging, ..
+        } => !matches!(secure_messaging, SecureMessaging::None),
+        _ => false,
+    }
 }
 
-/// Writes `53 L value` into `out` and returns its length. BER length: one byte below 128, `81 L` above.
+/// The tag in a data field that is exactly `5C L tag` with one to three tag bytes. `L` may be the short form
+/// or a long form of BER-TLV.
 ///
-/// SP 800-73-5 Part 2 §3.1.2 (tag `53` containing the value). `out` must hold `value.len() + 3` bytes.
-fn wrap_53(value: &[u8], out: &mut [u8]) -> usize {
-    out[0] = 0x53;
-    let head = if value.len() < 0x80 {
-        out[1] = u8::try_from(value.len()).unwrap_or(0);
-        2
-    } else {
-        out[1] = 0x81;
-        out[2] = u8::try_from(value.len()).unwrap_or(0);
-        3
+/// SP 800-73-5 Part 2 §3.1.2, Table 6 and footnote 6 (Lc is `05` for a three-byte tag, `03` for `7E`, `04`
+/// for `7F61`, which is the short form); ISO/IEC 7816-4:2005 §5.2.2.2, Table 8 (`81` to `84` announce one to
+/// four length bytes; `80` and `85` to `FF` are invalid).
+fn tag_list_tag(data: &[u8]) -> Option<&[u8]> {
+    let [0x5C, first, rest @ ..] = data else {
+        return None;
     };
-    out[head..head + value.len()].copy_from_slice(value);
-    head + value.len()
+    let (len, tag) = match *first {
+        0x00..=0x7F => (u32::from(*first), rest),
+        0x81..=0x84 => {
+            let (bytes, tag) = rest.split_at_checked(usize::from(*first & 0x07))?;
+            let len = bytes.iter().fold(0, |len, b| (len << 8) | u32::from(*b));
+            (len, tag)
+        }
+        _ => return None,
+    };
+    (usize::try_from(len) == Ok(tag.len()) && (1..=3).contains(&tag.len())).then_some(tag)
+}
+
+/// Writes the header of `53 L value` for a value of `len` bytes and returns the header's length: `53 L` below
+/// 128, `53 81 L` to 255, `53 82 HH LL` above. `len` is at most [`MAX_OBJECT_VALUE_LEN`].
+///
+/// SP 800-73-5 Part 2 §3.1.2 (tag `53` containing the value); ITU-T X.690 (02/2021) §8.1.3.3 to §8.1.3.5.
+fn header_53(len: usize, out: &mut [u8; MAX_HEADER_LEN]) -> usize {
+    let [.., high, low] = len.to_be_bytes();
+    let (header, n) = match len {
+        0..=0x7F => ([0x53, low, 0, 0], 2),
+        0x80..=0xFF => ([0x53, 0x81, low, 0], 3),
+        _ => ([0x53, 0x82, high, low], 4),
+    };
+    *out = header;
+    n
 }
 
 /// The application property template of SP 800-73-5 Part 2 §3.1.1, Table 3: tag `61` holding `4F` (the
@@ -279,13 +487,18 @@ fn application_property_template() -> [u8; APT_LEN] {
 /// SP 800-73-5 Part 2 itself never uses `6C xx` and always gives Le `00`.
 fn answer(data: &[u8], le: Option<u32>, out: &mut [u8]) -> Result<usize, Error> {
     if le.is_some_and(|le| (le as usize) < data.len()) {
-        let exact = u8::try_from(data.len()).unwrap_or(0xFF);
-        return refuse(StatusWord::new(0x6C, exact), out);
+        return refuse_le(data.len(), out);
     }
     Response::encode_into(data, StatusWord::SUCCESS, out)
 }
 
+/// `6C xx` for `available` bytes, 1 to 256; 256 is `00`.
+fn refuse_le(available: usize, out: &mut [u8]) -> Result<usize, Error> {
+    let [.., low] = available.to_be_bytes();
+    refuse(StatusWord::new(0x6C, low), out)
+}
+
 /// Writes a response that is only a status word.
-fn refuse(status: StatusWord, out: &mut [u8]) -> Result<usize, Error> {
+pub(crate) fn refuse(status: StatusWord, out: &mut [u8]) -> Result<usize, Error> {
     Response::encode_into(&[], status, out)
 }

@@ -11,6 +11,7 @@ use apdu_core::Command;
 use apdu_exchange::t0::{Event, Step};
 use apdu_exchange::t0_driver::{DriverError, T0Driver, T0Options};
 use apdu_exchange::{Capabilities, Transmit};
+use ccid_proto::{ErrorKind, IccStatus};
 
 use crate::{ApduLevel, Error, Reader, ReaderInfo, SetupError, UsbBulk};
 
@@ -44,6 +45,11 @@ const EXTENDED_OVERHEAD: usize = 7;
 ///   command, as many bytes as each TPDU asks of the card.
 /// * A card's NULL procedure byte is a time extension of the reader's (CCID 1.1 §3.2.1), bounded
 ///   by [`Reader::max_time_extensions`] per TPDU.
+/// * A card that stops answering (`ICC_MUTE`, a card still in the slot) aborts the exchange, and
+///   the card is deactivated with `PC_to_RDR_IccPowerOff`, as ISO/IEC 7816-3:2006 §6.4 requires
+///   for an unresponsive card. The failure returned is the TPDU's, or the `IccPowerOff`'s when
+///   that fails too. No warm reset follows: §6.2.3 only permits one. Power the card on again to
+///   use it.
 #[derive(Debug)]
 pub struct T0Reader<'b, 'e, U> {
     reader: Reader<'b, U>,
@@ -165,7 +171,19 @@ impl<U: UsbBulk> Transmit for T0Reader<'_, '_, U> {
                 tpdu[HEADER..HEADER + len].copy_from_slice(&tx[..len]);
                 HEADER + len
             };
-            let got = self.reader.xfr_tpdu(0, &tpdu[..len])?;
+            let got = match self.reader.xfr_tpdu(0, &tpdu[..len]) {
+                Err(
+                    mute @ Error::CommandFailed {
+                        kind: ErrorKind::IccMute,
+                        status,
+                        ..
+                    },
+                ) if status.icc_status() != IccStatus::NoIcc => {
+                    self.reader.power_off()?;
+                    return Err(mute);
+                }
+                other => other?,
+            };
             let reply = self.reader.data(got);
             let wanted = match (outgoing, p3) {
                 (false, _) => 0,

@@ -30,7 +30,8 @@ Path dependencies on cardkit crates only, and nothing else:
   (`control_out_no_data`).
 - Descriptor: `ReaderInfo` (`from_configuration`, `from_configuration_lenient`, `max_data_per_message`,
   `capabilities`; fields `interface_number`, `alternate_setting`, `bulk_out`, `bulk_in`, `interrupt_in`,
-  `max_slot_index`, `features`, `level`, `max_message_length`, `protocols`, `max_busy_slots`), `EndpointInfo`
+  `max_slot_index`, `features`, `level`, `max_message_length`, `protocols`, `max_busy_slots`, `default_clock_khz`,
+  `max_clock_khz`, `max_data_rate_bps`), `EndpointInfo`
   (`address`, `max_packet_size`), `ApduLevel` (`Short`, `Extended`).
 - Reader: `Reader` (`new`, `from_configuration`, `info`, `slot`, `set_slot`, `next_seq`, `max_time_extensions`,
   `set_max_time_extensions`, `usb`, `into_usb`, `capabilities`, `power_on`, `power_off`, `power_on_atr`, `slot_status`, `mechanical`, `secure`; `Transmit`;
@@ -43,12 +44,13 @@ Path dependencies on cardkit crates only, and nothing else:
 - ICCD: `ReaderInfo::from_iccd_bulk_configuration`, `IccdReader` (`new`, `info`, `usb`, `set_max_time_extensions`, `power_on`,
   `power_off`; `Transmit`); `UsbClassControl` (`class_out`, `class_in`, `wait_ms`), `IccdControlInfo`, `IccdVersion`,
   `IccdControl` (`new`, `info`, `usb`, `set_max_polls`, `power_on`, `power_off`, `slot_status`; `Transmit`), `IccdSlotStatus`,
-  `IccdError<E>`, `DEFAULT_MAX_POLLS`. `Reader` itself still refuses ICCD.
+  `IccdError<E>`, `DEFAULT_MAX_POLLS`; `IccdReader::poll_presence` (with `UsbInterrupt`), `IccdControl::poll_presence` (with
+  `UsbClassInterrupt`, `class_interrupt_in`), `IccdPresence` (`present`, `changed`). `Reader` itself still refuses ICCD.
 - TPDU T=1: `ReaderInfo::from_tpdu_configuration` (and the field `max_ifsd`), `ApduLevel::Tpdu`, `T1Reader` (`new`,
   `ifsd_offer`, `info`, `into_reader`; `Transmit`); errors `TpduLevel`, `T1`, `WarmResetRequired`, and in `SetupError`
   `NotTpduLevel`, `T1NotSupported`, `T1`, `BlockTooSmall`.
 - TPDU T=0, PPS, PIN entry: `T0Reader` (`new`, `with_envelope_buffer`, `info`, `into_reader`; `Transmit`),
-  `Reader::negotiate_pps` and `PpsOutcome`, `T1Reader::secure`; errors `CommandApdu`, `T0`, `T0Response`, `Pps`,
+  `Reader::negotiate_pps`, `negotiate_pps_within` and `PpsOutcome`, `T1Reader::secure`; errors `CommandApdu`, `T0`, `T0Response`, `Pps`,
   `PinOperationUnsupported`, `SetupError::T0NotSupported`, `AtrParametersError::ProtocolNotOfferedByCard`.
 - Errors: `SetupError` (`Descriptor`, `NoCcidInterface`, `IccdInterface`, `NoIccdInterface`, `NoClassDescriptor`, `EndpointCount`,
   `MissingBulkOut`, `MissingBulkIn`, `InvalidDescriptor`, `UnsupportedExchangeLevel`, `MaxMessageLengthTooSmall`,
@@ -104,7 +106,10 @@ through `Error::Transport` unchanged.
   More than 255 data bytes go by ENVELOPE and need `with_envelope_buffer`.
 - **PPS.** After `power_on`, `Reader::negotiate_pps(&atr, protocol, fi_di)` performs the exchange when the TPDU reader
   declares neither 00000040h nor 00000080h, then `SetParameters`. On `PpsOutcome::NotNeeded`, or a reader with
-  00000080h, use `set_parameters_from_atr`. A failure leaves deactivation to the caller.
+  00000080h, use `set_parameters_from_atr`. A failed exchange deactivates the card (ISO/IEC 7816-3:2006 §9.1). `TA1`
+  is proposed only if the reader has a clock and data rate that run it (`negotiate_pps_within` takes the reader's
+  lists); on `PpsOutcome::BeyondReader` use `set_parameters_from_atr` with `FiDiChoice::Default`. A `T0Reader` also
+  deactivates a card that goes mute (§6.4).
 - **PIN entry, T=1.** `T1Reader::secure(&PinOperation, out)` sends verification or modification, fills
   `bTeoPrologue` from the session, and continues with 06h and 05h (CCID 1.1 §6.1.11).
 - **Chaining (extended level).** A command larger than one message (`dwMaxCCIDMessageLength` minus 10, or the scratch
@@ -249,3 +254,6 @@ test fail. The ids appear in `ROADMAP.md`.
 | M255-M274 | PPS: each reason not to send removed; `PPS1` and `SetParameters` wrong or dropped; trailing bytes, mute, parity and incomplete responses misread; request cut short | the tests named beside the id in `ROADMAP.md` |
 | M280-M291 | PIN entry: prologue not filled or at the wrong offset; 05h / 06h swapped; I-blocks sent by `XfrBlock`; refusals removed; `Secure` sent as `XfrBlock`; no resynchronisation after a failure | the tests named beside the id in `ROADMAP.md` |
 | M292-M295 | `T1Reader`: S(ABORT request) or S(IFS request) not counted; the chain bound removed; an abortion treated as a failure that needs resynchronisation | the tests added for them in `tests/tpdu.rs` |
+| M300-M308, M321 | PPS against the reader: `f (max.)` / 1 MHz bound dropped; rate `<=` became `<`; `TA1` proposed anyway; `BeyondReader` reported as `NotNeeded`; listed clocks / rates ignored; lowest listed rate used; `dwMaxDataRate` ignored; `dwDefaultClock` read from `dwMaximumClock` | the tests named beside the id in `ROADMAP.md` |
+| M309-M314 | deactivation: none after a failed PPS / a failed `IccPowerOff` swallowed (PPS); none after a mute card / sent with no card / failure swallowed / sent for any failed TPDU | the tests named beside the id in `ROADMAP.md` |
+| M315-M320 | ICCD Interrupt-IN: present and changed swapped; `HardwareError` accepted; version A check removed; overlong count clamped; endpoint read for version A / the wrong transfer type | the tests named beside the id in `ROADMAP.md` |

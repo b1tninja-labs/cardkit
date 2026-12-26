@@ -5,9 +5,35 @@
 //! so this is a narrow face over [`Reader`].
 
 use apdu_exchange::{Capabilities, Transmit};
-use ccid_proto::PowerSelect;
+use ccid_proto::{Interrupt, PowerSelect, message_type};
 
-use crate::{Error, Reader, ReaderInfo, SlotReport, UsbBulk};
+use crate::{Error, Reader, ReaderInfo, SlotReport, UsbBulk, UsbInterrupt};
+
+/// What a `RDR_to_PC_NotifySlotChange` of an ICCD says: whether it is virtually present, and
+/// whether that changed. ICCD 1.0 §6.3.1, Table 6.3-1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IccdPresence {
+    /// Bit 0 of `bmSlotIccState`: the USB-ICC is present.
+    pub present: bool,
+    /// Bit 1: the presence changed since the last `NotifySlotChange`.
+    pub changed: bool,
+}
+
+/// Reads the one slot of an ICCD out of an Interrupt-IN message. ICCD 1.0 §6.3.1 defines
+/// `NotifySlotChange` only, so CCID's `HardwareError` is an unknown message here. The bits above
+/// the two, which the device shall set to zero, are ignored.
+pub(crate) fn presence(message: &Interrupt<'_>) -> Result<IccdPresence, ccid_proto::Error> {
+    match message {
+        Interrupt::NotifySlotChange(state) => Ok(IccdPresence {
+            present: state.present(0),
+            changed: state.changed(0),
+        }),
+        Interrupt::HardwareError { .. } => Err(ccid_proto::Error::UnknownMessageType(
+            message_type::RDR_TO_PC_HARDWARE_ERROR,
+        )),
+    }
+}
 
 /// An ICCD behind a [`UsbBulk`] pipe. Build the [`ReaderInfo`] with
 /// [`ReaderInfo::from_iccd_bulk_configuration`].
@@ -64,6 +90,25 @@ impl<'b, U: UsbBulk> IccdReader<'b, U> {
     /// As [`Reader::power_off`].
     pub fn power_off(&mut self) -> Result<SlotReport, Error<U::Error>> {
         self.reader.power_off()
+    }
+}
+
+impl<U: UsbInterrupt> IccdReader<'_, U> {
+    /// Reads one Interrupt-IN message: the virtual insertion or removal of the ICC, or `None`
+    /// when nothing arrived. The pipe is optional ([`ReaderInfo::interrupt_in`]). Nothing is
+    /// remembered between calls. ICCD 1.0 §5.2.3, §6.3.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TransportLength`] for an overlong count, [`Error::Frame`] for a message that is
+    /// not a whole `NotifySlotChange`; otherwise the backend's.
+    pub fn poll_presence(&mut self) -> Result<Option<IccdPresence>, Error<U::Error>> {
+        // the message is two bytes; the room is for a device that pads its packet
+        let mut buf = [0u8; 64];
+        let Some(message) = self.reader.read_interrupt(&mut buf)? else {
+            return Ok(None);
+        };
+        presence(&message).map(Some).map_err(Error::Frame)
     }
 }
 

@@ -6,29 +6,12 @@
 //! application property template or of the CHUID). The CHUID value used here is also constructed: 12 bytes
 //! `C0..CB`, not a real FASC-N.
 
+mod common;
+
 use apdu_core::{Command, StatusWord};
-use apdu_exchange::{Buffers, Capabilities, Policy, Transmit, exchange};
+use common::{CHUID_TAG_LIST, Card, get_data, select, send};
 use piv_applet::{MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN, PivApplet};
 use piv_model::{DataObject, PIV_AID, PIV_AID_TRUNCATED};
-
-/// An in-memory card: the host's bytes go straight into the applet, and every APDU is recorded.
-struct Card<'a> {
-    applet: PivApplet<'a>,
-    sent: Vec<Vec<u8>>,
-}
-
-impl Transmit for Card<'_> {
-    type Error = apdu_core::Error;
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::SHORT_APDU
-    }
-
-    fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
-        self.sent.push(command.to_vec());
-        self.applet.process(command, response)
-    }
-}
 
 const CHUID_VALUE: [u8; 12] = [
     0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB,
@@ -45,36 +28,6 @@ fn card(empty: &[DataObject]) -> Card<'_> {
     }
 }
 
-/// Sends `cmd` and returns the data and the status word.
-fn send(card: &mut Card<'_>, cmd: &Command<'_>) -> (Vec<u8>, StatusWord) {
-    let (mut tx, mut rx, mut out) = ([0u8; 300], [0u8; 300], [0u8; 300]);
-    let r = exchange(
-        card,
-        cmd,
-        &Policy::DEFAULT,
-        Buffers {
-            command: &mut tx,
-            response: &mut rx,
-        },
-        &mut out,
-    )
-    .expect("the in-memory transport does not fail");
-    (r.data.to_vec(), r.status)
-}
-
-fn select(aid: &[u8]) -> Command<'_> {
-    Command::new(0x00, 0xA4, 0x04, 0x00)
-        .with_data(aid)
-        .with_le(256)
-}
-
-fn get_data(tag_list: &[u8]) -> Command<'_> {
-    Command::new(0x00, 0xCB, 0x3F, 0xFF)
-        .with_data(tag_list)
-        .with_le(256)
-}
-
-const CHUID_TAG_LIST: [u8; 5] = [0x5C, 0x03, 0x5F, 0xC1, 0x02];
 const PIV_AUTH_CERT_TAG_LIST: [u8; 5] = [0x5C, 0x03, 0x5F, 0xC1, 0x05];
 
 /// SP 800-73-5 Part 2 §3.1.1, Tables 3 and 4: `61 16 { 4F 0B AID, 79 07 { 4F 05 RID } }`. The inner `4F` value
@@ -158,7 +111,8 @@ fn get_data_of_an_empty_object_is_53_00() {
 
 #[test]
 fn a_long_value_uses_the_81_length_form() {
-    let value = [0x5A; MAX_OBJECT_VALUE_LEN];
+    // Constructed: each byte is its position, so a short or shifted copy shows.
+    let value: Vec<u8> = (0..250).collect();
     let mut c = Card {
         applet: PivApplet::new().with_chuid(&value).unwrap(),
         sent: Vec::new(),
@@ -167,7 +121,7 @@ fn a_long_value_uses_the_81_length_form() {
     let (data, sw) = send(&mut c, &get_data(&CHUID_TAG_LIST));
     assert_eq!(sw, StatusWord::SUCCESS);
     assert_eq!(&data[..3], [0x53, 0x81, 250]);
-    assert_eq!(data.len(), 3 + 250);
+    assert_eq!(data[3..], value[..]);
     assert!(data.len() + 2 <= MAX_RESPONSE_LEN);
 }
 
@@ -230,8 +184,8 @@ fn a_malformed_get_data_has_the_part_1_table_7_words() {
 fn every_other_piv_command_is_6a81() {
     let mut c = card(&[]);
     send(&mut c, &select(&PIV_AID));
-    // VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE.
-    for ins in [0x20, 0x24, 0x2C, 0x87, 0xDB, 0x47] {
+    // CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE.
+    for ins in [0x24, 0x2C, 0x87, 0xDB, 0x47] {
         let cmd = Command::new(0x00, ins, 0x00, 0x80).with_data(&[1, 2, 3]);
         assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6A81), "INS {ins:02X}");
     }
@@ -250,8 +204,8 @@ fn secure_messaging_is_6882_and_an_unknown_instruction_6d00() {
         let cmd = Command::new(cla, 0xCB, 0x3F, 0xFF).with_data(&CHUID_TAG_LIST);
         assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6882), "CLA {cla:02X}");
     }
-    // None of these is a PIV instruction; C0 (GET RESPONSE) has nothing pending in this rung.
-    for ins in [0x00, 0x01, 0xC0, 0xFF] {
+    // None of these is a PIV instruction, nor GET RESPONSE.
+    for ins in [0x00, 0x01, 0xC1, 0xFF] {
         let cmd = Command::new(0x00, ins, 0x00, 0x00);
         assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6D00), "INS {ins:02X}");
     }
@@ -323,10 +277,13 @@ fn a_buffer_too_small_for_the_response_is_an_error_not_a_panic() {
 
 #[test]
 fn a_value_over_the_limit_is_refused_at_configuration() {
-    let big = [0u8; MAX_OBJECT_VALUE_LEN + 1];
+    let big = vec![0u8; MAX_OBJECT_VALUE_LEN + 1];
     let err = PivApplet::new().with_chuid(&big).unwrap_err();
-    assert_eq!(err.len, 251);
-    assert_eq!(err.max, 250);
+    assert_eq!(err.len, 65_536);
+    assert_eq!(err.max, 65_535);
+    let objects = [(DataObject::PivAuthCert, big.as_slice())];
+    let err = PivApplet::new().with_objects(&objects).unwrap_err();
+    assert_eq!((err.len, err.max), (65_536, 65_535));
 }
 
 /// The BER length switches form at 128: 127 is one octet, 128 is `81 80`. Constructed.
@@ -365,4 +322,114 @@ fn a_select_that_did_not_complete_does_not_select() {
     let n = a.process(&cmd, &mut out).unwrap();
     assert_eq!(&out[n - 2..n], [0x90, 0x00]);
     assert!(a.is_selected());
+}
+
+#[test]
+fn a_select_with_a_wrong_p1_or_p2_selects_nothing() {
+    for (p1, p2) in [(0x00, 0x00), (0x08, 0x00), (0x04, 0x04), (0x04, 0x0C)] {
+        let mut c = card(&[]);
+        let cmd = Command::new(0x00, 0xA4, p1, p2)
+            .with_data(&PIV_AID)
+            .with_le(256);
+        assert_eq!(
+            send(&mut c, &cmd).1,
+            StatusWord(0x6A82),
+            "{p1:02X} {p2:02X}"
+        );
+        assert!(!c.applet.is_selected(), "{p1:02X} {p2:02X}");
+    }
+}
+
+#[test]
+fn a_get_data_with_only_p2_right_is_6a86() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    let cmd = Command::new(0x00, 0xCB, 0x00, 0xFF)
+        .with_data(&CHUID_TAG_LIST)
+        .with_le(256);
+    assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6A86));
+}
+
+/// ISO/IEC 7816-4:2005 §5.1.1, Tables 2 and 3: every secure messaging indication. Constructed.
+#[test]
+fn every_secure_messaging_class_is_6882() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    for cla in [0x04, 0x08, 0x0C, 0x14, 0x18, 0x1C, 0x05, 0x60, 0x70] {
+        for ins in [0xCB, 0x20, 0xC0] {
+            let cmd = Command::new(cla, ins, 0x00, 0x00);
+            assert_eq!(
+                send(&mut c, &cmd).1,
+                StatusWord(0x6882),
+                "CLA {cla:02X} INS {ins:02X}"
+            );
+        }
+    }
+    // A proprietary class and a logical channel say nothing about secure messaging.
+    for cla in [0x84, 0x01, 0x40] {
+        let cmd = Command::new(cla, 0xCB, 0x3F, 0xFF).with_data(&CHUID_TAG_LIST);
+        assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6E00), "CLA {cla:02X}");
+    }
+}
+
+/// ISO/IEC 7816-4:2005 §5.2.2.2, Table 8: `81 03` to `84 00 00 00 03` state the same length as `03`.
+/// Constructed; SP 800-73-5 Part 2 sends the short form.
+#[test]
+fn a_long_form_length_in_the_tag_list_is_accepted() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    for length in [
+        &[0x81, 0x03][..],
+        &[0x82, 0x00, 0x03],
+        &[0x83, 0x00, 0x00, 0x03],
+        &[0x84, 0x00, 0x00, 0x00, 0x03],
+    ] {
+        let mut list = vec![0x5C];
+        list.extend_from_slice(length);
+        list.extend_from_slice(&[0x5F, 0xC1, 0x02]);
+        let (data, sw) = send(&mut c, &get_data(&list));
+        assert_eq!(sw, StatusWord::SUCCESS, "{length:02X?}");
+        assert_eq!(data[2..], CHUID_VALUE);
+    }
+    // `80` and `85` are invalid, a long form cut short, and one that disagrees with what follows.
+    for bad in [
+        &[0x5C, 0x80, 0x5F, 0xC1, 0x02][..],
+        &[0x5C, 0x85, 0x00, 0x00, 0x00, 0x00, 0x03, 0x5F, 0xC1, 0x02],
+        &[0x5C, 0x82, 0x00],
+        &[0x5C, 0x81, 0x04, 0x5F, 0xC1, 0x02],
+        &[0x5C, 0x82, 0x01, 0x03, 0x5F, 0xC1, 0x02],
+    ] {
+        assert_eq!(
+            send(&mut c, &get_data(bad)).1,
+            StatusWord(0x6A80),
+            "{bad:02X?}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_class_or_a_malformed_apdu_leaves_the_selection() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    let mut out = [0u8; MAX_RESPONSE_LEN];
+    for (command, want) in [
+        (&[0x0C, 0xA4, 0x04, 0x00][..], [0x68, 0x82]),
+        (&[0x00, 0xA4], [0x67, 0x00]),
+    ] {
+        let n = c.applet.process(command, &mut out).unwrap();
+        assert_eq!(out[..n], want);
+        assert!(c.applet.is_selected(), "{command:02X?}");
+    }
+}
+
+#[test]
+fn a_chuid_declared_empty_and_given_no_value_is_53_00() {
+    let mut c = Card {
+        applet: PivApplet::new().with_empty_objects(&[DataObject::Chuid]),
+        sent: Vec::new(),
+    };
+    send(&mut c, &select(&PIV_AID));
+    let (data, sw) = send(&mut c, &get_data(&CHUID_TAG_LIST));
+    assert_eq!(sw, StatusWord::SUCCESS);
+    assert_eq!(data, [0x53, 0x00]);
 }

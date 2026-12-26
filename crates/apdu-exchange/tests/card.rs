@@ -1,11 +1,14 @@
-//! A card's stated capabilities (ISO/IEC 7816-4:2005 §8.1.1.2.7) applied to a `Policy`, and ENVELOPE `C3`
-//! (§7.6.2) sent through `exchange`.
+//! A card's stated capabilities (ISO/IEC 7816-4:2005 §8.1.1.2.7), from the historical bytes, EF.ATR or both,
+//! applied to a `Policy`, and ENVELOPE `C3` (§7.6.2) sent through `exchange`.
 //!
 //! Every byte string here is `constructed`.
 
 mod common;
 
-use apdu_core::{Atr, CardCapabilities, Command, EnvelopeKind, Historical, envelope, set_chaining};
+use apdu_core::{
+    Atr, CardCapabilities, ChannelSupport, Command, EfAtr, EnvelopeKind, Historical,
+    StatedCapabilities, envelope, set_chaining,
+};
 use apdu_exchange::{Capabilities, Chaining, Error, Oversize, Policy};
 use common::{Mock, Reply, run};
 
@@ -61,18 +64,25 @@ fn the_third_table_is_read_from_the_historical_bytes_of_an_atr() {
         .card_capabilities()
         .unwrap();
     let policy = Policy::DEFAULT.for_card(found);
-    assert_eq!(policy, Policy::DEFAULT.with_short_fields_only(true));
+    assert_eq!(
+        policy,
+        Policy::DEFAULT
+            .with_short_fields_only(true)
+            .with_channels(ChannelSupport::BasicOnly)
+    );
 }
 
 #[test]
-fn a_card_stating_both_leaves_the_policy_alone() {
+fn a_card_stating_all_three_leaves_the_policy_alone() {
     for policy in [
         Policy::DEFAULT,
         Policy::DEFAULT.with_oversize(Oversize::Envelope),
         Policy::DEFAULT.with_chaining(Chaining::Never),
         Policy::DEFAULT.with_short_fields_only(true),
+        Policy::DEFAULT.with_channels(ChannelSupport::BasicOnly),
     ] {
-        assert_eq!(policy.for_card(card(0xC0)), policy);
+        // Chaining, extended fields, channel numbers assigned by the card, five channels.
+        assert_eq!(policy.for_card(card(0xD4)), policy);
     }
 }
 
@@ -83,7 +93,7 @@ fn a_card_without_chaining_is_not_sent_a_chain() {
     assert!(!policy.short_fields_only);
     // With ENVELOPE, which is not command chaining, the rule is left alone.
     let envelope = Policy::DEFAULT.with_oversize(Oversize::Envelope);
-    assert_eq!(envelope.for_card(card(0x40)), envelope);
+    assert_eq!(envelope.for_card(card(0x54)), envelope);
 }
 
 #[test]
@@ -176,4 +186,81 @@ fn a_data_object_too_long_for_a_card_without_chaining_is_not_sent() {
         ),
         Err(Error::ChainingNotAllowed { data_len: 300 })
     );
+}
+
+/// EF.ATR with one card capabilities object: tag `47`, three bytes, the third table last.
+fn ef_atr_table(third_table: u8) -> Option<CardCapabilities> {
+    EfAtr::new(&[0x47, 0x03, 0x00, 0x00, third_table]).card_capabilities()
+}
+
+#[test]
+fn a_capability_stated_only_in_ef_atr_is_applied() {
+    // Historical bytes without a card capabilities object; EF.ATR states chaining and extended fields.
+    let stated = StatedCapabilities::from_sources(None, ef_atr_table(0xC0));
+    let policy = Policy::DEFAULT.for_stated(stated);
+    assert_eq!(policy.chaining, Chaining::WhenNeeded);
+    assert!(!policy.short_fields_only);
+}
+
+#[test]
+fn a_capability_stated_in_either_place_is_stated() {
+    // §5.1 and §5.1.1.1: "in the historical bytes ... or in EF.ATR", with no precedence.
+    for (historical, ef_atr) in [(0x80, 0x40), (0x40, 0x80), (0x00, 0xC0), (0xC0, 0x00)] {
+        let policy = Policy::DEFAULT.for_stated(StatedCapabilities::from_sources(
+            Some(card(historical)),
+            ef_atr_table(ef_atr),
+        ));
+        assert_eq!(
+            policy.chaining,
+            Chaining::WhenNeeded,
+            "{historical:02X} {ef_atr:02X}"
+        );
+        assert!(!policy.short_fields_only, "{historical:02X} {ef_atr:02X}");
+    }
+}
+
+#[test]
+fn places_that_disagree_on_channels_do_not_narrow_them() {
+    // Historical: no logical channel. EF.ATR: eight or more. The standard does not say which holds.
+    let stated = StatedCapabilities::from_sources(Some(card(0x00)), ef_atr_table(0x17));
+    assert_eq!(stated.channels, None);
+    let policy = Policy::DEFAULT.for_stated(stated);
+    assert_eq!(policy.channels, ChannelSupport::FurtherInterindustry);
+    // It does not widen a limit the caller set either.
+    let narrow = Policy::DEFAULT.with_channels(ChannelSupport::BasicOnly);
+    assert_eq!(
+        narrow.for_stated(stated).channels,
+        ChannelSupport::BasicOnly
+    );
+    // Five channels and eight say the same about the class bytes.
+    let agreed = StatedCapabilities::from_sources(Some(card(0x14)), ef_atr_table(0x17));
+    assert_eq!(agreed.channels, Some(ChannelSupport::FurtherInterindustry));
+}
+
+#[test]
+fn a_channel_the_card_does_not_offer_is_refused_before_anything_is_sent() {
+    // §5.1.1.2: no logical channel, so the basic channel only.
+    let basic = Policy::DEFAULT.for_card(card(0xC0));
+    // Four channels: Table 2 only, so channel 3 goes and channel 4 does not.
+    let four = Policy::DEFAULT.for_card(card(0xD3));
+    for (policy, cla, channel) in [(basic, 0x01, 1), (four, 0x40, 4)] {
+        let command = Command::new(cla, 0xB0, 0, 0);
+        assert_eq!(
+            send(Capabilities::SHORT_APDU, &command, policy, Vec::new()),
+            Err(Error::LogicalChannelNotAllowed { channel })
+        );
+    }
+    for (policy, cla) in [(basic, 0x00), (basic, 0x80), (four, 0x03)] {
+        let command = Command::new(cla, 0xB0, 0, 0);
+        let wire = vec![cla, 0xB0, 0, 0];
+        assert_eq!(
+            send(
+                Capabilities::SHORT_APDU,
+                &command,
+                policy,
+                vec![(wire, ok())]
+            ),
+            Ok(0x9000)
+        );
+    }
 }
