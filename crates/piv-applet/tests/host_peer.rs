@@ -111,7 +111,8 @@ fn get_data_of_an_empty_object_is_53_00() {
 
 #[test]
 fn a_long_value_uses_the_81_length_form() {
-    let value = [0x5A; 250];
+    // Constructed: each byte is its position, so a short or shifted copy shows.
+    let value: Vec<u8> = (0..250).collect();
     let mut c = Card {
         applet: PivApplet::new().with_chuid(&value).unwrap(),
         sent: Vec::new(),
@@ -120,7 +121,7 @@ fn a_long_value_uses_the_81_length_form() {
     let (data, sw) = send(&mut c, &get_data(&CHUID_TAG_LIST));
     assert_eq!(sw, StatusWord::SUCCESS);
     assert_eq!(&data[..3], [0x53, 0x81, 250]);
-    assert_eq!(data.len(), 3 + 250);
+    assert_eq!(data[3..], value[..]);
     assert!(data.len() + 2 <= MAX_RESPONSE_LEN);
 }
 
@@ -321,4 +322,114 @@ fn a_select_that_did_not_complete_does_not_select() {
     let n = a.process(&cmd, &mut out).unwrap();
     assert_eq!(&out[n - 2..n], [0x90, 0x00]);
     assert!(a.is_selected());
+}
+
+#[test]
+fn a_select_with_a_wrong_p1_or_p2_selects_nothing() {
+    for (p1, p2) in [(0x00, 0x00), (0x08, 0x00), (0x04, 0x04), (0x04, 0x0C)] {
+        let mut c = card(&[]);
+        let cmd = Command::new(0x00, 0xA4, p1, p2)
+            .with_data(&PIV_AID)
+            .with_le(256);
+        assert_eq!(
+            send(&mut c, &cmd).1,
+            StatusWord(0x6A82),
+            "{p1:02X} {p2:02X}"
+        );
+        assert!(!c.applet.is_selected(), "{p1:02X} {p2:02X}");
+    }
+}
+
+#[test]
+fn a_get_data_with_only_p2_right_is_6a86() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    let cmd = Command::new(0x00, 0xCB, 0x00, 0xFF)
+        .with_data(&CHUID_TAG_LIST)
+        .with_le(256);
+    assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6A86));
+}
+
+/// ISO/IEC 7816-4:2005 §5.1.1, Tables 2 and 3: every secure messaging indication. Constructed.
+#[test]
+fn every_secure_messaging_class_is_6882() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    for cla in [0x04, 0x08, 0x0C, 0x14, 0x18, 0x1C, 0x05, 0x60, 0x70] {
+        for ins in [0xCB, 0x20, 0xC0] {
+            let cmd = Command::new(cla, ins, 0x00, 0x00);
+            assert_eq!(
+                send(&mut c, &cmd).1,
+                StatusWord(0x6882),
+                "CLA {cla:02X} INS {ins:02X}"
+            );
+        }
+    }
+    // A proprietary class and a logical channel say nothing about secure messaging.
+    for cla in [0x84, 0x01, 0x40] {
+        let cmd = Command::new(cla, 0xCB, 0x3F, 0xFF).with_data(&CHUID_TAG_LIST);
+        assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6E00), "CLA {cla:02X}");
+    }
+}
+
+/// ISO/IEC 7816-4:2005 §5.2.2.2, Table 8: `81 03` to `84 00 00 00 03` state the same length as `03`.
+/// Constructed; SP 800-73-5 Part 2 sends the short form.
+#[test]
+fn a_long_form_length_in_the_tag_list_is_accepted() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    for length in [
+        &[0x81, 0x03][..],
+        &[0x82, 0x00, 0x03],
+        &[0x83, 0x00, 0x00, 0x03],
+        &[0x84, 0x00, 0x00, 0x00, 0x03],
+    ] {
+        let mut list = vec![0x5C];
+        list.extend_from_slice(length);
+        list.extend_from_slice(&[0x5F, 0xC1, 0x02]);
+        let (data, sw) = send(&mut c, &get_data(&list));
+        assert_eq!(sw, StatusWord::SUCCESS, "{length:02X?}");
+        assert_eq!(data[2..], CHUID_VALUE);
+    }
+    // `80` and `85` are invalid, a long form cut short, and one that disagrees with what follows.
+    for bad in [
+        &[0x5C, 0x80, 0x5F, 0xC1, 0x02][..],
+        &[0x5C, 0x85, 0x00, 0x00, 0x00, 0x00, 0x03, 0x5F, 0xC1, 0x02],
+        &[0x5C, 0x82, 0x00],
+        &[0x5C, 0x81, 0x04, 0x5F, 0xC1, 0x02],
+        &[0x5C, 0x82, 0x01, 0x03, 0x5F, 0xC1, 0x02],
+    ] {
+        assert_eq!(
+            send(&mut c, &get_data(bad)).1,
+            StatusWord(0x6A80),
+            "{bad:02X?}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_class_or_a_malformed_apdu_leaves_the_selection() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    let mut out = [0u8; MAX_RESPONSE_LEN];
+    for (command, want) in [
+        (&[0x0C, 0xA4, 0x04, 0x00][..], [0x68, 0x82]),
+        (&[0x00, 0xA4], [0x67, 0x00]),
+    ] {
+        let n = c.applet.process(command, &mut out).unwrap();
+        assert_eq!(out[..n], want);
+        assert!(c.applet.is_selected(), "{command:02X?}");
+    }
+}
+
+#[test]
+fn a_chuid_declared_empty_and_given_no_value_is_53_00() {
+    let mut c = Card {
+        applet: PivApplet::new().with_empty_objects(&[DataObject::Chuid]),
+        sent: Vec::new(),
+    };
+    send(&mut c, &select(&PIV_AID));
+    let (data, sw) = send(&mut c, &get_data(&CHUID_TAG_LIST));
+    assert_eq!(sw, StatusWord::SUCCESS);
+    assert_eq!(data, [0x53, 0x00]);
 }

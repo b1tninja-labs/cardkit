@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use apdu_core::{Command, Error, GET_RESPONSE_INS, Response, StatusWord};
+use apdu_core::{Class, Command, Error, GET_RESPONSE_INS, Response, SecureMessaging, StatusWord};
 use piv_model::{
     Access, DataObject, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, ResponseWrapper,
     StatusWord as PivStatus, header,
@@ -264,7 +264,7 @@ impl<'a> PivApplet<'a> {
             self.state.pending = None;
         }
         if is_get_response {
-            if cmd.cla == header::CLA_SM || cmd.cla == header::CLA_SM_CHAINING {
+            if indicates_secure_messaging(cmd.cla) {
                 return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
             }
             if cmd.cla != header::CLA_PLAIN {
@@ -275,7 +275,7 @@ impl<'a> PivApplet<'a> {
         let Some(known) = piv_command(cmd.ins) else {
             return refuse(word::INS_NOT_SUPPORTED, out);
         };
-        if cmd.cla == header::CLA_SM || cmd.cla == header::CLA_SM_CHAINING {
+        if indicates_secure_messaging(cmd.cla) {
             // Part 2 §4.2.7: "'68 82' - Secure messaging not supported".
             return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
         }
@@ -405,15 +405,43 @@ fn piv_command(ins: u8) -> Option<piv_model::Command> {
     .find(|c| c.ins() == ins)
 }
 
-/// The tag in a data field that is exactly `5C L tag` with one to three tag bytes.
+/// Whether an interindustry class byte indicates secure messaging of any kind: `04`, `08` and `0C` with their
+/// chaining and channel variants, and bit 6 of the further interindustry class. A proprietary class byte
+/// says nothing about it.
+///
+/// ISO/IEC 7816-4:2005 §5.1.1, Tables 2 and 3.
+const fn indicates_secure_messaging(cla: u8) -> bool {
+    match Class::decode(cla) {
+        Class::FirstInterindustry {
+            secure_messaging, ..
+        }
+        | Class::FurtherInterindustry {
+            secure_messaging, ..
+        } => !matches!(secure_messaging, SecureMessaging::None),
+        _ => false,
+    }
+}
+
+/// The tag in a data field that is exactly `5C L tag` with one to three tag bytes. `L` may be the short form
+/// or a long form of BER-TLV.
 ///
 /// SP 800-73-5 Part 2 §3.1.2, Table 6 and footnote 6 (Lc is `05` for a three-byte tag, `03` for `7E`, `04`
-/// for `7F61`).
+/// for `7F61`, which is the short form); ISO/IEC 7816-4:2005 §5.2.2.2, Table 8 (`81` to `84` announce one to
+/// four length bytes; `80` and `85` to `FF` are invalid).
 fn tag_list_tag(data: &[u8]) -> Option<&[u8]> {
-    let [0x5C, len, tag @ ..] = data else {
+    let [0x5C, first, rest @ ..] = data else {
         return None;
     };
-    (usize::from(*len) == tag.len() && (1..=3).contains(&tag.len())).then_some(tag)
+    let (len, tag) = match *first {
+        0x00..=0x7F => (u32::from(*first), rest),
+        0x81..=0x84 => {
+            let (bytes, tag) = rest.split_at_checked(usize::from(*first & 0x07))?;
+            let len = bytes.iter().fold(0, |len, b| (len << 8) | u32::from(*b));
+            (len, tag)
+        }
+        _ => return None,
+    };
+    (usize::try_from(len) == Ok(tag.len()) && (1..=3).contains(&tag.len())).then_some(tag)
 }
 
 /// Writes the header of `53 L value` for a value of `len` bytes and returns the header's length: `53 L` below
