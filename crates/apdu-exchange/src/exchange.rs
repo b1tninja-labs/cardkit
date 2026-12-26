@@ -417,7 +417,7 @@ fn le_from_sw2(sw2: u8) -> u32 {
 /// final status word.
 ///
 /// 1. The form is chosen from the data length, Le and the transport's [`Capabilities`]: short if
-///    it fits, else extended if the transport takes it, else a CHAIN (when the policy allows):
+///    it fits, else extended if the transport takes it and [`Policy::short_fields_only`] is not set, else a CHAIN (when the policy allows):
 ///    the CLA chaining bit set on every command but the last, data in chunks of at most 255
 ///    bytes (fewer if `max_command` is small; more, in the extended form, only if the transport
 ///    is extended and [`Policy::chain_chunk_len`] allows it), Le only on the last. If a command of the chain
@@ -451,7 +451,8 @@ pub fn exchange<'o, T: Transmit>(
     buffers: Buffers<'_>,
     out: &'o mut [u8],
 ) -> Result<Response<'o>, Error<T::Error>> {
-    let caps = transport.capabilities();
+    let mut caps = transport.capabilities();
+    caps.extended &= !policy.short_fields_only;
     let Buffers {
         command: tx,
         response: rx,

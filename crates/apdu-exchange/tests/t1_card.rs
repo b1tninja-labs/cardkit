@@ -1416,3 +1416,17 @@ fn the_engine_and_a_card_with_turns_exchange_chains_with_requests_between_blocks
     // 100 bytes at 32 per block are three acknowledged pieces, 200 bytes six
     assert_eq!((turns, waits), (9, 1));
 }
+
+#[test]
+fn an_abort_asked_before_a_response_is_acknowledged_is_sent_without_a_turn() {
+    // rule 9, constructed.
+    let long = payload(40, 0);
+    let mut c = working();
+    c.card.set_chain_turns(true);
+    c.sent(CardEvent::Respond, &long);
+    c.card.request_abort().unwrap();
+    assert_eq!(
+        c.sent(CardEvent::Received(&blk(&[0x00, 0x90, 0x00])), &long),
+        blk(&[0x00, 0xC2, 0x00])
+    );
+}
