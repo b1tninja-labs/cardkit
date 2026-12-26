@@ -16,7 +16,8 @@ use apdu_core::{
     assigned_channel, is_completed,
 };
 
-use crate::{Buffers, Error, Policy, Transmit, exchange};
+use crate::exchange::exchange_noting;
+use crate::{Buffers, Error, Policy, Transmit};
 
 /// A command was refused because its class byte names a channel that is not recorded open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +110,13 @@ impl LogicalChannels {
         }
     }
 
-    /// Takes in the final response to `command`, after any `61xx` and `6Cxx` handling.
+    /// Takes in the response to `command`: its data after any GET RESPONSE, and the status the card
+    /// gave the command itself (`61xx` included, which says the process was completed).
+    ///
+    /// Call it only when the whole command reached the card. A chain or ENVELOPE string that stops
+    /// early reports the status of an earlier piece, and a `62xx` or `63xx` there would be taken for
+    /// the completion of a command that was never sent: [`exchange_tracked`] knows the difference,
+    /// a response from [`exchange`](crate::exchange) or [`t0_driver`](crate::t0_driver) does not say.
     ///
     /// * A completed SELECT opens the channel in its CLA, unless the chaining bit says the command
     ///   is not finished.
@@ -158,16 +165,20 @@ const fn is_select(ins: u8) -> bool {
     matches!(Instruction::from_ins(ins), Some(Instruction::Select))
 }
 
-/// [`exchange`] behind [`LogicalChannels::check`], recording the response.
+/// [`exchange`](crate::exchange) behind [`LogicalChannels::check`], recording what the card answered.
 ///
-/// `out` must take the whole response data: after [`Error::OutputFull`] or any other error nothing
-/// is recorded, although the card may have acted (a card-assigned open needs one byte).
+/// The record takes the status of the command itself: that of the only command, or of the last
+/// piece of a chain or ENVELOPE string. Nothing is recorded when an earlier piece ended the split.
+/// Once that status says the process was completed, a later GET RESPONSE that answers an error or
+/// fails does not undo it (§5.1.3), so the record can change although an [`Error`] is returned.
+/// The number of a card-assigned open is in the response data: after an error, or if `out` cannot
+/// hold it, it is not recorded although the card may have opened the channel.
 ///
-/// Source: ISO/IEC 7816-4:2005 §5.1.1.2; the rest is [`exchange`]'s.
+/// Source: ISO/IEC 7816-4:2005 §5.1.1.2, §5.1.3; the rest is [`exchange`](crate::exchange)'s.
 ///
 /// # Errors
 ///
-/// [`Error::ChannelNotOpen`] with nothing sent, else what [`exchange`] returns.
+/// [`Error::ChannelNotOpen`] with nothing sent, else what [`exchange`](crate::exchange) returns.
 pub fn exchange_tracked<'o, T: Transmit>(
     channels: &mut LogicalChannels,
     transport: &mut T,
@@ -179,7 +190,11 @@ pub fn exchange_tracked<'o, T: Transmit>(
     channels
         .check(command)
         .map_err(|ChannelNotOpen { channel }| Error::ChannelNotOpen { channel })?;
-    let response = exchange(transport, command, policy, buffers, out)?;
-    channels.record(command, &response);
-    Ok(response)
+    let mut answered = None;
+    let result = exchange_noting(transport, command, policy, buffers, out, &mut answered);
+    if let Some(status) = answered {
+        let data = result.as_ref().map_or(&[][..], |response| response.data);
+        channels.record(command, &Response { data, status });
+    }
+    result
 }

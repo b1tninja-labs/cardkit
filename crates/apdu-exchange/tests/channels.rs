@@ -5,7 +5,8 @@ mod common;
 
 use apdu_core::{Command, ManageChannel, Response};
 use apdu_exchange::{
-    Buffers, Capabilities, ChannelNotOpen, Error, LogicalChannels, Policy, exchange_tracked,
+    Buffers, Capabilities, ChannelNotOpen, Error, LogicalChannels, Oversize, Policy,
+    exchange_tracked,
 };
 use common::{Mock, MockError, Reply, h, ok, run};
 
@@ -314,16 +315,104 @@ fn plain_exchange_keeps_no_record_and_sends_any_channel() {
 }
 
 #[test]
-fn the_record_takes_the_status_after_get_response() {
+fn the_record_takes_the_commands_own_status_not_get_responses() {
+    // 61xx says the SELECT was completed; the GET RESPONSE that fails afterwards does not undo it.
     let mut channels = LogicalChannels::new();
     let mut mock = card(&[
         ("01 A4 04 00 01 A0 00", "61 02"),
-        ("01 C0 00 00 02", "6F 00 90 00"),
+        ("01 C0 00 00 02", "6F 00"),
     ]);
     let select = Command::new(0x01, 0xA4, 0x04, 0x00)
         .with_data(&[0xA0])
         .with_le(256);
-    assert_eq!(send(&mut channels, &mut mock, &select), Ok(0x9000));
+    assert_eq!(send(&mut channels, &mut mock, &select), Ok(0x6F00));
+    assert_eq!(open_channels(channels), [0, 1]);
+    mock.done();
+}
+
+#[test]
+fn a_completed_command_is_recorded_even_when_get_response_fails() {
+    let mut channels = LogicalChannels::new();
+    let mut mock = Mock::new(
+        Capabilities::SHORT_APDU,
+        vec![
+            (h("01 A4 04 00 00"), ok(h("61 02"))),
+            (h("01 C0 00 00 02"), Reply::Fail(MockError(3))),
+        ],
+    );
+    let select = Command::new(0x01, 0xA4, 0x04, 0x00).with_le(256);
+    assert_eq!(
+        send(&mut channels, &mut mock, &select),
+        Err(Error::Transport(MockError(3)))
+    );
+    assert_eq!(open_channels(channels), [0, 1]);
+    mock.done();
+}
+
+#[test]
+fn an_assigned_number_fetched_by_get_response_is_recorded() {
+    let mut channels = LogicalChannels::new();
+    let mut mock = card(&[("00 70 00 00 01", "61 01"), ("00 C0 00 00 01", "02 90 00")]);
+    let open = manage(ManageChannel::OpenAssigned, 0x00);
+    assert_eq!(send(&mut channels, &mut mock, &open), Ok(0x9000));
+    assert_eq!(open_channels(channels), [0, 2]);
+    mock.done();
+}
+
+/// A SELECT on channel 1 with eight data bytes, too long for a transport that takes ten in all, so
+/// it is split; the first piece is answered by a warning, which ends the split.
+fn split_stopped_early(policy: &Policy, first_piece: &str) {
+    let mut channels = LogicalChannels::new();
+    let mut mock = Mock::new(
+        Capabilities::SHORT_APDU.with_max_command(10),
+        vec![(h(first_piece), ok(h("63 00")))],
+    );
+    let data = [1, 2, 3, 4, 5, 6, 7, 8];
+    let select = Command::new(0x01, 0xA4, 0x04, 0x00).with_data(&data);
+    let (mut tx, mut rx, mut out) = ([0u8; 32], [0u8; 32], [0u8; 4]);
+    let result = exchange_tracked(
+        &mut channels,
+        &mut mock,
+        &select,
+        policy,
+        Buffers {
+            command: &mut tx,
+            response: &mut rx,
+        },
+        &mut out,
+    )
+    .map(|r| u16::from(r.status));
+    assert_eq!(result, Ok(0x6300));
+    assert_eq!(open_channels(channels), [0]);
+    mock.done();
+}
+
+#[test]
+fn a_chain_that_stops_early_records_nothing() {
+    split_stopped_early(&Policy::DEFAULT, "11 A4 04 00 04 01 02 03 04");
+}
+
+#[test]
+fn an_envelope_string_that_stops_early_records_nothing() {
+    split_stopped_early(
+        &Policy::DEFAULT.with_oversize(Oversize::Envelope),
+        "01 C2 00 00 04 01 A4 04 00",
+    );
+}
+
+#[test]
+fn a_split_whose_last_piece_is_completed_is_recorded() {
+    let mut channels = LogicalChannels::new();
+    let mut mock = Mock::new(
+        Capabilities::SHORT_APDU.with_max_command(10),
+        vec![
+            (h("11 A4 04 00 04 01 02 03 04"), ok(h("90 00"))),
+            (h("01 A4 04 00 04 05 06 07 08"), ok(h("62 83"))),
+        ],
+    );
+    let data = [1, 2, 3, 4, 5, 6, 7, 8];
+    let select = Command::new(0x01, 0xA4, 0x04, 0x00).with_data(&data);
+    assert_eq!(send(&mut channels, &mut mock, &select), Ok(0x6283));
     assert_eq!(open_channels(channels), [0, 1]);
     mock.done();
 }

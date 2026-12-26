@@ -106,6 +106,8 @@ struct Link<'t, 'b, T: Transmit> {
     caps: Capabilities,
     tx: &'b mut [u8],
     rx: &'b mut [u8],
+    /// The status the card gave the command itself, set once its last piece has been answered.
+    answered: &'b mut Option<StatusWord>,
 }
 
 impl<T: Transmit> Link<'_, '_, T> {
@@ -163,6 +165,8 @@ impl<T: Transmit> Link<'_, '_, T> {
                 return Err(Error::RepeatedWrongLe { sw2: exact_le });
             }
         }
+        // The command's own status, before GET RESPONSE can replace it or fail.
+        *self.answered = Some(status);
         sink.push(&self.rx[..data_len])?;
 
         // 61xx: unless the reader already did this, fetch the rest. A status that is not 61xx
@@ -451,6 +455,21 @@ pub fn exchange<'o, T: Transmit>(
     buffers: Buffers<'_>,
     out: &'o mut [u8],
 ) -> Result<Response<'o>, Error<T::Error>> {
+    exchange_noting(transport, command, policy, buffers, out, &mut None)
+}
+
+/// [`exchange`], also setting `answered` to the status the card gave the command itself: that of
+/// the only command, or of the last piece of a chain or ENVELOPE string, after a `6Cxx` resend and
+/// before any GET RESPONSE. It stays `None` when the last piece was not answered, as when an earlier
+/// piece ends the split. It is set even where an error follows.
+pub(crate) fn exchange_noting<'o, T: Transmit>(
+    transport: &mut T,
+    command: &Command<'_>,
+    policy: &Policy,
+    buffers: Buffers<'_>,
+    out: &'o mut [u8],
+    answered: &mut Option<StatusWord>,
+) -> Result<Response<'o>, Error<T::Error>> {
     if !policy.channels.allows(command.cla) {
         let channel = Class::decode(command.cla).channel().unwrap_or(0);
         return Err(Error::LogicalChannelNotAllowed { channel });
@@ -466,6 +485,7 @@ pub fn exchange<'o, T: Transmit>(
         caps,
         tx,
         rx,
+        answered,
     };
     let mut sink = Sink { buf: out, len: 0 };
     let status = match single_form(command, &caps) {
