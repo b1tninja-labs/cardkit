@@ -21,7 +21,8 @@
 //!
 //! * [`parameters_from_atr`] and [`Reader::set_parameters_from_atr`] derive the T=0 / T=1 `SetParameters`
 //!   structure from a parsed ATR and send it unless the reader negotiates by itself. Neither that
-//!   nor the PPS names an `Fi`, `Di` the reader cannot run.
+//!   nor the PPS names an `Fi`, `Di` the reader cannot run. Where the PPS is the host's, that method
+//!   sends `Fd`, `Dd` to a card in negotiable mode and is not for after an agreed PPS.
 //!
 //! [`Reader`] exchanges APDUs at the short and extended APDU levels. A TPDU level reader
 //! ([`ReaderInfo::from_tpdu_configuration`]) is driven for a T=0 card by [`T0Reader`], which maps

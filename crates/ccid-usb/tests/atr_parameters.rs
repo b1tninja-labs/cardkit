@@ -15,8 +15,8 @@ use ccid_proto::{
     ClockStop, ErrorKind, ProtocolParameters, SlotError, SlotStatus, T0Parameters, T1Parameters,
 };
 use ccid_usb::{
-    AtrParametersError, AtrParametersOutcome, Error, FiDiChoice, Reader, parameters_from_atr,
-    select_protocol,
+    AtrParametersError, AtrParametersOutcome, Error, FiDiChoice, PpsOutcome, Reader, ReaderInfo,
+    parameters_from_atr, select_protocol,
 };
 use common::{Script, Step, blob, blob_features_max, blob_with_class, class_with, h};
 
@@ -459,4 +459,60 @@ fn a_card_in_specific_mode_the_reader_cannot_run_is_sent_nothing() {
     }
     // one it can run is sent as it is
     apply(SPECIFIC_T1_ATR, &[], t1_exchange(0, 0x13).into());
+}
+
+/// constructed: a TPDU level reader that leaves the PPS to the host (`dwFeatures` 0001003Eh).
+fn host_pps_info() -> ReaderInfo {
+    ReaderInfo::from_tpdu_configuration(&blob_features_max(0x0001_003E, 271)).unwrap()
+}
+
+#[test]
+fn where_the_pps_is_the_hosts_a_negotiable_card_is_left_at_fd_and_dd() {
+    // TA1 13h, which the reader could run at its default clock, but no PPS has run
+    let mut scratch = [0u8; 300];
+    let script = Script::new(t1_exchange(0, 0x11).into());
+    let mut r = Reader::new(script, host_pps_info(), &mut scratch);
+    let bytes = atr("3B 90 13 01 82");
+    let parsed = Atr::parse(&bytes).unwrap();
+    assert_eq!(
+        r.negotiate_pps_within(&parsed, None, FiDiChoice::Indicated, &[8_000], &[]),
+        Ok(PpsOutcome::BeyondReader)
+    );
+    r.set_parameters_from_atr(&parsed, FiDiChoice::Indicated)
+        .unwrap();
+    r.usb().finish();
+
+    // a card in specific mode already uses TA1, so the reader is told it
+    let mut r = Reader::new(
+        Script::new(t1_exchange(0, 0x13).into()),
+        host_pps_info(),
+        &mut scratch,
+    );
+    let bytes = atr(SPECIFIC_T1_ATR);
+    let parsed = Atr::parse(&bytes).unwrap();
+    r.set_parameters_from_atr(&parsed, FiDiChoice::Indicated)
+        .unwrap();
+    r.usb().finish();
+}
+
+#[test]
+fn a_card_of_4_mhz_is_given_01h_for_fd_and_dd_not_11h() {
+    // constructed: TA1 03h is Fi 372 with f (max.) 4 MHz, Di 4
+    let atr_4mhz = "3B 90 03 01 92";
+    // nothing above Fd, Dd fits 9 600 bps
+    apply(atr_4mhz, &[9_600], t1_exchange(0, 0x01).into());
+    let p = t1(derive(atr_4mhz, 1, FiDiChoice::Default, false).unwrap());
+    assert_eq!(p.findex_dindex, 0x01);
+}
+
+#[test]
+fn the_listed_clocks_limit_what_set_parameters_names() {
+    // TA1 13h: f (max.) 5 MHz; the only listed clock is above it
+    let mut scratch = [0u8; 300];
+    let mut r = reader(&blob(), t1_exchange(0, 0x11).into(), &mut scratch);
+    let bytes = atr("3B 90 13 01 82");
+    let parsed = Atr::parse(&bytes).unwrap();
+    r.set_parameters_from_atr_within(&parsed, FiDiChoice::Indicated, &[8_000], &[])
+        .unwrap();
+    r.usb().finish();
 }

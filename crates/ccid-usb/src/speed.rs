@@ -9,6 +9,16 @@ use crate::ReaderInfo;
 /// `bmFindexDindex` of `Fd` and `Dd`. ISO/IEC 7816-3:2006 §8.3.
 pub(crate) const DEFAULT_FINDEX_DINDEX: u8 = 0x11;
 
+/// `bmFindexDindex` of `Fd` and `Dd` for this card. `TA1` with bits 8 to 5 `0000` is `Fi` 372 with
+/// an `f (max.)` of 4 MHz (ISO/IEC 7816-3:2006 §8.3 Table 7); `11h` would claim 5 MHz for it, so
+/// such a card gets `01h`.
+pub(crate) fn default_findex_dindex(atr: &Atr<'_>) -> u8 {
+    match atr.ta1() {
+        Some(ta1) if ta1 >> 4 == 0 => DEFAULT_FINDEX_DINDEX & 0x0F,
+        _ => DEFAULT_FINDEX_DINDEX,
+    }
+}
+
 /// The lowest clock frequency a card may be given, in kHz. ISO/IEC 7816-3:2006 §5.2.3.
 const MIN_CLOCK_KHZ: u32 = 1_000;
 

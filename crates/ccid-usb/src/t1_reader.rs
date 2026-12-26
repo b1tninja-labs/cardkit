@@ -64,7 +64,7 @@ impl PinEntry {
 /// (CCID 1.1 §7.4).
 ///
 /// Build it after [`Reader::power_on`] (and [`Reader::set_parameters_from_atr`] where the reader
-/// needs it), with the card's T=1 parameters ([`Params::from_atr`]). It holds the sequence
+/// needs it and no PPS was agreed), with the card's T=1 parameters ([`Params::from_atr`]). It holds the sequence
 /// numbers of that card's session, so take the reader back with [`into_reader`](Self::into_reader)
 /// to power the card off, and build a new one for the next Answer-to-Reset. A PPS, where the
 /// reader leaves it to the host, is [`Reader::negotiate_pps`] before wrapping; PIN entry on the

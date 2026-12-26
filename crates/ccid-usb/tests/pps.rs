@@ -400,3 +400,54 @@ fn another_protocol_is_still_asked_for_when_ta1_is_beyond_the_reader() {
         Ok(PpsOutcome::Negotiated { sent, .. }) if sent == t1_parameters(0x11)
     ));
 }
+
+#[test]
+fn a_card_of_4_mhz_keeps_01h_when_only_the_protocol_changes() {
+    // constructed: TA1 03h (f (max.) 4 MHz), T=0 first and T=1; 9 600 bps runs nothing faster
+    let [a, b] = set(1, t1_parameters(0x01));
+    let steps = vec![request("FF 01 FE"), response("FF 01 FE"), a, b];
+    let bytes = h("3B 90 03 80 01 12");
+    let atr = Atr::parse(&bytes).expect("constructed ATR parses");
+    let mut scratch = [0u8; 271];
+    let mut reader = Reader::new(Script::new(steps), info(PLAIN), &mut scratch);
+    let got = reader.negotiate_pps_within(&atr, Some(1), FiDiChoice::Indicated, &[], &[9_600]);
+    reader.into_usb().finish();
+    assert!(matches!(got, Ok(PpsOutcome::Negotiated { .. })));
+}
+
+#[test]
+fn a_refused_set_parameters_after_the_pps_deactivates_the_card() {
+    // constructed: bmCommandStatus 1, bError 0Ah (offset 10, bmFindexDindex), old settings
+    let [sent, _] = set(1, t1_parameters(0x13));
+    let refusal = || Step::In(h("82 07 00 00 00 00 01 40 0A 01 11 10 00 4D 00 20 00"));
+    let off = || {
+        Step::Out(encode_command(&Command {
+            slot: 0,
+            seq: 2,
+            body: CommandBody::IccPowerOff,
+        }))
+    };
+    let run = |gone: Step| {
+        let steps = vec![
+            request("FF 11 13 FD"),
+            response("FF 11 13 FD"),
+            match &sent {
+                Step::Out(bytes) => Step::Out(bytes.clone()),
+                _ => unreachable!(),
+            },
+            refusal(),
+            off(),
+            gone,
+        ];
+        negotiate(info(PLAIN), TA1_T1, None, FiDiChoice::Indicated, steps)
+    };
+    assert!(matches!(
+        run(Step::In(slot_status(0, 2, 0x01, 0x00, 0x00))),
+        Err(Error::ParametersRefused { .. })
+    ));
+    // a deactivation that fails is the failure reported
+    assert!(matches!(
+        run(Step::In(slot_status(0, 2, 0x41, 0xFB, 0x00))),
+        Err(Error::CommandFailed { .. })
+    ));
+}

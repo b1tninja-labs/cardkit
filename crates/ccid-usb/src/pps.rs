@@ -1,11 +1,13 @@
 //! The PPS exchange a TPDU level reader leaves to the host: `apdu_exchange::pps` over
-//! `PC_to_RDR_XfrBlock`, then `PC_to_RDR_SetParameters`.
+//! `PC_to_RDR_XfrBlock`, then `PC_to_RDR_SetParameters`. On such a reader
+//! [`Reader::set_parameters_from_atr`] is for when no PPS was agreed; after one it must not be
+//! called.
 
 use apdu_core::{Atr, FiDi, Pps, PpsError};
 use apdu_exchange::pps::{PpsEvent, PpsExchange, PpsFailure, PpsStep};
 use ccid_proto::{ErrorKind, IccStatus, ProtocolParameters};
 
-use crate::speed::{DEFAULT_FINDEX_DINDEX, non_default_ta1, usable_findex_dindex};
+use crate::speed::{default_findex_dindex, non_default_ta1, usable_findex_dindex};
 use crate::{
     ApduLevel, AtrParametersError, Error, FiDiChoice, Reader, UsbBulk, parameters_from_atr,
 };
@@ -18,12 +20,14 @@ pub enum PpsOutcome {
     LeftToReader,
     /// No PPS is due: the card is in specific mode, or the request would name the first offered
     /// protocol and `Fd`, `Dd`. Nothing was sent; [`Reader::set_parameters_from_atr`] gives the
-    /// reader its parameters. ISO/IEC 7816-3:2006 §6.3.1.
+    /// reader its parameters, `Fd`, `Dd` in negotiable mode whatever its [`FiDiChoice`].
+    /// ISO/IEC 7816-3:2006 §6.3.1.
     NotNeeded,
     /// The reader cannot run the `Fi`, `Di` that `TA1` indicates, nor any faster than `Fd`, `Dd`
     /// that a PPS may propose below them (see [`Reader::negotiate_pps_within`]), and no PPS is
     /// due otherwise, so nothing was sent: the card stays at `Fd`, `Dd`. Give the reader its
-    /// parameters with [`Reader::set_parameters_from_atr`]. ISO/IEC 7816-3:2006 §6.3.1, §9.2.
+    /// parameters with [`Reader::set_parameters_from_atr`], which sends `Fd`, `Dd` here whatever
+    /// its [`FiDiChoice`]. ISO/IEC 7816-3:2006 §6.3.1, §9.2.
     BeyondReader,
     /// The card accepted the PPS and the reader the parameters.
     Negotiated {
@@ -86,11 +90,18 @@ impl<U: UsbBulk> Reader<'_, U> {
     /// one) deactivates the card with `PC_to_RDR_IccPowerOff`, as §9.1 requires, and is
     /// [`Error::Pps`]. Power the card on again to use it.
     ///
+    /// A reader that refuses `SetParameters` after an accepted PPS changes nothing (CCID 1.1
+    /// §6.1.7), while the card has moved to what was agreed (ISO/IEC 7816-3:2006 §6.3.1). The
+    /// card is deactivated in the same way and the refusal returned. §9.1 does not ask for this;
+    /// it is this crate's choice. Any other failure of `SetParameters` (a transport or framing
+    /// error) is returned as it is: power the card off before using it again.
+    ///
     /// # Errors
     ///
     /// [`Error::AtrParameters`] (nothing sent) for a protocol the card or the reader lacks or an
     /// ATR that gives no structure; [`Error::Pps`], or the error of the `IccPowerOff` when that
-    /// fails too; [`Error::ParametersRefused`]; otherwise see [`Error`].
+    /// fails too; [`Error::ParametersRefused`] or [`Error::CommandFailed`] from `SetParameters`
+    /// (the card is then deactivated); otherwise see [`Error`].
     pub fn negotiate_pps_within(
         &mut self,
         atr: &Atr<'_>,
@@ -169,13 +180,20 @@ impl<U: UsbBulk> Reader<'_, U> {
         // PPS1 of an accepted response is the request's or absent, which is Fd and Dd (§9.3)
         let findex_dindex = match pps1 {
             Some(pps1) if negotiated != FiDi::DEFAULT => pps1,
-            _ => DEFAULT_FINDEX_DINDEX,
+            _ => default_findex_dindex(atr),
         };
         match &mut sent {
             ProtocolParameters::T0(p) => p.findex_dindex = findex_dindex,
             ProtocolParameters::T1(p) => p.findex_dindex = findex_dindex,
         }
-        let reported = self.set_parameters(sent)?;
+        let reported = match self.set_parameters(sent) {
+            // the card is at what was agreed and the reader is not
+            Err(refused @ (Error::ParametersRefused { .. } | Error::CommandFailed { .. })) => {
+                self.power_off()?;
+                return Err(refused);
+            }
+            other => other?,
+        };
         Ok(PpsOutcome::Negotiated {
             protocol: t,
             sent,

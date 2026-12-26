@@ -9,7 +9,7 @@ use ccid_proto::{
 };
 
 use crate::queue::InFlight;
-use crate::speed::{DEFAULT_FINDEX_DINDEX, usable_findex_dindex};
+use crate::speed::{default_findex_dindex, non_default_ta1, usable_findex_dindex};
 use crate::{
     ApduLevel, AtrParametersError, Error, FiDiChoice, ReaderInfo, SetupError, SlotEvent,
     SlotTracker, UsbBulk, UsbControl, UsbControlIn, UsbInterrupt, parameters_from_atr,
@@ -121,8 +121,8 @@ pub enum AtrParametersOutcome {
     /// The card is in specific mode (`TA2` present), so it already uses the `Fi`, `Di` of `TA1`,
     /// and the reader cannot run them (see [`Reader::set_parameters_from_atr_within`]). Nothing
     /// was sent: telling the reader other values would not change the card. ISO/IEC 7816-3:2006
-    /// §6.3.1, §8.3 has the interface device then warm reset the card when `can_change_mode` is
-    /// true, and deactivate it when not; neither is done here.
+    /// §8.3 (a note to Figure 15) recommends that the interface device then warm reset the card
+    /// when `can_change_mode` is true, and deactivate it when not; neither is done here.
     BeyondReader {
         /// Bit 8 of `TA2` is 0: the card can leave specific mode. ISO/IEC 7816-3:2006 §8.3.
         can_change_mode: bool,
@@ -408,6 +408,15 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     /// is [`select_protocol`]'s and must be in `dwProtocols`. `bClockStop` is 00h unless
     /// `dwFeatures` has 00000100h.
     ///
+    /// On a TPDU level reader with neither 00000040h nor 00000080h the PPS is the host's, and a
+    /// card in negotiable mode keeps `Fd`, `Dd` until one succeeds (ISO/IEC 7816-3:2006 §6.3.1).
+    /// This method has run none, so there `fi_di` is taken as [`FiDiChoice::Default`]. It is for
+    /// the outcomes [`PpsOutcome::NotNeeded`](crate::PpsOutcome::NotNeeded) and
+    /// [`PpsOutcome::BeyondReader`](crate::PpsOutcome::BeyondReader) of
+    /// [`negotiate_pps`](Self::negotiate_pps), which sets the parameters itself otherwise. Do not
+    /// call it after [`PpsOutcome::Negotiated`](crate::PpsOutcome::Negotiated): it would tell the
+    /// reader `Fd`, `Dd` and the first offered protocol while the card is at what was agreed.
+    ///
     /// `bmFindexDindex` never names a pair the reader cannot run: this is
     /// [`set_parameters_from_atr_within`](Self::set_parameters_from_atr_within) with the clocks
     /// and data rate of the class descriptor.
@@ -432,7 +441,8 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     /// In negotiable mode with [`FiDiChoice::Indicated`], a `TA1` the reader cannot run is
     /// replaced by the fastest pair it can run that a PPS may propose (from `Fd` to `Fi` and
     /// from `Dd` to `Di`, ISO/IEC 7816-3:2006 §9.2), which is what a reader with 00000080h then
-    /// proposes, or by `11h` when there is none. In specific mode nothing can be replaced:
+    /// proposes, or by `Fd`, `Dd` (`11h`, `01h` for a card whose `f (max.)` is 4 MHz) when there
+    /// is none. In specific mode nothing can be replaced:
     /// [`AtrParametersOutcome::BeyondReader`].
     ///
     /// # Errors
@@ -460,17 +470,25 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
                 AtrParametersError::ProtocolNotSupportedByReader { t },
             ));
         }
+        // no PPS has run, and none will unless the host runs it (§6.3.1; CCID 1.1 §5.1)
+        let fi_di = if self.info.level == ApduLevel::Tpdu && !features.auto_pps() {
+            FiDiChoice::Default
+        } else {
+            fi_di
+        };
         let mut sent = parameters_from_atr(atr, t, fi_di, features.clock_stop())
             .map_err(Error::AtrParameters)?;
         let findex_dindex = match &mut sent {
             ProtocolParameters::T0(p) => &mut p.findex_dindex,
             ProtocolParameters::T1(p) => &mut p.findex_dindex,
         };
-        if *findex_dindex != DEFAULT_FINDEX_DINDEX {
+        // a card in specific mode uses TA1 whatever was asked
+        let asked = non_default_ta1(atr)
+            .filter(|_| atr.specific_mode().is_some() || fi_di == FiDiChoice::Indicated);
+        if let Some(ta1) = asked {
             let indicated = atr
                 .fi_di()
                 .map_err(|e| Error::AtrParameters(AtrParametersError::ReservedFiDi(e)))?;
-            let ta1 = *findex_dindex;
             let usable =
                 usable_findex_dindex(&self.info, ta1, indicated, clocks_khz, data_rates_bps);
             match atr.specific_mode() {
@@ -479,7 +497,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
                         can_change_mode: mode.can_change_mode,
                     });
                 }
-                _ => *findex_dindex = usable.unwrap_or(DEFAULT_FINDEX_DINDEX),
+                _ => *findex_dindex = usable.unwrap_or_else(|| default_findex_dindex(atr)),
             }
         }
         let reported = self.set_parameters(sent)?;
