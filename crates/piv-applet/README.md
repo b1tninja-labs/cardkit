@@ -4,9 +4,13 @@ The card side of the PIV Card Application of NIST SP 800-73-5 Part 2: one comman
 `#![no_std]`, no allocation, no keys, `unsafe` forbidden by the workspace lint table. Specified by
 `docs/design/piv-applet.md`; the status of every obligation is in `ROADMAP.md`.
 
-This is rung V1 only: SELECT of the PIV application, and GET DATA for the CHUID and for objects that exist but are
-empty (`53 00`). Every other PIV command is refused with `6A 81`, secure messaging with `68 82`, an unknown
-instruction with `6D 00`. No PIN, no key operation, no GET RESPONSE buffer, no CCID side.
+This is rung V2: SELECT of the PIV application; GET DATA under each object's read rule; VERIFY of the PIV Card
+Application PIN (key reference `80`) with its retry counter and security status; and GET RESPONSE of a response over
+256 bytes. Every other PIV command is refused with `6A 81`, secure messaging with `68 82`, an unknown instruction with
+`6D 00`. No key operation, no PIN change or unblock, no CCID side.
+
+The retry counter lives in the applet value: keep the value for as long as the card is meant to remember it.
+`reset` is a card reset; it clears the security status and keeps the counter.
 
 ## Dependencies
 
@@ -16,9 +20,11 @@ CLA and INS values, the status words). The dev-dependency `apdu-exchange` is the
 
 ## Use
 
+The PIN below is a made-up test value.
+
 ```rust
 use piv_applet::PivApplet;
-let mut applet = PivApplet::new();
+let mut applet = PivApplet::new().with_pin(b"000000", 3).unwrap();
 let mut out = [0u8; piv_applet::MAX_RESPONSE_LEN];
 let n = applet.process(&[0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02, 0x00], &mut out).unwrap();
 // not selected yet: 6A 82

@@ -1,4 +1,4 @@
-# piv-applet: the card side of the PIV application (rung V0 design, rung V1 built)
+# piv-applet: the card side of the PIV application (rung V0 design, rungs V1 and V2 built)
 
 Written 2026-12-15. Source of the idea: `tpmkit/docs/notes/virtual-smartcard.md` (a research note outside this
 repository, ladder rungs V0 and V1) and `tpmkit/docs/notes/shared-signing-interface.md`. Nothing about a TPM is stated
@@ -11,9 +11,10 @@ APDU out**, no I/O, no allocation, `#![no_std]`, `unsafe` forbidden. The crate i
 to the host: the same wire bytes, the other direction. It owns no transport and no clock, and in the finished design
 it holds no key: private-key work goes through a `KeyBackend` trait (section 5) that the applet only calls.
 
-Rung V1 builds the skeleton: SELECT of the PIV application and GET DATA of the CHUID and of objects that exist but
-are empty. Every other command is refused. VERIFY and the retry counter are V2; the key operations are V3; a
-`ccid-device` crate and any reader the OS can see are later rungs and not part of this crate.
+Rung V1 built the skeleton: SELECT of the PIV application and GET DATA of the CHUID and of objects that exist but
+are empty. Rung V2 (section 4.1) adds VERIFY of the PIV Card Application PIN with its retry counter and security
+status, GET DATA under the object's read rule, and GET RESPONSE of a response over 256 bytes. The key operations are
+V3; a `ccid-device` crate and any reader the OS can see are later rungs and not part of this crate.
 
 ## 2. What it reuses
 
@@ -33,35 +34,74 @@ Checked on 2026-12-15 by reading `crates/apdu-core/src`, and again on 2026-12-25
   minimum, `Response::encode_into(data, status, out) -> Result<usize, Error>`, in `apdu-core` (the right crate: it is
   PIV-free framing and `apdu-core` already says `Response` is "data followed by SW1 SW2"). Its row and test are in
   `crates/apdu-core/ROADMAP.md`.
-* **Still absent, deliberately:** building responses larger than 256 bytes and answering GET RESPONSE from a pending
-  buffer. That needs state (the bytes not yet delivered) and belongs to the applet in rung V2, where it is the `61 xx`
-  path. V1 avoids it: a configured object value is limited to 250 bytes so every response is one short APDU
-  (`MAX_OBJECT_VALUE_LEN`, `MAX_RESPONSE_LEN`). Extended-length responses are not built either.
+* **Responses larger than 256 bytes** are built by the applet, not by `apdu-core`: it needs state (the bytes not yet
+  delivered). V1 avoided it with a 250-byte limit; V2 has the `61 xx` path (section 4.1). The pending response is not a
+  copy: it is the `53` header and a borrow of the caller's value with an offset, so there is no buffer and no
+  allocation. A response computed on the card (a V3 signature) has no such value to borrow and will need storage.
+  Extended-length responses are still not built.
 * **Added by `main`, and not used by the applet:** a BER-TLV reader (`tlv_objects`; it reads and does not build, so the
   applet still writes `53 L value` and reads the tag list itself), the structure of the class byte (`Class`), the
   interindustry instruction names (`Instruction`, `ins_kind`), the named ISO status words (`Specific`, including `6881`,
   `6882` and `6884`), and the builders of GET RESPONSE and ENVELOPE and the T=1 block framing. `Response::encode_into`
   is still the only writer of a response APDU. `piv-model` still has no TLV codec.
 
-## 4. The V1 behaviour and where each word comes from
+## 4. The behaviour and where each word comes from
+
+The table is the V1 design as V2 left it; section 4.1 is what V2 added.
 
 | Command | Behaviour | Status word and source |
 |---|---|---|
 | SELECT (`00 A4 04 00`, AID) | full or right-truncated AID selects; response is the application property template `61 { 4F AID, 79 { 4F RID } }`, also to a SELECT without Le | `90 00`; any other AID: `6A 82`, selection unchanged (Part 2 §3.1.1). The RID inside `79` is **unverified** (Table 4 says "See Sec. 2.2, Part 1"; ISO/IEC 7816-4:2005 §5.2.4.2 and §8.2.1.2 allow either). Data without Le is **open**: ISO/IEC 7816-4:2005 §7.1.1 says the response data field shall be absent |
-| GET DATA (`00 CB 3F FF`, `5C L tag`) | CHUID: `53 L value`; an object declared empty: `53 00`; a held object that needs the PIN: refused | `90 00`; not held: `6A 82`; read rule not Always: `69 82` (Part 2 §3.1.2 table) |
+| GET DATA (`00 CB 3F FF`, `5C L tag`) | an object with a value: `53 L value`; an object declared empty: `53 00`; a read rule the security status does not satisfy: refused | `90 00`, or `61 xx` (section 4.1); not held: `6A 82`; rule not satisfied: `69 82` (Part 2 §3.1.2 table) |
 | GET DATA, malformed | wrong P1 P2 `6A 86`, bad tag list `6A 80` | Part 1 Table 7; **not in** the GET DATA table of Part 2 §3.1.2, so open |
-| VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE ASYMMETRIC KEY PAIR | refused | `6A 81` (in the tables of §3.2.1 to §3.2.3, §3.3.1, §3.3.2; **not in** the §3.2.4 table, so open) |
+| CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE ASYMMETRIC KEY PAIR | refused | `6A 81` (in the tables of §3.2.1 to §3.2.3, §3.3.1, §3.3.2; **not in** the §3.2.4 table, so open) |
 | CLA `0C` or `1C` | refused | `68 82` (Part 2 §4.2.7) |
-| any INS that is not one of the eight | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
+| any INS that is not one of the eight, nor GET RESPONSE `C0` | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
 | CLA the command does not allow | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading, and **open**: §5.1.1.1 gives `68 84` for chaining that is not supported) |
 | APDU matching no case | refused | `67 00` (ISO/IEC 7816-3:2006 §12.2.1) |
 | Le smaller than the data | `6C xx` with the exact length | ISO/IEC 7816-3:2006 §12.2.1 (the card should not use it in cases 1 and 3); ISO/IEC 7816-4:2005 §5.1.3; SP 800-73-5 Part 2 gives Le `00` for SELECT and GET DATA |
-| GET DATA to an unselected card | `6A 82` (the other PIV commands answer `6A 81`, an unknown INS `6D 00`, whatever the selection) | **unverified**: neither Part 2 nor ISO/IEC 7816-4:2005 gives a word; both say an application is selected after reset (§2.3.1, §7.1) |
+| GET DATA to an unselected card | `6A 82` (VERIFY and the other PIV commands answer `6A 81`, an unknown INS `6D 00`) | **unverified**: neither Part 2 nor ISO/IEC 7816-4:2005 gives a word; both say an application is selected after reset (§2.3.1, §7.1) |
 
 Rules of the crate (not of the standard): the output buffer is the caller's (`MAX_RESPONSE_LEN` bytes always
 suffice, a smaller one is `BufferTooSmall`, never a panic); a refusal is a response, not a Rust error; the CHUID
 content is not interpreted (a real CHUID has FASC-N, GUID and a signature, Part 1 §3.1.2, and is supplied by the
 caller).
+
+### 4.1 V2: VERIFY, security status, GET RESPONSE
+
+| Case | Behaviour | Source |
+|---|---|---|
+| VERIFY `00 20 00 80 08` padded PIN, right | status TRUE, counter back to the retry value, `90 00` | Part 2 §3.2.1.1 |
+| the same, wrong | status FALSE, counter down by one, `63 CX` | Part 2 §3.2.1.1 |
+| counter 0, data present | `69 83`, nothing compared or changed | Part 2 §3.2.1 |
+| data not in the §2.4.3 form | `6A 80`, nothing changed (the standard also allows `63 CX`; footnote 8 recommends not comparing) | Part 2 §3.2.1.1 |
+| P1 `00`, no data | `90 00` if verified, else `63 CX`; a blocked PIN gives `63 C0`, because `69 83` is stated only for a command with data | Part 2 §3.2.1; **open** for the blocked case |
+| P1 `FF`, no data | status FALSE, counter unchanged, `90 00` | Part 2 §3.2.1 |
+| P1 `FF` with data | `6A 80`, nothing changed | **open**: not stated |
+| P1 neither `00` nor `FF` | `6A 86` | Part 2 §3.2.1 |
+| any key reference but `80` | `6A 88` | Part 2 §3.2.1: without the Discovery Object no other reference can be verified |
+| no PIN configured | `6A 88` | crate rule, **open** |
+| not selected | `6A 81` | **open**: no word found; `6A 81` is in the VERIFY table |
+| CLA `10` | `68 84` | Part 2 Table 2 footnote 2 (chaining only needed for OCC); ISO/IEC 7816-4:2005 §5.1.1.1. `68 84` is **not in** the VERIFY table |
+| GET DATA, read rule "PIN" or "PIN or OCC" | served only while the status is TRUE | Part 1 §3.5 Table 2; Part 2 §2.4 |
+| response data over 256 bytes, or more than Le of a long one | the first part and `61 xx`; `xx` is `00` while 256 or more remain | Part 2 §3.1.2; ISO/IEC 7816-4:2005 §5.1.3; Part 2 Appendix A.6 |
+| GET RESPONSE `00 C0 00 00 Le` | the next part, at most Le and 256 | ISO/IEC 7816-4:2005 §7.6.1 |
+| GET RESPONSE: P1 P2 not `0000`; data or no Le; nothing pending | `6A 86`; `67 00`; `69 85` (the pending response is kept by the first two) | §7.6.1 Table 81 for the first two; `69 85` is **open** |
+| any other command, or a reset | the pending response is discarded | ISO/IEC 7816-4:2005 §5.1.3 ("before issuing any other command") |
+
+Security status (Part 2 §2.4.2): the PIV PIN's indicator is an application indicator. It is FALSE after a reset, is
+left alone by a SELECT of PIV or of an AID the card does not have (§3.1.1), and would be cleared by selecting another
+application, which this card does not have.
+
+Crate rules of V2, not of the standard: one number is both the initial and the reset retry value (the standard names
+two, each 10 or less); the counter lives in the applet value and is not persisted; `process` that returns
+`BufferTooSmall` changes nothing, the counter included; `PivApplet` is no longer `Copy`, so the counter is not
+snapshotted by accident, and its `Debug` omits the PIN.
+
+Where this design and the standard differed, the standard is followed: V1 answered `6D 00` to `C0`, which Part 2 uses
+(§3.1.2 footnote 5), and V2 answers it; the VERIFY syntax lists CLA `10`, which this applet refuses with `68 84`
+because it has no OCC. CHANGE REFERENCE DATA and RESET
+RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
 
 ## 5. The `KeyBackend` seam (a sketch; nothing is built in V1)
 
@@ -110,6 +150,9 @@ with that date, on 2026-12-25:
 * ITU-T X.690 (02/2021) §8.1.3.3 to §8.1.3.5 and §10.1, on 2026-12-25: `81 L` is the long form for 128 to 255. Erratum 1
   is a separate text and was not applied. SP 800-73-5 names ISO/IEC 8825-1:2002 and 2015; neither was read. A
   certificate object over 255 bytes needs `82 HH LL`; not built.
+* For V2, on 2026-12-25: SP 800-73-5 Part 2 §2.4, §2.5, §3 (Table 2), §3.2.1 to §3.2.1.3, §4.2.6, Appendix A.4.1 and
+  the VERIFY retry query of A.6; Part 1 §3.3.2, §3.5 (Table 2, extracted with its rows split; the rules are taken
+  from `piv-model`), §5.1 and §5.6; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3 and §7.6.1; ISO/IEC 7816-3:2006 §12.2.1.
 * Not read: SP 800-76 (the CHUID signature and the BIT group); SP 800-78-5 for algorithms (V3).
 * The response tables of Part 2 §3.1.2 and §3.2.4 were first extracted with their SW1 and SW2 cells shifted between
   rows; the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns (§3.2.4 read cleanly since).
@@ -132,6 +175,6 @@ None of them is needed by V1. The note's own list, recorded here so that the des
 
 ## 8. What this design does not settle
 
-Persistence of objects across power cycles; PUT DATA and the object store; GET RESPONSE and extended-length
-responses; GENERAL AUTHENTICATE chaining and the roll-back rule of §3.2.4; secure messaging; the contactless
+Persistence of objects and of the retry counter across power cycles; PUT DATA and the object store; CHANGE REFERENCE
+DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; GENERAL AUTHENTICATE chaining and the roll-back rule of §3.2.4; secure messaging; the contactless
 interface; the Discovery Object. Each is a later row, not a gap in V1.
