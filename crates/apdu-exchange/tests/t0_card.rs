@@ -11,6 +11,7 @@ use apdu_exchange::t0_card::{
     CardError, CardEvent, CardStep, MAX_COMMAND_LEN, T0Card, TX_LEN, Transfer,
 };
 use apdu_exchange::t0_driver::{GetResponseLe, T0Driver, T0Options};
+use apdu_exchange::{GetResponseCla, Policy};
 
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
@@ -268,22 +269,6 @@ fn case_2_with_fewer_bytes_is_6cxx_and_the_reissue_does_not_run_again() {
 }
 
 #[test]
-fn case_2_reissued_with_less_than_na_leaves_the_rest_to_get_response() {
-    let data = pattern(100);
-    let mut rig = Rig::new();
-    rig.header([0x00, 0xB0, 0x00, 0x00, 0], Transfer::Outgoing);
-    assert_eq!(rig.respond(&data, 0x9000), [0x6C, 100]);
-    assert_eq!(
-        rig.fetch([0x00, 0xB0, 0x00, 0x00, 60]),
-        outgoing(0xB0, &data[..60], 0x6128)
-    );
-    assert_eq!(
-        rig.fetch(get_response(0x00, 40)),
-        outgoing(0xC0, &data[60..], 0x9000)
-    );
-}
-
-#[test]
 fn case_2_with_more_than_ne_bytes_sends_ne_and_61xx() {
     let data = pattern(20);
     let mut rig = Rig::new();
@@ -308,18 +293,11 @@ fn a_status_alone_ends_case_2_as_it_is() {
 #[test]
 fn another_command_drops_the_held_data() {
     let data = pattern(16);
-    // Another INS; another CLA on GET RESPONSE.
-    for header in [[0x00, 0x20, 0x00, 0x80, 0], get_response(0x10, 16)] {
-        let mut rig = Rig::new();
-        rig.case_4(&data, 0x9000);
-        let step = rig.chars(&header);
-        if header[1] == 0xC0 {
-            assert_eq!(rig.command_apdu(step), header);
-        } else {
-            assert_eq!(step, CardStep::Header(header));
-        }
-        assert_eq!(rig.card.held_len(), 0);
-    }
+    let mut rig = Rig::new();
+    rig.case_4(&data, 0x9000);
+    let header = [0x00, 0x20, 0x00, 0x80, 0];
+    assert_eq!(rig.chars(&header), CardStep::Header(header));
+    assert_eq!(rig.card.held_len(), 0);
     // A different header does not fetch what a 6Cxx held either.
     let mut rig = Rig::new();
     rig.header([0x00, 0xB0, 0x00, 0x00, 0], Transfer::Outgoing);
@@ -327,6 +305,113 @@ fn another_command_drops_the_held_data() {
     let other = [0x00, 0xB0, 0x00, 0x01, 16];
     assert_eq!(rig.chars(&other), CardStep::Header(other));
     assert_eq!(rig.card.held_len(), 0);
+}
+
+/// ISO/IEC 7816-3:2006 §12.2.3 case 2S.3: "the same command TPDU with P3 = SW2", and nothing else.
+#[test]
+fn only_the_same_header_with_p3_sw2_is_a_reissue() {
+    let value = pattern(100);
+    for other in [
+        [0x00, 0xCB, 0x3F, 0xFF, 5],
+        [0x00, 0xCB, 0x3F, 0xFF, 101],
+        [0x00, 0xCB, 0x3F, 0xFF, 0],
+    ] {
+        let mut rig = Rig::new();
+        rig.header([0x00, 0xCB, 0x3F, 0xFF, 0], Transfer::Outgoing);
+        assert_eq!(rig.respond(&value, 0x9000), [0x6C, 100]);
+        assert_eq!(rig.chars(&other), CardStep::Header(other), "{other:02X?}");
+        assert_eq!(rig.card.held_len(), 0);
+    }
+}
+
+#[test]
+fn after_a_drop_get_response_does_not_reach_the_application_until_a_command_has() {
+    let data = pattern(16);
+    let refused = [0x69, 0x85];
+    let drops: [&[u8; 5]; 5] = [
+        &[0xFF, 0x20, 0, 0, 0],
+        &[0x00, 0x60, 0, 0, 0],
+        &[0x00, 0xEE, 0, 0, 0],
+        &[0x01, 0xC0, 0, 0, 16],
+        &[0x10, 0xC0, 0, 0, 16],
+    ];
+    for drop in drops {
+        let mut rig = Rig::new();
+        rig.case_4(&data, 0x6110);
+        match rig.chars(drop) {
+            CardStep::Header(_) => {
+                let step = rig.step(CardEvent::Refuse(StatusWord(0x6D00))).unwrap();
+                rig.sent(step);
+            }
+            step => {
+                rig.sent(step);
+            }
+        }
+        // `fetch` expects a Send: no Command reaches the application. It stays so.
+        for _ in 0..2 {
+            assert_eq!(rig.fetch(get_response(0x00, 16)), refused, "{drop:02X?}");
+        }
+        // A command the application gets ends it: here one without data, then one with.
+        for p3 in [0, 1] {
+            let step = rig.header([0x00, 0x20, 0, 0x80, p3], Transfer::Incoming);
+            if p3 == 1 {
+                rig.sent(step);
+                rig.chars(&[0]);
+            }
+            rig.respond(&[], 0x9000);
+            let again = get_response(0x00, 16);
+            let step = rig.chars(&again);
+            assert_eq!(rig.command_apdu(step), again);
+            rig.respond(&[], 0x6985);
+            // Drop again for the second round.
+            rig.case_4(&data, 0x9000);
+            assert_eq!(rig.fetch([0xFF, 0, 0, 0, 0]), [0x6E, 0x00]);
+            assert_eq!(rig.fetch(get_response(0x00, 16)), refused);
+        }
+    }
+}
+
+/// A command with data still on its way has not reached the application.
+#[test]
+fn a_drop_is_remembered_until_the_command_is_complete() {
+    let mut rig = Rig::new();
+    rig.case_4(&[1, 2], 0x9000);
+    let step = rig.header([0x00, 0x20, 0, 0x80, 1], Transfer::Incoming);
+    rig.sent(step);
+    rig.card.reset();
+    let step = rig.chars(&get_response(0x00, 2));
+    assert_eq!(rig.command_apdu(step), get_response(0x00, 2));
+}
+
+/// GET RESPONSE has the CLA of its command (ISO/IEC 7816-4:2005 §5.1.3): a driver told to use a fixed class
+/// after a command with another one gets nothing, and the application's GET RESPONSE is not run either.
+#[test]
+fn a_fixed_get_response_class_other_than_the_commands_fetches_nothing() {
+    let data = pattern(3);
+    for (get_response_cla, want) in [
+        (GetResponseCla::FollowCommand, (data.clone(), 0x9000)),
+        (GetResponseCla::Fixed(0x00), (vec![], 0x6985)),
+    ] {
+        let options = T0Options::DEFAULT.with_policy(Policy {
+            get_response_cla,
+            ..Policy::DEFAULT
+        });
+        let mut rig = Rig::new();
+        let mut calls = 0;
+        let got = through_the_driver(
+            &mut rig,
+            Command::new(0x0C, 0xCB, 0x3F, 0xFF)
+                .with_data(&[1])
+                .with_le(256),
+            options,
+            Transfer::IncomingThenOutgoing,
+            &mut |_| {
+                calls += 1;
+                apdu(&data, 0x9000)
+            },
+        );
+        assert_eq!((got, calls), (want, 1));
+    }
 }
 
 #[test]

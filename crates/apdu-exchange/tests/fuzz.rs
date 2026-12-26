@@ -373,11 +373,7 @@ fn t0_card_survives_arbitrary_events_and_buffers() {
             } else {
                 261
             };
-            tx.fill(0xEE);
-            command.fill(0xEE);
             let step = card.step(event, &response, &mut tx[..tx_len], &mut command[..room]);
-            assert!(tx[tx_len..].iter().all(|&b| b == 0xEE), "seed {seed}");
-            assert!(command[room..].iter().all(|&b| b == 0xEE), "seed {seed}");
             match step {
                 Ok(CardStep::Send { len }) => {
                     assert!(len <= tx_len, "seed {seed}");

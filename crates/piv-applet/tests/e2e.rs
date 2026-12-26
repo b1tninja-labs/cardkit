@@ -217,8 +217,8 @@ struct T0Line {
     /// Send a NULL byte before answering each command.
     null: bool,
     nulls: usize,
-    /// The command headers the card saw.
-    headers: Vec<[u8; 5]>,
+    /// The header of every TPDU the reader sent.
+    tpdus: Vec<Vec<u8>>,
 }
 
 impl T0Line {
@@ -229,7 +229,7 @@ impl T0Line {
             response: Vec::new(),
             null,
             nulls: 0,
-            headers: Vec::new(),
+            tpdus: Vec::new(),
         }
     }
 
@@ -258,15 +258,8 @@ impl T0Line {
                     self.nulls += 1;
                     T0Event::Respond
                 }
-                T0Step::Header(header) => {
-                    self.headers.push(header);
-                    T0Event::Transfer(piv_transfer(header[1]))
-                }
+                T0Step::Header(header) => T0Event::Transfer(piv_transfer(header[1])),
                 T0Step::Command { len } => {
-                    if self.command[1] == 0xC0 {
-                        // GET RESPONSE that the card holds nothing for: no Header step.
-                        self.headers.push(self.command[..5].try_into().unwrap());
-                    }
                     self.response = answer(applet, processed, &self.command[..len]);
                     if self.null {
                         T0Event::Null
@@ -299,6 +292,7 @@ impl T0Line {
             _ => Tpdu::incoming(cla, ins, p1, p2, data.get(5..).unwrap_or_default()),
         }
         .unwrap();
+        self.tpdus.push(tpdu.header().to_vec());
         let mut engine = T0Engine::new();
         let (mut tx, mut out) = ([0; 260], [0; 256]);
         let mut from_card = VecDeque::new();
@@ -1067,9 +1061,10 @@ fn a_tpdu_t0_reader_completes_the_flow() {
     assert_eq!(get_responses(&bench.processed), 13);
     let line = t0_line(&bench);
     assert_eq!(line.card.held_len(), 0);
-    // Every TPDU the card saw a header of was one of the applet's commands: the GET RESPONSE that fetches
-    // what the card holds after a command with data raises no step.
-    assert_eq!(line.headers.len(), bench.processed.len());
+    // The reader sent one GET RESPONSE more for each of the eleven commands with data that were answered with
+    // data (SELECT, three GET DATA, seven GENERAL AUTHENTICATE): the card answers that one from what it holds.
+    assert_eq!(line.tpdus.len(), bench.processed.len() + 11);
+    assert_eq!(get_responses(&line.tpdus), 13 + 11);
 }
 
 #[test]
@@ -1099,4 +1094,51 @@ fn a_t0_select_is_two_tpdus() {
     // The applet saw the SELECT alone, with the Le the card supplies.
     command.push(0x00);
     assert_eq!(processed, [command]);
+}
+
+/// The card holds the first 256 bytes of a long object and then meets a header the applet never sees. The
+/// held bytes are dropped, and GET RESPONSE must not go on to the applet's next part as if they had been read.
+#[test]
+fn a_dropped_part_of_an_object_is_never_replaced_by_the_next_one() {
+    let values = Values::new();
+    let objects = values.objects();
+    for between in [
+        [0xFF, 0x20, 0x00, 0x00, 0x00],
+        [0x00, 0x60, 0x00, 0x00, 0x00],
+        [0x01, 0xC0, 0x00, 0x00, 0x00],
+        [0x10, 0xC0, 0x00, 0x00, 0x00],
+    ] {
+        let mut applet = applet(&values, &objects);
+        let mut processed = Vec::new();
+        let mut line = T0Line::new(false);
+        let mut select = vec![0x00, 0xA4, 0x04, 0x00, 11];
+        select.extend_from_slice(&PIV_AID);
+        line.tpdu(&select, &mut applet, &mut processed);
+        let mut verify = vec![0x00, 0x20, 0x00, 0x80, 8];
+        verify.extend_from_slice(&padded(PIN));
+        assert_eq!(
+            line.tpdu(&verify, &mut applet, &mut processed),
+            [0x90, 0x00]
+        );
+        let mut get = vec![0x00, 0xCB, 0x3F, 0xFF, 5];
+        get.extend(tag_list(DataObject::PivAuthCert));
+        assert_eq!(line.tpdu(&get, &mut applet, &mut processed), [0x61, 0x00]);
+        let seen = processed.len();
+
+        let mut header = |line: &mut T0Line, header: [u8; 5]| -> Vec<u8> {
+            header
+                .iter()
+                .flat_map(|&b| line.character(b, &mut applet, &mut processed))
+                .collect()
+        };
+        header(&mut line, between);
+        let after = header(&mut line, [0x00, 0xC0, 0x00, 0x00, 0x00]);
+        assert_eq!(
+            after,
+            [0x69, 0x85],
+            "after {between:02X?}: {} bytes",
+            after.len()
+        );
+        assert_eq!(processed.len(), seen, "after {between:02X?}");
+    }
 }

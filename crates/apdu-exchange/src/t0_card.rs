@@ -39,9 +39,19 @@
 //!
 //! While data is held, GET RESPONSE with the CLA of the command it came from is served here, `P3` below what is
 //! left getting that many bytes and `61xx`, `P3` above it `6Cxx`; P1 P2 other than `0000` get `6A86` and the data
-//! stays. Any other header drops the data and is a new command. With nothing held, GET RESPONSE goes to the
-//! application like any command that fetches data, so an application that divides a long response itself
-//! (`61xx` as its own status) is asked for the rest.
+//! stays. Data held for a `6Cxx` is fetched only by the same header with `P3 = SW2` (§12.2.3 case 2S.3). Any
+//! other header drops the data and is a new command. With nothing held, GET RESPONSE goes to the application
+//! like any command that fetches data, so an application that divides a long response itself (`61xx` as its own
+//! status) is asked for the rest.
+//!
+//! An application that said `61xx` counts the bytes it handed over as delivered. So once held bytes are dropped,
+//! the card answers every GET RESPONSE `6985` itself until a command has reached the application, which gives up
+//! its own remainder then: the header that dropped them may be one it never sees (CLA `FF`, INS `6X` or `9X`,
+//! [`CardEvent::Refuse`]).
+//!
+//! GET RESPONSE has the CLA of its command (ISO/IEC 7816-4:2005 §5.1.3). One with another CLA, such as the
+//! fixed class of [`GetResponseCla::Fixed`](crate::GetResponseCla::Fixed) after a command with another, is such
+//! another header: it drops the data and gets `6985`.
 //!
 //! # Not built
 //!
@@ -82,6 +92,10 @@ const INS_NOT_SUPPORTED: StatusWord = StatusWord(0x6D00);
 ///
 /// Source: ISO/IEC 7816-4:2005 §7.6.1, Table 81 (`0000`; `6A86` among its status words), §5.1.3, Table 6.
 const INCORRECT_P1_P2: StatusWord = StatusWord(0x6A86);
+/// `69 85`: the answer to GET RESPONSE after held bytes were dropped.
+///
+/// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 6 (conditions of use not satisfied). Its use here is this crate's.
+const CONDITIONS_NOT_SATISFIED: StatusWord = StatusWord(0x6985);
 
 /// Which way the data bytes of a command go. See the [module documentation](self).
 ///
@@ -206,8 +220,8 @@ enum Phase {
 enum Retrieval {
     /// GET RESPONSE with this CLA.
     GetResponse { cla: u8 },
-    /// The command that was answered `6Cxx`, again: this CLA, INS, P1, P2.
-    Reissue([u8; 4]),
+    /// The command that was answered `6Cxx`, again: the same header with `P3 = SW2`.
+    Reissue([u8; HEADER_LEN]),
 }
 
 /// Response data the interface device has yet to fetch.
@@ -225,6 +239,8 @@ pub struct T0Card {
     phase: Phase,
     header: [u8; HEADER_LEN],
     held: Option<Held>,
+    /// Held bytes were dropped unfetched and the application has had no command since.
+    dropped: bool,
 }
 
 impl Default for T0Card {
@@ -241,6 +257,7 @@ impl T0Card {
             phase: Phase::Header(0),
             header: [0; HEADER_LEN],
             held: None,
+            dropped: false,
         }
     }
 
@@ -333,7 +350,7 @@ impl T0Card {
         if let Some(held) = self.held {
             let fetch = match held.by {
                 Retrieval::GetResponse { cla: of } => ins == GET_RESPONSE_INS && cla == of,
-                Retrieval::Reissue(of) => [cla, ins, p1, p2] == of,
+                Retrieval::Reissue(of) => header == of,
             };
             if fetch {
                 let step = if matches!(held.by, Retrieval::GetResponse { .. }) && (p1, p2) != (0, 0)
@@ -347,13 +364,22 @@ impl T0Card {
                 return Ok(step);
             }
         }
+        // Any other header gives up what is held. The application may still count the lost bytes as delivered.
+        let dropped = self.dropped || self.held_len() > 0;
         if cla == 0xFF || matches!(ins >> 4, 0x6 | 0x9) {
             let sw = if cla == 0xFF {
                 CLA_NOT_SUPPORTED
             } else {
                 INS_NOT_SUPPORTED
             };
-            return self.status(sw, tx);
+            let step = self.status(sw, tx)?;
+            self.dropped = dropped;
+            return Ok(step);
+        }
+        if ins == GET_RESPONSE_INS && dropped {
+            let step = self.status(CONDITIONS_NOT_SATISFIED, tx)?;
+            self.dropped = true;
+            return Ok(step);
         }
         if ins == GET_RESPONSE_INS && command.len() < HEADER_LEN {
             return Err(CardError::CommandBufferTooSmall {
@@ -363,6 +389,7 @@ impl T0Card {
         }
         self.header = header;
         self.held = None;
+        self.dropped = dropped;
         self.phase = Phase::Classify;
         if ins == GET_RESPONSE_INS {
             return self.transfer(Transfer::Outgoing, tx, command);
@@ -403,6 +430,7 @@ impl T0Card {
                 outgoing,
                 case_4: false,
             };
+            self.dropped = false;
             return Ok(CardStep::Command { len });
         }
         room(tx, 1)?[0] = self.header[1];
@@ -439,6 +467,7 @@ impl T0Card {
             outgoing: false,
             case_4: with_le,
         };
+        self.dropped = false;
         Ok(CardStep::Command { len: needed })
     }
 
@@ -483,11 +512,12 @@ impl T0Card {
             step
         } else if data.len() < ne(p3) {
             // Case 2S.3: the data waits for the same command with P3 = Na.
+            let sw = wrong_le(data.len());
             let held = Held {
-                by: Retrieval::Reissue([cla, ins, p1, p2]),
+                by: Retrieval::Reissue([cla, ins, p1, p2, sw.sw2()]),
                 ..held
             };
-            let step = send_status(wrong_le(data.len()), tx)?;
+            let step = send_status(sw, tx)?;
             self.held = Some(held);
             step
         } else {
@@ -525,11 +555,8 @@ impl T0Card {
         out[0] = ins;
         out[1..=n].copy_from_slice(&response[held.sent..held.sent + n]);
         out[n + 1..].copy_from_slice(&[sw.sw1(), sw.sw2()]);
+        // A reissue has `P3 = Na`, so only GET RESPONSE can leave a rest.
         self.held = (left > n).then_some(Held {
-            by: match held.by {
-                Retrieval::Reissue([cla, ..]) => Retrieval::GetResponse { cla },
-                by @ Retrieval::GetResponse { .. } => by,
-            },
             sent: held.sent + n,
             ..held
         });
