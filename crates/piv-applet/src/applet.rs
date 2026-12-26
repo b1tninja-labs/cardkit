@@ -12,6 +12,7 @@ use crate::backend::{KeyBackend, NoKeys};
 use crate::keys::{Chain, MAX_CHAINED_DATA_LEN, MAX_COMPUTED_LEN};
 use crate::pending::{MAX_HEADER_LEN, MAX_RESPONSE_DATA_LEN, Pending};
 use crate::pin::{Pin, PinConfigError};
+use crate::wipe::wipe;
 
 /// The longest value a configured object may have, 65,535 bytes: the longest that this applet's `53 82 HH LL`
 /// header can state. A response over 256 data bytes is delivered by `61 xx` and GET RESPONSE.
@@ -281,15 +282,15 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
 
     /// Returns to the state after a card reset: nothing selected, the PIN not verified, no response pending, no
     /// chain begun. The retry counter is kept.
-    pub const fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.state.selected = false;
         self.state.security.pin_verified = false;
         self.state.security.pin_fresh = false;
         self.state.security.admin_authenticated = false;
         self.state.pending = None;
         self.state.chain = None;
-        self.computed = [0; MAX_COMPUTED_LEN];
-        self.chain_data = [0; MAX_CHAINED_DATA_LEN];
+        wipe(&mut self.computed);
+        wipe(&mut self.chain_data);
     }
 
     /// Answers one command APDU. The response APDU, data then `SW1 SW2`, is written to the start of `out`
@@ -312,10 +313,10 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         } else {
             // What is no longer awaited is not kept.
             if !self.state.pending.is_some_and(|p| p.is_computed()) {
-                self.computed.fill(0);
+                wipe(&mut self.computed);
             }
             if self.state.chain.is_none() {
-                self.chain_data.fill(0);
+                wipe(&mut self.chain_data);
             }
         }
         result

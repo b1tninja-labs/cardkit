@@ -178,7 +178,7 @@ fn an_rsa_signature_is_chained_in_and_read_out_with_get_response() {
 #[test]
 fn an_ecdsa_signature_of_a_hash() {
     for (p1, hash, signature, algorithm) in [
-        (0x11, 32, 104, AlgorithmId::EccP256),
+        (0x11, 32, 72, AlgorithmId::EccP256),
         (0x14, 48, 104, AlgorithmId::EccP384),
     ] {
         let mut c = verified();
@@ -367,7 +367,7 @@ fn interrupted(between: impl FnOnce(&mut Card<'_, Mock>)) -> (Vec<u8>, usize) {
 #[test]
 fn an_uninterrupted_chain_is_one_command() {
     let (answer, calls) = interrupted(|_| {});
-    assert_eq!(answer[..2], [0x7C, 0x6A]);
+    assert_eq!(answer[..2], [0x7C, 0x4A]);
     assert_eq!(calls, 1);
 }
 
@@ -430,7 +430,7 @@ fn a_chain_longer_than_the_room_is_refused_and_dropped() {
     );
     let data = template(0x81, &EC_HASH);
     let whole = raw(&mut c, &apdu(0x00, 0x87, 0x11, 0x9E, &data, true));
-    assert_eq!(whole[..2], [0x7C, 0x6A]);
+    assert_eq!(whole[..2], [0x7C, 0x4A]);
 }
 
 #[test]
@@ -549,7 +549,9 @@ fn a_backend_result_of_the_wrong_length_is_6f00() {
     for (p1, p2, data, claim) in [
         (0x07, 0x9E, template(0x81, &[0x22; 256]), 255),
         (0x11, 0x9E, template(0x81, &EC_HASH), 0),
-        (0x11, 0x9E, template(0x81, &EC_HASH), 105),
+        // one more than the longest DER signature of the curve
+        (0x11, 0x9E, template(0x81, &EC_HASH), 73),
+        (0x14, 0x9E, template(0x81, &[0x22; 48]), 105),
     ] {
         let mut c = card();
         c.applet = PivApplet::new().with_backend(Mock {
@@ -600,7 +602,7 @@ fn a_buffer_too_small_uses_no_key_and_changes_nothing() {
     raw(&mut c, &apdu(0x10, 0x87, 0x11, 0x9E, head, false));
     let last = apdu(0x00, 0x87, 0x11, 0x9E, tail, true);
     assert!(c.applet.process(&last, &mut small).is_err());
-    assert_eq!(raw(&mut c, &last)[..2], [0x7C, 0x6A]);
+    assert_eq!(raw(&mut c, &last)[..2], [0x7C, 0x4A]);
 }
 
 #[test]
@@ -608,9 +610,9 @@ fn a_short_le_gets_the_first_part_not_6cxx() {
     let mut c = card();
     let mut command = apdu(0x00, 0x87, 0x11, 0x9E, &template(0x81, &EC_HASH), false);
     command.push(0x04);
-    assert_eq!(raw(&mut c, &command), [0x7C, 0x6A, 0x82, 0x68, 0x61, 0x68]);
+    assert_eq!(raw(&mut c, &command), [0x7C, 0x4A, 0x82, 0x48, 0x61, 0x48]);
     let rest = raw(&mut c, &[0x00, 0xC0, 0x00, 0x00, 0x00]);
-    assert_eq!(rest.len(), 104 + 2);
+    assert_eq!(rest.len(), 72 + 2);
     assert_eq!(c.applet.backend().calls.len(), 1);
 }
 
@@ -642,10 +644,86 @@ fn generate_key_pair_is_refused_whatever_the_cardholder_does() {
 }
 
 #[test]
+fn a_generate_link_does_not_start_a_general_authenticate() {
+    // The same P1 and P2, so only the instruction differs.
+    let mut c = card();
+    let data = template(0x81, &EC_HASH);
+    let (head, tail) = data.split_at(10);
+    assert_eq!(
+        raw(&mut c, &apdu(0x10, 0x47, 0x11, 0x9E, head, false)),
+        [0x90, 0x00]
+    );
+    assert_eq!(
+        raw(&mut c, &apdu(0x00, 0x87, 0x11, 0x9E, tail, true)),
+        [0x6A, 0x86]
+    );
+    assert_eq!(c.applet.backend().calls, []);
+}
+
+#[test]
+fn a_link_with_no_data_is_refused_and_keeps_nothing_alive() {
+    let data = template(0x81, &EC_HASH);
+    // Straight after VERIFY: it does not carry "PIN Always" forward.
+    let mut c = verified();
+    assert_eq!(raw(&mut c, &[0x10, 0x87, 0x11, 0x9C]), [0x6A, 0x80]);
+    assert_eq!(ga(&mut c, 0x11, 0x9C, &data).1, StatusWord(0x6982));
+
+    // Within a chain, as a further link or as the last: the chain is dropped.
+    for cla in [0x10, 0x00] {
+        let mut c = card();
+        let (head, tail) = data.split_at(10);
+        raw(&mut c, &apdu(0x10, 0x87, 0x11, 0x9E, head, false));
+        assert_eq!(raw(&mut c, &[cla, 0x87, 0x11, 0x9E]), [0x6A, 0x80]);
+        let last = apdu(0x00, 0x87, 0x11, 0x9E, tail, true);
+        assert_eq!(raw(&mut c, &last), [0x6A, 0x80]);
+        assert_eq!(c.applet.backend().calls, []);
+    }
+
+    // The links already hold the whole template: an empty last link still does not run it.
+    let mut c = card();
+    raw(&mut c, &apdu(0x10, 0x87, 0x11, 0x9E, &data, false));
+    assert_eq!(raw(&mut c, &[0x00, 0x87, 0x11, 0x9E]), [0x6A, 0x80]);
+    assert_eq!(c.applet.backend().calls, []);
+}
+
+#[test]
+fn padding_may_surround_the_template_but_not_lie_inside_it() {
+    let hash = tlv(0x81, &EC_HASH);
+    let empty: &[u8] = &[0x82, 0x00];
+    let mut around = vec![0x00, 0xFF];
+    around.extend(template(0x81, &EC_HASH));
+    around.extend([0x00, 0xFF]);
+    let mut c = card();
+    assert_eq!(ga(&mut c, 0x11, 0x9E, &around).1, StatusWord::SUCCESS);
+
+    for pad in [0x00, 0xFF] {
+        let pad: &[u8] = &[pad];
+        for inner in [
+            [pad, empty, &hash].concat(),
+            [empty, pad, &hash].concat(),
+            [empty, &hash, pad].concat(),
+        ] {
+            let mut c = card();
+            let got = ga(&mut c, 0x11, 0x9E, &tlv(0x7C, &inner)).1;
+            assert_eq!(got, StatusWord(0x6A80), "{inner:02X?}");
+            assert_eq!(c.applet.backend().calls, []);
+        }
+    }
+}
+
+#[test]
 fn debug_output_has_no_key_operation_data() {
     let mut c = card();
     let (head, _) = [0xC3u8; 40].split_at(20);
     raw(&mut c, &apdu(0x10, 0x87, 0x11, 0x9E, head, false));
     let debug = format!("{:?}", c.applet);
     assert!(!debug.contains("195"), "{debug}");
+
+    // A computed response still pending: the mock's signature is bytes of `5A`, 90.
+    let mut c = card();
+    let mut command = apdu(0x00, 0x87, 0x11, 0x9E, &template(0x81, &EC_HASH), false);
+    command.push(0x04);
+    assert_eq!(raw(&mut c, &command)[4..], [0x61, 0x48]);
+    let debug = format!("{:?}", c.applet);
+    assert!(!debug.contains("90"), "{debug}");
 }

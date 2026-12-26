@@ -41,6 +41,7 @@ mod backend;
 mod keys;
 mod pending;
 mod pin;
+mod wipe;
 
 pub use applet::{APT_LEN, MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN, ObjectTooLong, PivApplet};
 pub use backend::{KeyBackend, KeyError, NoKeys};

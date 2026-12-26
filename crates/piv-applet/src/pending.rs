@@ -5,6 +5,7 @@ use piv_model::StatusWord as PivStatus;
 
 use crate::applet::{PivApplet, refuse, word};
 use crate::backend::KeyBackend;
+use crate::wipe::wipe;
 
 /// The most data bytes this applet puts in one response APDU, 256: what a short Le of `00` asks for.
 ///
@@ -102,7 +103,10 @@ impl<'a> Pending<'a> {
         } else {
             StatusWord(PivStatus::more_data(u8::try_from(left).unwrap_or(0)).0)
         };
-        let len = Response::encode_into(&chunk[..n], status, out)?;
+        let written = Response::encode_into(&chunk[..n], status, out);
+        // The part may be of a signature, a plaintext or a shared secret.
+        wipe(&mut chunk);
+        let len = written?;
         self.sent += n;
         Ok(len)
     }

@@ -111,8 +111,12 @@ RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
 | GENERAL AUTHENTICATE `00 87 alg key`, `7C { 82 00, 81 x }` | RSA: `x` as long as the modulus, the private operation (signature, authentication, key transport). ECDSA: `x` a hash, never with a key management key | Part 2 §3.2.4, Appendix A.4, A.5.1 |
 | the same with `85 point` | ECDH, `9D` and retired keys only | Part 2 §3.2.4, Appendix A.5.2 |
 | access | `9E` always; `9A`, `9D`, `82` to `95` after VERIFY; `9C` needs a VERIFY with no command between but chain links | Part 1 §3.2.1, §5.1 Table 5 |
-| CLA `10` links | collected (512 bytes at most); another INS, P1 or P2, any other command or a reset drops them | Part 2 §3.2.4; ISO/IEC 7816-4:2005 §5.1.1.1 |
+| CLA `10` links | collected (512 bytes at most); another INS, P1 or P2, any other command or a reset drops them; a link with no data is `6A 80` (crate choice: it could keep a chain and a VERIFY alive for ever) | Part 2 §3.2.4; ISO/IEC 7816-4:2005 §5.1.1.1 |
 | GENERATE `00 47 00 key`, `AC { 80 mechanism }` | `7F49` with `86`, or `81` and `82`; needs the administrator's status | Part 2 §3.3.2 |
+
+The `7C` and `AC` templates may be surrounded by padding bytes `00` or `FF` and may hold none (ISO/IEC 7816-4:2005
+§5.2.2.1). An ECDSA signature is at most 72 bytes (P-256) or 104 (P-384). Buffers that held a result are zeroed, best
+effort only: `core::hint::black_box` is a hint, and this crate has no `unsafe` and no dependency for more.
 
 **Administrator authentication is not built and nothing stands in for it.** This design gave none. Part 2 Appendix A.1
 and A.2 use symmetric challenge protocols with `9B`, which need a symmetric operation and random numbers that the seam
@@ -170,7 +174,7 @@ with that date, on 2026-12-25:
   the VERIFY retry query of A.6; Part 1 §3.3.2, §3.5 (Table 2, extracted with its rows split; the rules are taken
   from `piv-model`), §5.1 and §5.6; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3 and §7.6.1; ISO/IEC 7816-3:2006 §12.2.1.
 * For V3, on 2026-12-25: SP 800-73-5 Part 2 §2.4, §3 (Table 2), §3.2.4, §3.3.2, Appendix A.1 to A.5; Part 1 §3.1.3,
-  §3.1.4, §3.2.1, §3.2.2, §5.1 to §5.3; SP 800-78-5 §3.1; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3.
+  §3.1.4, §3.2.1, §3.2.2, §5.1 to §5.3; SP 800-78-5 §3.1; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3, §5.2.2.1.
 * Not read: SP 800-76 (the CHUID signature and the BIT group).
 * The response tables of Part 2 §3.1.2 and §3.2.4 were first extracted with their SW1 and SW2 cells shifted between
   rows; the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns (§3.2.4 read cleanly since).

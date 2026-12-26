@@ -8,6 +8,7 @@ use piv_model::{
 use crate::applet::{PivApplet, refuse, word};
 use crate::backend::{KeyBackend, KeyError};
 use crate::pending::{MAX_RESPONSE_DATA_LEN, Pending};
+use crate::wipe::wipe;
 
 /// The most command data a chain may carry, all links together. The longest this applet accepts is a
 /// GENERAL AUTHENTICATE template around a 384-byte RSA 3072 block, 394 bytes; the rest is room for longer BER
@@ -22,9 +23,6 @@ pub(crate) const MAX_COMPUTED_LEN: usize = 400;
 
 /// The longest result a backend is asked for: an RSA 3072 block.
 const MAX_KEY_OUTPUT_LEN: usize = 384;
-
-/// The longest DER `Ecdsa-Sig-Value`, for P-384: two integers of 49 bytes and three headers.
-const MAX_ECDSA_SIGNATURE_LEN: usize = 104;
 
 /// The public exponent 65537, the only one SP 800-78-5 §3.1 allows.
 const EXPONENT_65537: [u8; 3] = [0x01, 0x00, 0x01];
@@ -61,6 +59,12 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         }
         let held = chain.map_or(0, |c| c.len);
         let more = is_chaining(cmd.cla);
+        if cmd.data.is_empty() && (more || chain.is_some()) {
+            // A link that carries nothing would let a chain, and with it a VERIFY for a "PIN Always" key,
+            // go on for ever. ISO/IEC 7816-4:2005 §5.1.1.1 gives chaining for a data string too long for
+            // one command and asks no card to take an empty link.
+            return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
+        }
         let data = if more || chain.is_some() {
             let Some(to) = self.chain_data.get_mut(held..held + cmd.data.len()) else {
                 return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
@@ -182,7 +186,9 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         };
         check_room(cmd.le, out)?;
         let mut result = [0; MAX_KEY_OUTPUT_LEN];
-        let room = expected.unwrap_or(MAX_ECDSA_SIGNATURE_LEN);
+        let room = expected
+            .or_else(|| algorithm.ec_coordinate_len().map(max_ecdsa_signature_len))
+            .unwrap_or(0);
         let answer = if is_signature {
             self.backend
                 .sign(key, algorithm, value, &mut result[..room])
@@ -190,20 +196,25 @@ impl<B: KeyBackend> PivApplet<'_, B> {
             self.backend
                 .agree(key, algorithm, value, &mut result[..room])
         };
-        let len = match answer {
-            Ok(len) => len,
-            Err(e) => return refuse(key_error_word(e), out),
+        let built = match answer {
+            Err(e) => Err(key_error_word(e)),
+            Ok(len) if len == 0 || len > room || expected.is_some_and(|n| n != len) => {
+                Err(word::NO_PRECISE_DIAGNOSIS)
+            }
+            Ok(len) => {
+                let mut response = Writer::new(&mut self.computed);
+                response.header(&[0x7C], tlv_len(1, len));
+                response.header(&[0x82], len);
+                response.put(&result[..len]);
+                Ok(response.len)
+            }
         };
-        if len == 0 || len > room || expected.is_some_and(|n| n != len) {
-            return refuse(word::NO_PRECISE_DIAGNOSIS, out);
+        // Here for every outcome: a backend may have written and then failed.
+        wipe(&mut result);
+        match built {
+            Ok(total) => self.send_computed(total, cmd.le, out),
+            Err(status) => refuse(status, out),
         }
-        let mut response = Writer::new(&mut self.computed);
-        response.header(&[0x7C], tlv_len(1, len));
-        response.header(&[0x82], len);
-        response.put(&result[..len]);
-        let total = response.len;
-        result.fill(0);
-        self.send_computed(total, cmd.le, out)
     }
 
     /// GENERATE ASYMMETRIC KEY PAIR, SP 800-73-5 Part 2 §3.3.2. Only the PIV Card Application Administrator
@@ -305,7 +316,16 @@ fn key_error_word(error: KeyError) -> StatusWord {
     }
 }
 
-/// The request in a data field that is exactly one `7C` holding an empty `82` and one non-empty `81` or `85`,
+/// The longest DER `Ecdsa-Sig-Value` of a curve with coordinates of `n` bytes: a sequence of two integers,
+/// each with its two-byte header and a leading `00`. 72 for P-256, 104 for P-384; both sequence lengths take
+/// one byte (ITU-T X.690 (02/2021) §8.1.3.4).
+///
+/// SP 800-73-5 Part 2 Appendix A.4.2 (the structure).
+const fn max_ecdsa_signature_len(n: usize) -> usize {
+    2 + 2 * (2 + 1 + n)
+}
+
+/// The request in a data field that is one `7C` holding an empty `82` and one non-empty `81` or `85`,
 /// in either order: the tag and value of the latter. Witness (`80`), requests for a challenge and anything
 /// else are not built.
 ///
@@ -327,7 +347,7 @@ fn authentication_request(data: &[u8]) -> Option<(u32, &[u8])> {
     request.filter(|_| response_asked)
 }
 
-/// The mechanism in a data field that is exactly one `AC` holding `80` with one byte and, for RSA only, an
+/// The mechanism in a data field that is one `AC` holding `80` with one byte and, for RSA only, an
 /// optional `81` that must be 65537.
 ///
 /// SP 800-73-5 Part 2 §3.3.2, Table 11; Part 1 §5.3, Table 6; SP 800-78-5 §3.1 (the exponent).
@@ -350,11 +370,33 @@ fn generation_mechanism(data: &[u8]) -> Option<MechanismId> {
     }
 }
 
-/// The value of the single data object `tag` that `data` consists of.
+/// The value of the single template `tag` that `data` holds. Padding bytes `00` and `FF` may surround the
+/// template but not lie inside it.
+///
+/// ISO/IEC 7816-4:2005 §5.2.2.1: `00` "may be present before, between or after data objects" and "is prohibited
+/// within value fields of constructed data objects"; `FF` likewise unless the card declares otherwise, which
+/// this one does not.
 fn only_object(data: &[u8], tag: u32) -> Option<&[u8]> {
     let mut objects = tlv_objects(data);
     let first = objects.next()?.ok()?;
-    (first.tag == tag && objects.next().is_none()).then_some(first.value)
+    (first.tag == tag && objects.next().is_none() && is_unpadded(first.value))
+        .then_some(first.value)
+}
+
+/// Whether `value` is data objects back to back: none fails to parse and no byte lies before, between or
+/// after them. The reader skips padding, so where each object ends is compared with where the next starts.
+fn is_unpadded(value: &[u8]) -> bool {
+    let mut next = 0;
+    for object in tlv_objects(value) {
+        let Ok(object) = object else {
+            return false;
+        };
+        if matches!(value.get(next), Some(0x00 | 0xFF)) {
+            return false;
+        }
+        next = object.value.as_ptr_range().end as usize - value.as_ptr() as usize;
+    }
+    next == value.len()
 }
 
 /// The length of a data object with a tag of `tag_len` bytes and a value of `len` bytes.
