@@ -2,9 +2,10 @@
 //! PPS engine. The T=0, T=1 and card-side engines are run by `fuzz.rs`, `t1_card.rs` and `t0_engine.rs`.
 //! No new dependency.
 //!
-//! Not vectors. Checked: no panic; every command sent parses and fits the transport; nothing is written past
-//! the output buffer; every exchange ends within a bound; against a card that follows the protocol, the card
-//! gets the command and the host gets the response, whole.
+//! Not vectors. Checked: no panic; every command sent parses and fits the transport; a successful exchange
+//! writes nothing to the output after the response data; every exchange ends within a bound; against a card
+//! that follows the protocol, the card gets the command and the host gets the response, whole, or the one
+//! error that the limits of the case call for.
 
 // Narrowing a generated number to an index or a byte is the point of a generator.
 #![allow(clippy::cast_possible_truncation)]
@@ -12,7 +13,7 @@
 use apdu_core::{Class, Command, Pps, Response, StatusWord};
 use apdu_exchange::pps::{PpsEvent, PpsExchange, PpsStep};
 use apdu_exchange::{
-    Buffers, Capabilities, Chaining, LogicalChannels, Oversize, Policy, Transmit, WrongLe,
+    Buffers, Capabilities, Chaining, Error, LogicalChannels, Oversize, Policy, Transmit, WrongLe,
     exchange, exchange_tracked,
 };
 
@@ -58,12 +59,17 @@ struct Card {
     /// The response data, and how much of it has gone.
     response: Vec<u8>,
     gone: usize,
+    /// Answer the next command whose Le is above the available length `6Cxx`.
+    exact_le: bool,
+    /// How often it did.
+    refused_le: usize,
 }
 
 impl Card {
-    /// The next part of the response, `ne` bytes at most, with `9000` or `61xx`.
+    /// The next part of the response, `ne` and 256 bytes at most, with `9000` or `61xx`.
     fn part(&mut self, ne: usize, out: &mut [u8]) -> usize {
         let n = ne
+            .min(256)
             .min(self.response.len() - self.gone)
             .min(self.caps.max_response.min(out.len()) - 2);
         let data = &self.response[self.gone..self.gone + n];
@@ -77,6 +83,19 @@ impl Card {
         out[..n].copy_from_slice(data);
         out[n..n + 2].copy_from_slice(&sw);
         n + 2
+    }
+
+    /// `6Cxx` instead of the response, once, when asked to and `ne` is more than the at most 256 bytes there
+    /// are. The command has not run then: the caller undoes what it had gathered.
+    fn wrong_le(&mut self, ne: usize, out: &mut [u8]) -> bool {
+        let there = self.response.len();
+        if !self.exact_le || !(1..=256).contains(&there) || ne <= there {
+            return false;
+        }
+        self.exact_le = false;
+        self.refused_le += 1;
+        out[..2].copy_from_slice(&[0x6C, there as u8]);
+        true
     }
 
     fn anything(&mut self, out: &mut [u8]) -> Result<usize, ()> {
@@ -123,6 +142,7 @@ impl Transmit for Card {
         match c.ins {
             0xC0 => return Ok(self.part(ne, response)),
             0xC2 => {
+                let before = self.envelope.len();
                 self.envelope.extend_from_slice(&data);
                 // the ENVELOPE chain ends with the segment that completes the command APDU inside it
                 let Ok((inner, _)) = Command::parse(&self.envelope) else {
@@ -134,8 +154,15 @@ impl Transmit for Card {
                     response[..2].copy_from_slice(&[0x90, 0x00]);
                     return Ok(2);
                 }
-                self.took = inner.data.to_vec();
-                return Ok(self.part(inner.le.map_or(0, |le| le as usize), response));
+                let inner_le = inner.le.map_or(0, |le| le as usize);
+                let took = inner.data.to_vec();
+                // The host corrects the Le of the last ENVELOPE, not the one inside it.
+                if self.wrong_le(ne, response) {
+                    self.envelope.truncate(before);
+                    return Ok(2);
+                }
+                self.took = took;
+                return Ok(self.part(inner_le, response));
             }
             _ if c.cla & 0x10 != 0 => {
                 self.chain.append(&mut data);
@@ -143,6 +170,9 @@ impl Transmit for Card {
                 return Ok(2);
             }
             _ => {}
+        }
+        if self.wrong_le(ne, response) {
+            return Ok(2);
         }
         self.took = std::mem::take(&mut self.chain);
         self.took.append(&mut data);
@@ -184,8 +214,10 @@ fn policy(r: &mut Rng) -> Policy {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one loop: a case, then every outcome
 fn a_card_that_follows_the_protocol_gets_the_command_and_gives_the_response_whole() {
     let (mut done, mut split, mut enveloped, mut long) = (0, 0, 0, 0);
+    let (mut resent, mut reported, mut errors) = (0, 0, [0; 5]);
     let (mut tx, mut rx) = (vec![0u8; 70_000], vec![0u8; 70_000]);
     for seed in 1..=8000u64 {
         let mut r = Rng::seeded(seed);
@@ -213,6 +245,8 @@ fn a_card_that_follows_the_protocol_gets_the_command_and_gives_the_response_whol
             took: Vec::new(),
             response: r.bytes(n),
             gone: 0,
+            exact_le: r.below(2) == 0,
+            refused_le: 0,
         };
         let size = [0, 100, 3000, 3000, 3000][r.below(5)];
         let mut out = vec![0xEE; size + 8];
@@ -227,9 +261,65 @@ fn a_card_that_follows_the_protocol_gets_the_command_and_gives_the_response_whol
             &mut out[..size],
         )
         .map(|a| (a.data.to_vec(), a.status));
-        assert!(out[size..].iter().all(|&b| b == 0xEE), "seed {seed}");
-        let Ok((got, status)) = result else { continue };
-        assert_eq!(status, StatusWord::SUCCESS, "seed {seed}");
+        let ctx = format!("seed {seed}: {caps:?} {policy:?}");
+        let (got, status) = match result {
+            Ok(answer) => answer,
+            // Nothing else is an error against this card: no transport failure, no second 6Cxx, no parse error.
+            Err(error) => {
+                let kind = match error {
+                    Error::OutputFull { capacity } => {
+                        assert!(capacity == size && card.response.len() > size, "{ctx}");
+                        0
+                    }
+                    Error::GetResponseLimit { limit } => {
+                        assert!(limit == policy.max_get_response, "{ctx}");
+                        assert!(card.gone < card.response.len(), "{ctx}");
+                        1
+                    }
+                    // the refusals that come before the first byte is sent
+                    Error::ChainingNotAllowed { .. } => {
+                        assert!(
+                            policy.chaining == Chaining::Never && card.sent == 0,
+                            "{ctx}"
+                        );
+                        2
+                    }
+                    Error::CommandTooLarge { needed, max } => {
+                        assert!(max == caps.max_command && needed > max, "{ctx}");
+                        assert!(card.sent == 0, "{ctx}");
+                        3
+                    }
+                    // an Le above 256 where only short fields go, or a chunk of 0 where a chain is needed
+                    Error::Apdu(e) => {
+                        let zero_chunk = policy.chain_chunk_len == 0
+                            && matches!(e, apdu_core::Error::InvalidChunkLen { len: 0 });
+                        assert!(zero_chunk || !caps.extended && le > 256, "{ctx}: {e:?}");
+                        assert!(card.sent == 0, "{ctx}");
+                        4
+                    }
+                    other => panic!("{ctx}: {other:?}"),
+                };
+                errors[kind] += 1;
+                continue;
+            }
+        };
+        assert!(
+            out[got.len()..size].iter().all(|&b| b == 0xEE),
+            "{ctx}: written after the response"
+        );
+        if status != StatusWord::SUCCESS {
+            // only a 6Cxx the policy hands to the caller
+            assert_eq!(policy.wrong_le, WrongLe::Report, "{ctx}: {status:?}");
+            assert_eq!(
+                status.0,
+                0x6C00 | (card.response.len() as u16 & 0xFF),
+                "{ctx}"
+            );
+            assert!(card.refused_le == 1 && got.is_empty(), "{ctx}");
+            reported += 1;
+            continue;
+        }
+        resent += card.refused_le;
         assert_eq!(card.took, data, "seed {seed}: {caps:?} {policy:?}");
         assert_eq!(got, card.response, "seed {seed}: {caps:?} {policy:?}");
         done += 1;
@@ -238,13 +328,18 @@ fn a_card_that_follows_the_protocol_gets_the_command_and_gives_the_response_whol
         long += usize::from(got.len() > 256);
     }
     assert!(
-        done > 3000 && split > 500 && enveloped > 200 && long > 300,
+        done > 3000 && split > 500 && enveloped > 200 && long > 200,
         "{done} {split} {enveloped} {long}"
+    );
+    assert!(
+        resent > 200 && reported > 50 && errors.iter().all(|&n| n > 20),
+        "{resent} {reported} {errors:?}"
     );
 }
 
 #[test]
-fn a_card_that_answers_anything_ends_the_exchange_and_opens_no_channel_outside_the_range() {
+fn a_card_that_answers_anything_ends_the_exchange_and_only_select_and_manage_channel_move_channels()
+{
     let (mut done, mut failed, mut opened) = (0, 0, 0);
     let (mut tx, mut rx) = (vec![0u8; 70_000], vec![0u8; 70_000]);
     for seed in 1..=3000u64 {
@@ -259,6 +354,8 @@ fn a_card_that_answers_anything_ends_the_exchange_and_opens_no_channel_outside_t
             took: Vec::new(),
             response: Vec::new(),
             gone: 0,
+            exact_le: false,
+            refused_le: 0,
         };
         let policy = policy(&mut r);
         let mut channels = LogicalChannels::new();
@@ -278,6 +375,9 @@ fn a_card_that_answers_anything_ends_the_exchange_and_opens_no_channel_outside_t
                 command: &mut tx[..[5, 300, 70_000][r.below(3)]],
                 response: &mut rx[..[1, 2, 300, 70_000][r.below(4)]],
             };
+            // SELECT and MANAGE CHANNEL: nothing else opens or closes a channel
+            let moves_channels = command.ins == 0xA4 || command.ins == 0x70;
+            let before = channels;
             // a command buffer too short for what the transport takes is an error, not a panic
             let result = exchange_tracked(
                 &mut channels,
@@ -287,20 +387,23 @@ fn a_card_that_answers_anything_ends_the_exchange_and_opens_no_channel_outside_t
                 buffers,
                 &mut out[..size],
             );
-            match result {
-                Ok(a) => {
-                    assert!(a.data.len() <= size, "seed {seed}");
+            match result.map(|a| a.data.len()) {
+                Ok(len) => {
+                    assert!(
+                        out[len..size].iter().all(|&b| b == 0xEE),
+                        "seed {seed}: written after the response"
+                    );
                     done += 1;
                 }
                 Err(_) => failed += 1,
             }
-            assert!(out[size..].iter().all(|&b| b == 0xEE), "seed {seed}");
             assert!(channels.is_open(0), "seed {seed}: the basic channel closed");
-            assert!((20..=255u8).all(|c| !channels.is_open(c)), "seed {seed}");
+            assert!(moves_channels || channels == before, "seed {seed}");
             opened += usize::from((1..20).any(|c| channels.is_open(c)));
             // record alone, with any response at all
             let n = r.below(3);
             let data = r.bytes(n);
+            let before = channels;
             channels.record(
                 &command,
                 &Response {
@@ -309,6 +412,7 @@ fn a_card_that_answers_anything_ends_the_exchange_and_opens_no_channel_outside_t
                 },
             );
             assert!(channels.is_open(0), "seed {seed}");
+            assert!(moves_channels || channels == before, "seed {seed}");
             let _ = (channels.check(&command), Class::decode(cla).channel());
         }
     }

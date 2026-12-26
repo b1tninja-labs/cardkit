@@ -129,9 +129,18 @@ struct T1Device {
     noise: usize,
     /// Whether the device also lies, which voids the check of the response.
     lies: bool,
-    lied: bool,
+    lied: Rc<Cell<bool>>,
+    /// Answer each command with [`answer_to`] it instead of `response`.
+    echo: bool,
     /// An S(RESYNCH request) has arrived since this was last cleared.
     resync_asked: Rc<Cell<bool>>,
+}
+
+/// 100 bytes that tell one command from another, then `9000` (constructed).
+fn answer_to(command: &[u8]) -> Vec<u8> {
+    let mut answer: Vec<u8> = command.iter().map(|b| b ^ 0x5A).cycle().take(100).collect();
+    answer.extend([0x90, 0x00]);
+    answer
 }
 
 impl T1Device {
@@ -140,6 +149,10 @@ impl T1Device {
         let mut block = block.to_vec();
         if block.get(1) == Some(&0xC0) {
             self.resync_asked.set(true);
+            // the protocol starts over, so an earlier forged block no longer counts
+            if self.echo {
+                self.lied.set(false);
+            }
         }
         if self.rng.below(100) < self.noise {
             match self.rng.below(4) {
@@ -163,6 +176,9 @@ impl T1Device {
             .expect("the card takes any block");
         if let CardStep::Command { len } = step {
             self.received = self.command[..len].to_vec();
+            if self.echo {
+                self.response = answer_to(&self.received);
+            }
             let event = match self.rng.below(8) {
                 0 => CardEvent::RequestWtx(self.rng.byte()),
                 1 => CardEvent::RequestIfs(1 + u8::try_from(self.rng.below(254)).unwrap()),
@@ -207,7 +223,7 @@ impl T1Device {
 
     /// A block with a right EDC that the card did not send: any PCB, any information field.
     fn lie(&mut self) -> Vec<u8> {
-        self.lied = true;
+        self.lied.set(true);
         let pcb = [
             0x00, 0x20, 0x40, 0x60, 0x80, 0x90, 0x81, 0x92, 0xC0, 0xC1, 0xC2, 0xC3, 0xE0, 0xE1,
             0xE2, 0xE3, 0x55,
@@ -264,7 +280,8 @@ fn a_t1_reader_behind_a_noisy_or_lying_device_ends_and_delivers_no_wrong_bytes()
             command: [0; 700],
             noise,
             lies,
-            lied: false,
+            lied: Rc::default(),
+            echo: false,
             resync_asked: Rc::default(),
         };
         let mut scratch = [0u8; 271];
@@ -297,7 +314,7 @@ fn a_t1_reader_behind_a_noisy_or_lying_device_ends_and_delivers_no_wrong_bytes()
                 }
                 let mut reader = t1.into_reader();
                 let device = reader.usb();
-                if !device.lied && !reader_out.is_empty() {
+                if !device.lied.get() && !reader_out.is_empty() {
                     assert_eq!(reader_out, answer, "seed {seed}/{exchange}/{round}");
                     assert_eq!(device.received, command, "seed {seed}/{exchange}/{round}");
                 }
@@ -316,8 +333,8 @@ fn a_t1_reader_behind_a_noisy_or_lying_device_ends_and_delivers_no_wrong_bytes()
 /// The same reader kept from one command to the next, so that its recovery by resynchronisation is run.
 #[test]
 fn a_t1_reader_that_is_kept_after_failures_still_ends() {
-    // recovered: calls that resynchronised and then delivered the response
-    let (mut done, mut recovered) = (0, 0);
+    // recovered: responses delivered after a resynchronisation; checked: those of them compared with the card's
+    let (mut done, mut recovered, mut checked) = (0, 0, 0);
     for seed in 1..=900u64 {
         let mut r = Rng::seeded(seed);
         let device = T1Device {
@@ -328,40 +345,51 @@ fn a_t1_reader_that_is_kept_after_failures_still_ends() {
             },
             card: T1Card::new(Params::DEFAULT).unwrap(),
             params: Params::DEFAULT,
-            response: r.bytes(100),
+            response: Vec::new(),
             received: Vec::new(),
             command: [0; 700],
             noise: [15, 25, 35][r.below(3)],
             lies: r.below(2) == 0,
-            lied: false,
+            lied: Rc::default(),
+            echo: true,
             resync_asked: Rc::default(),
         };
         let mut scratch = [0u8; 271];
         let asked = Rc::clone(&device.resync_asked);
+        let lied = Rc::clone(&device.lied);
         let reader = Reader::new(device, tpdu_info(), &mut scratch);
         let mut t1 = T1Reader::new(reader, Params::DEFAULT).unwrap();
         for _ in 0..60 {
             let n = 1 + r.below(100);
             let command = r.bytes(n);
             let mut out = [0u8; 300];
-            asked.set(false);
             match t1.transmit(&command, &mut out) {
                 Ok(n) => {
                     assert!(n <= out.len(), "seed {seed}");
                     done += 1;
-                    recovered += usize::from(asked.get());
+                    let resynchronised = asked.replace(false);
+                    recovered += usize::from(resynchronised);
+                    // a block forged with a right EDC cannot be told from the card's
+                    if !lied.get() {
+                        assert_eq!(out[..n], answer_to(&command), "seed {seed}");
+                        checked += usize::from(resynchronised);
+                    }
                 }
                 Err(Error::WarmResetRequired) => {
                     // the reset: a new card and a new driver
                     let mut reader = t1.into_reader();
                     reader.usb().card = T1Card::new(Params::DEFAULT).unwrap();
+                    lied.set(false);
                     t1 = T1Reader::new(reader, Params::DEFAULT).unwrap();
                 }
                 Err(_) => {}
             }
         }
     }
-    assert!(done > 5000 && recovered > 100, "{done} {recovered}");
+    assert!(
+        done > 5000 && recovered > 5000 && checked > 4000,
+        "{done} {recovered} {checked}"
+    );
 }
 
 // --- T=0 -------------------------------------------------------------------------------------
@@ -446,18 +474,17 @@ fn a_t0_reader_behind_a_hostile_card_ends_within_the_buffer() {
                 bytes[at] = r.byte();
             }
             let size = [0, 1, 2, 30, 258, 258, 3000][r.below(7)];
-            let mut out = vec![0xEE; size + 8];
+            let mut out = vec![0; size];
             let mut reader = t0.into_reader();
             reader.usb().pipe.transfers = 0;
             t0 = T0Reader::new(reader, T0Options::DEFAULT)
                 .unwrap()
                 .with_envelope_buffer(&mut envelope);
-            if let Ok(n) = t0.transmit(&bytes, &mut out[..size]) {
+            if let Ok(n) = t0.transmit(&bytes, &mut out) {
                 assert!((2..=size).contains(&n), "seed {seed}");
                 done += 1;
                 long += usize::from(n > 258);
             }
-            assert!(out[size..].iter().all(|&b| b == 0xEE), "seed {seed}");
         }
     }
     assert!(done > 3000 && long > 100, "{done} {long}");

@@ -171,11 +171,13 @@ Read: ISO/IEC 7816-3:2006 (§10.3.3, §10.3.4, §12.1.3, §12.2, §12.3) and ISO
 1. **`6Cxx` / `61xx` duty: CONFIRMED for T=0, SILENT beyond it.** 7816-3:2006 §12.2.3 (case 2S.3), §12.2.6
    (2E.2 b) and §12.2.5 (4S.3) define the T=0 mapping in which the card's `6Cxx` is answered by resending the command
    with P3 = SW2 and `61xx` by GET RESPONSE, so the response APDU does not carry them; CCID 1.1 §3.2.2 gives that
-   transport to the reader and §7.3 shows it for case 2 and case 4. The host has nothing to resend at either APDU
-   level. What the standards do not give: a `6Cxx` as the first answer of a case 4 command is passed on unchanged
-   (§12.2.5 case 4S.1, §12.2.8 4E.1 a), cases 1 and 3 have no rule, and for T=1 the APDU is carried unchanged
-   (§12.3.3, §12.3.5) with no CCID sequence showing the reader resolving; 7816-4:2005 §5.1.3 says only that the host may
-   re-issue. `reader_resolves` is therefore false at both levels.
+   transport to the reader and §7.3 shows it for case 2 and case 4. Where the reader did resolve a status the host
+   sees `9000` and sends nothing more, but some still reach the host at an APDU level: a `6Cxx` as the first answer of
+   a case 4 command is passed on unchanged (§12.2.5 case 4S.1, §12.2.8 4E.1 a), and so is the status of the reader's
+   GET RESPONSE after a `61xx` (§12.2.5 case 4S.3); cases 1 and 3 have no rule; and for T=1 the APDU is carried
+   unchanged (§12.3.3, §12.3.5) with no CCID sequence showing the reader resolving. 7816-4:2005 §5.1.3 says only that
+   the host may re-issue. `reader_resolves` is therefore false at both APDU levels and the host does the resending
+   (see the `apdu-exchange` README on the case 4S.3 `6Cxx`, which it cannot tell apart).
 2. **ABORT reported a partial response as an error (corrected).** CCID 1.1 §5.3.1 has the reader finish or cut short a
    response in flight after the ABORT request and makes the host discard responses until the matching `SlotStatus`;
    `abort` returned `Error::Interrupted` for a cut-short message. Test:

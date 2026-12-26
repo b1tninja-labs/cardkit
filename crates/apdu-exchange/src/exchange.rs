@@ -171,15 +171,22 @@ impl<T: Transmit> Link<'_, '_, T> {
 
         // 61xx: unless the reader already did this, fetch the rest. A status that is not 61xx
         // ends the loop at once, which is why a reader that resolved it makes this a no-op.
+        // The data bytes one response can carry besides SW1 SW2.
+        let room = u32::try_from(self.caps.max_response.saturating_sub(2)).unwrap_or(u32::MAX);
         let mut rounds = 0usize;
         while !self.caps.reader_resolves {
             let get_cla = match policy.get_response_cla {
                 GetResponseCla::FollowCommand => cla,
                 GetResponseCla::Fixed(fixed) => fixed,
             };
-            let Some(next) = get_response_for(get_cla, status) else {
+            let Some(mut next) = get_response_for(get_cla, status) else {
                 break;
             };
+            // No room for a data byte: nothing can be fetched, so the 61xx is the caller's.
+            if room == 0 {
+                break;
+            }
+            next.le = next.le.map(|le| le.min(room));
             if rounds >= policy.max_get_response {
                 return Err(Error::GetResponseLimit {
                     limit: policy.max_get_response,
@@ -429,10 +436,13 @@ fn le_from_sw2(sw2: u8) -> u32 {
 ///    that status is returned.
 /// 2. `6Cxx` on the final command: the same command is resent once with Le = SW2 (`00` meaning
 ///    256), unless [`WrongLe::Report`], the transport's reader resolves it, or the command had no
-///    Le. A second `6Cxx` is [`Error::RepeatedWrongLe`].
+///    Le. A second `6Cxx` is [`Error::RepeatedWrongLe`]. A T=0 reader at an APDU level can pass up the
+///    `6Cxx` that answered its OWN GET RESPONSE (ISO/IEC 7816-3:2006 §12.2.5 case 4S.3), which looks the
+///    same, so the resend then repeats an executed command; [`WrongLe::Report`] is the way out.
 /// 3. `61xx`: GET RESPONSE with Le = SW2 (`00` meaning 256) is sent, its data appended, until the
 ///    status is not `61xx`, at most [`Policy::max_get_response`] times. Not done when
-///    [`Capabilities::reader_resolves`] is set.
+///    [`Capabilities::reader_resolves`] is set. Le is at most [`Capabilities::max_response`] less the two
+///    status bytes; where that leaves nothing, no GET RESPONSE is sent and the `61xx` is returned.
 ///
 /// Any status other than `9000` that is not handled above is returned in the [`Response`], not as
 /// an error. Which steps may be repeated safely is in the crate README.
