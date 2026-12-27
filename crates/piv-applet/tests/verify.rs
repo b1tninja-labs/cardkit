@@ -106,6 +106,57 @@ fn the_right_pin_restores_the_counter() {
     assert_eq!(c.applet.pin_retries_left(), Some(3));
 }
 
+/// A selected card whose PIN was given back with `left` of 3 retries.
+fn restored_card(left: u8) -> Card<'static> {
+    let mut c = card();
+    c.applet = PivApplet::new()
+        .with_pin_retries_left(PIN, 3, left)
+        .unwrap();
+    assert_eq!(send(&mut c, &select(&PIV_AID)).1, OK);
+    c
+}
+
+#[test]
+fn a_restored_counter_is_where_the_caller_left_it() {
+    let mut c = restored_card(2);
+    assert_eq!(c.applet.pin_retries_left(), Some(2));
+    assert_eq!(query(&mut c), StatusWord(0x63C2));
+    assert_eq!(present(&mut c, &WRONG), StatusWord(0x63C1));
+}
+
+#[test]
+fn a_right_pin_restores_the_retry_value_not_the_restored_count() {
+    let mut c = restored_card(1);
+    assert_eq!(present(&mut c, &RIGHT), OK);
+    assert_eq!(c.applet.pin_retries_left(), Some(3));
+}
+
+#[test]
+fn a_pin_restored_as_blocked_stays_blocked() {
+    let mut c = restored_card(0);
+    assert_eq!(c.applet.pin_retries_left(), Some(0));
+    assert_eq!(present(&mut c, &RIGHT), StatusWord(0x6983));
+    assert!(!c.applet.is_pin_verified());
+    assert_eq!(query(&mut c), StatusWord(0x63C0));
+}
+
+#[test]
+fn a_restored_count_above_the_retry_value_is_refused() {
+    let restore = |pin: &[u8], retries, left| {
+        PivApplet::new()
+            .with_pin_retries_left(pin, retries, left)
+            .map(|a| a.pin_retries_left())
+    };
+    assert_eq!(restore(PIN, 3, 3), Ok(Some(3)));
+    assert_eq!(restore(PIN, 3, 4), Err(PinConfigError::RetriesLeft(4)));
+    assert_eq!(restore(PIN, 0, 0), Err(PinConfigError::Retries(0)));
+    assert_eq!(restore(PIN, 11, 1), Err(PinConfigError::Retries(11)));
+    assert_eq!(
+        restore(b"00000", 3, 1),
+        Err(PinConfigError::Reference(PinError::Length(5)))
+    );
+}
+
 #[test]
 fn a_blocked_pin_is_6983_even_for_the_right_value() {
     let mut c = card();

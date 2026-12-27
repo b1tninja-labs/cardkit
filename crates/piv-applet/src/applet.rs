@@ -147,8 +147,9 @@ impl State<'_> {
 ///
 /// The private keys are behind `B`, a [`KeyBackend`]; an applet given none has [`NoKeys`].
 ///
-/// The retry counter lives in this value only: an applet built again starts with a full counter. It is
-/// deliberately not `Copy`, so that a snapshot of the counter is not taken by accident.
+/// The retry counter lives in this value only: an applet built again starts with a full counter, unless the
+/// caller kept the count and gives it back with [`PivApplet::with_pin_retries_left`]. It is deliberately not
+/// `Copy`, so that a snapshot of the counter is not taken by accident.
 ///
 /// SP 800-73-5 Part 2 §2.4 (security architecture), §3 (the command interface), §3.1.1 (SELECT), §3.1.2
 /// (GET DATA), §3.2.1 (VERIFY), §3.2.4 (GENERAL AUTHENTICATE), §3.3.2 (GENERATE ASYMMETRIC KEY PAIR).
@@ -250,6 +251,38 @@ impl<'a> PivApplet<'a, NoKeys> {
                 self.chain_data = [0; MAX_CHAINED_DATA_LEN];
                 self.pin = Some(pin);
                 Ok(self)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// As [`PivApplet::with_pin`], with the retry counter at `left` and not full: for a caller that kept the
+    /// counter while there was no applet value, for instance on disk. A successful VERIFY restores `retries`,
+    /// the retry value. `left` of 0 is a blocked PIN.
+    ///
+    /// The applet cannot tell how old `left` is: the caller has to keep the newest count, and has to have kept
+    /// a count before it gives out the response that changed it.
+    ///
+    /// SP 800-73-5 Part 2 §3.2.1 (the retry counter, and that a counter at zero blocks the key reference) and
+    /// §3.2.1.1 (the retry value).
+    ///
+    /// # Errors
+    ///
+    /// [`PinConfigError`] as [`PivApplet::with_pin`], and [`PinConfigError::RetriesLeft`] if `left` is above
+    /// `retries`.
+    pub const fn with_pin_retries_left(
+        self,
+        pin: &[u8],
+        retries: u8,
+        left: u8,
+    ) -> Result<Self, PinConfigError> {
+        match self.with_pin(pin, retries) {
+            Ok(mut applet) => {
+                if left > retries {
+                    return Err(PinConfigError::RetriesLeft(left));
+                }
+                applet.state.retries_left = left;
+                Ok(applet)
             }
             Err(e) => Err(e),
         }

@@ -72,7 +72,8 @@ is `apdu-exchange::exchange` over an in-memory `Transmit`, so the applet sees en
 | [ok] | A card reset sets the status FALSE and keeps the retry counter | SP 800-73-5 Part 2 §2.4.2 (status is FALSE unless authenticated), §3.2.1 (only VERIFY is said to set the counter) | verify::a_card_reset_clears_the_status_and_keeps_the_counter [broke: status kept; counter restored; each failed] |
 | [ok] | A call that returns `BufferTooSmall` changes neither counter, status nor pending response | design: `piv-applet.md` §4.1 (crate rule) | verify::a_buffer_too_small_leaves_the_counter_and_the_status, get_response::a_buffer_too_small_keeps_the_pending_response_where_it_was [broke: no roll-back; both failed] |
 | [ok] | `Debug` output does not depend on the PIN | crate rule | verify::debug_output_does_not_depend_on_the_pin [broke: first PIN byte printed; failed] |
-| [open] | The retry counter survives only as long as the applet value: a new applet starts full | design: `piv-applet.md` §4.1 | none: no persistence is built |
+| [ok] | A caller that kept the retry counter gives it back with `with_pin_retries_left`: the counter starts there, 0 is blocked, a right PIN restores the retry value, and a count above the retry value is refused | SP 800-73-5 Part 2 §3.2.1, §3.2.1.1; design: `piv-applet.md` §4.1 | verify::a_restored_counter_is_where_the_caller_left_it, verify::a_right_pin_restores_the_retry_value_not_the_restored_count, verify::a_pin_restored_as_blocked_stays_blocked, verify::a_restored_count_above_the_retry_value_is_refused [broke: count not applied; range check off; right PIN restores less; failed] |
+| [open] | The applet persists nothing: the counter lives in the applet value, and a new applet starts full unless the caller gives the count back. Keeping it, and keeping it before the response leaves, is the caller's | design: `piv-applet.md` §4.1 | none: no persistence is built |
 
 ## GET RESPONSE
 
