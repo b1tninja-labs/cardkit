@@ -8,8 +8,8 @@ use TemplateError::{
     WrongTemplate,
 };
 use piv_model::{
-    Algorithms, ApplicationProperties, BuildError, DynamicAuthentication, MechanismId, PIV_AID,
-    PIV_RID, PublicKey, TemplateError,
+    Algorithms, ApplicationProperties, BuildError, ControlReference, DynamicAuthentication,
+    MechanismId, PIV_AID, PIV_RID, PublicKey, TemplateError,
 };
 
 fn built(write: impl Fn(&mut [u8]) -> Result<usize, BuildError>) -> Vec<u8> {
@@ -390,7 +390,16 @@ fn builders_write_nothing_when_they_refuse() {
         ..DynamicAuthentication::default()
     };
     let key = PublicKey::Ecc { point: &[4; 65] };
-    let writers: [Write; 3] = [&|o| apt.write(o), &|o| auth.write(o), &|o| key.write(o)];
+    let request = ControlReference {
+        mechanism: MechanismId::Rsa2048,
+        parameter: Some(&[1, 0, 1]),
+    };
+    let writers: [Write; 4] = [
+        &|o| apt.write(o),
+        &|o| auth.write(o),
+        &|o| key.write(o),
+        &|o| request.write(o),
+    ];
     for write in writers {
         let needed = built(write).len();
         let mut out = vec![0xAA; needed - 1];
@@ -620,4 +629,102 @@ fn an_empty_aid_is_not_written() {
         assert_eq!(apt.write(&mut out), Err(BuildError::EmptyValue));
         assert_eq!(out, [0xAA; 64]);
     }
+}
+
+/// Constructed from Table 11 and Table 6: every mechanism without a parameter, and RSA with one.
+#[test]
+fn constructed_control_references_of_every_mechanism() {
+    for (mechanism, id) in [
+        (MechanismId::Rsa3072, 0x05),
+        (MechanismId::Rsa2048, 0x07),
+        (MechanismId::EccP256, 0x11),
+        (MechanismId::EccP384, 0x14),
+    ] {
+        let request = ControlReference {
+            mechanism,
+            parameter: None,
+        };
+        let bytes = [0xAC, 0x03, 0x80, 0x01, id];
+        assert_eq!(built(|o| request.write(o)), bytes);
+        assert_eq!(ControlReference::parse(&bytes), Ok(request));
+    }
+    for (mechanism, id) in [(MechanismId::Rsa3072, 0x05), (MechanismId::Rsa2048, 0x07)] {
+        let request = ControlReference {
+            mechanism,
+            parameter: Some(&[0x01, 0x00, 0x01]),
+        };
+        let bytes = [0xAC, 0x08, 0x80, 0x01, id, 0x81, 0x03, 0x01, 0x00, 0x01];
+        assert_eq!(built(|o| request.write(o)), bytes);
+        assert_eq!(ControlReference::parse(&bytes), Ok(request));
+        // either order, and padding around the template
+        let turned = [
+            0x00, 0xAC, 0x08, 0x81, 0x03, 0x01, 0x00, 0x01, 0x80, 0x01, id, 0xFF,
+        ];
+        assert_eq!(ControlReference::parse(&turned), Ok(request));
+    }
+}
+
+/// Constructed.
+#[test]
+fn constructed_control_references_that_are_refused() {
+    let bad: [(&[u8], TemplateError); 13] = [
+        (&[], Truncated),
+        (&[0xAC, 0x00], Missing(0x80)),
+        (&[0xAC, 0x03, 0x81, 0x01, 0x03], Missing(0x80)),
+        (&[0xAD, 0x03, 0x80, 0x01, 0x11], WrongTemplate(0xAD)),
+        (&[0xAC, 0x03, 0x80, 0x01, 0x06], BadValue(0x80)),
+        (&[0xAC, 0x02, 0x80, 0x00], BadValue(0x80)),
+        (&[0xAC, 0x04, 0x80, 0x02, 0x11, 0x00], BadValue(0x80)),
+        (
+            &[0xAC, 0x06, 0x80, 0x01, 0x11, 0x80, 0x01, 0x11],
+            Duplicate(0x80),
+        ),
+        (
+            &[
+                0xAC, 0x09, 0x80, 0x01, 0x07, 0x81, 0x01, 0x03, 0x81, 0x01, 0x03,
+            ],
+            Duplicate(0x81),
+        ),
+        (
+            &[0xAC, 0x06, 0x80, 0x01, 0x11, 0x82, 0x01, 0x00],
+            UnknownTag(0x82),
+        ),
+        (&[0xAC, 0x05, 0x80, 0x01, 0x07, 0x81, 0x00], BadValue(0x81)),
+        (
+            &[0xAC, 0x06, 0x80, 0x01, 0x14, 0x81, 0x01, 0x03],
+            BadValue(0x81),
+        ),
+        (&[0xAC, 0x03, 0x80, 0x01, 0x11, 0x01], TrailingData),
+    ];
+    for (bytes, error) in bad {
+        assert_eq!(ControlReference::parse(bytes), Err(error), "{bytes:02X?}");
+    }
+}
+
+/// What the parser refuses is not written.
+#[test]
+fn control_references_that_would_not_be_read_back_are_not_written() {
+    let mut out = [0xAA; 16];
+    for (mechanism, parameter, error) in [
+        (MechanismId::Rsa2048, &[][..], BuildError::EmptyValue),
+        (MechanismId::EccP256, &[3], BuildError::UnexpectedValue),
+        (
+            MechanismId::EccP384,
+            &[1, 0, 1],
+            BuildError::UnexpectedValue,
+        ),
+    ] {
+        let request = ControlReference {
+            mechanism,
+            parameter: Some(parameter),
+        };
+        assert_eq!(request.write(&mut out), Err(error));
+    }
+    assert_eq!(out, [0xAA; 16]);
+    let long = vec![3; 0x1_0000];
+    let request = ControlReference {
+        mechanism: MechanismId::Rsa3072,
+        parameter: Some(&long),
+    };
+    assert_eq!(request.write(&mut out), Err(BuildError::TooLong));
 }

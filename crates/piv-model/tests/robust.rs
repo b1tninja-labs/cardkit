@@ -3,8 +3,8 @@
 //! went in (a template: what is written from it reads as the same thing).
 
 use piv_model::{
-    Algorithms, ApplicationProperties, CertInfo, DataObject, DynamicAuthentication, MechanismId,
-    ObjectTag, PublicKey, pad_pin,
+    Algorithms, ApplicationProperties, CertInfo, ControlReference, DataObject,
+    DynamicAuthentication, MechanismId, ObjectTag, PublicKey, pad_pin,
 };
 
 #[test]
@@ -134,6 +134,13 @@ fn damaged_templates_are_refused_or_read_as_what_they_write() {
         }
         .write(o)
     });
+    let request = written(|o| {
+        ControlReference {
+            mechanism: MechanismId::Rsa2048,
+            parameter: Some(&[1, 0, 1]),
+        }
+        .write(o)
+    });
 
     // every proper prefix is refused
     for n in 0..apt.len() {
@@ -141,6 +148,9 @@ fn damaged_templates_are_refused_or_read_as_what_they_write() {
     }
     for n in 0..auth.len() {
         assert!(DynamicAuthentication::parse(&auth[..n]).is_err(), "{n}");
+    }
+    for n in 0..request.len() {
+        assert!(ControlReference::parse(&request[..n]).is_err(), "{n}");
     }
     for (mechanism, key) in [(MechanismId::EccP256, &ecc), (MechanismId::Rsa2048, &rsa)] {
         for n in 0..key.len() {
@@ -155,7 +165,7 @@ fn damaged_templates_are_refused_or_read_as_what_they_write() {
         state ^= state >> 27;
         state.wrapping_mul(0x2545_F491_4F6C_DD1D).to_be_bytes()
     };
-    let (mut apts, mut auths, mut eccs, mut rsas) = (0, 0, 0, 0);
+    let (mut apts, mut auths, mut eccs, mut rsas, mut requests) = (0, 0, 0, 0, 0);
     for _ in 0..50_000 {
         let bytes = damage(&apt, &mut next);
         if let Ok(read) = ApplicationProperties::parse(&bytes) {
@@ -168,6 +178,12 @@ fn damaged_templates_are_refused_or_read_as_what_they_write() {
             let again = written(|o| read.write(o));
             assert_eq!(DynamicAuthentication::parse(&again), Ok(read));
             auths += 1;
+        }
+        let bytes = damage(&request, &mut next);
+        if let Ok(read) = ControlReference::parse(&bytes) {
+            let again = written(|o| read.write(o));
+            assert_eq!(ControlReference::parse(&again), Ok(read));
+            requests += 1;
         }
         for (mechanism, seed, count) in [
             (MechanismId::EccP256, &ecc, &mut eccs),
@@ -182,7 +198,7 @@ fn damaged_templates_are_refused_or_read_as_what_they_write() {
         }
     }
     assert!(
-        apts > 1000 && auths > 1000 && eccs > 1000 && rsas > 1000,
-        "{apts} {auths} {eccs} {rsas}"
+        apts > 1000 && auths > 1000 && eccs > 1000 && rsas > 1000 && requests > 1000,
+        "{apts} {auths} {eccs} {rsas} {requests}"
     );
 }

@@ -8,8 +8,8 @@ Specification: `docs/design/piv-model.md`. Every public item cites the standard 
 the form `SP 800-73-5 Part 1 §4.2, Table 3`. Obligations and their tests: `ROADMAP.md`.
 
 The answers a host reads are parsed without allocating, and written into a caller's buffer:
-`ApplicationProperties` (SELECT), `DynamicAuthentication` (GENERAL AUTHENTICATE, command and response) and
-`PublicKey` (GENERATE ASYMMETRIC KEY PAIR). They take the data field without the status word, after any GET RESPONSE.
+`ApplicationProperties` (SELECT), `DynamicAuthentication` (GENERAL AUTHENTICATE, command and response), and
+`ControlReference` and `PublicKey` (the command and the response of GENERATE ASYMMETRIC KEY PAIR). They take the data field without the status word, after any GET RESPONSE.
 
 Not here: a general TLV codec, the secure messaging protocol (Part 2 §4; its constants are in `secure_messaging`), the client API's behaviour (Part 3: only its entry-point names, return codes and two templates are here, in
 `client`), biometric formats,
@@ -95,9 +95,9 @@ Each is a place where the sketch did not compile, was not idiomatic, or could no
     constants the sketch did not list; the first is the design's vector 21.
 13. `DataObject` and `AlgorithmId` are `non_exhaustive` as sketched, and so are `StatusKind` and `Command`. The
     enums that mirror a closed table (`Access`, `Requirement`, `KeyKind`, `Era`) are not.
-14. The design document (§2.1) puts a TLV codec out of scope. Three templates now have parsers and builders, over a
+14. The design document (§2.1) puts a TLV codec out of scope. Four templates now have parsers and builders, over a
     private reader and writer (`src/tlv.rs`) that is not offered to callers. Still no APDU is built. Left out: the
-    `AC` request of GENERATE, the other templates (`53` objects, the certificate and other containers, the secure
+    other templates (`53` objects, the certificate and other containers, the secure
     messaging ones) and the checks listed as `[open]` in `ROADMAP.md`. No vector is from a card: a card that pads an RSA modulus
     with a leading `00` would be refused. `00` and `FF` around a template are accepted, inside one refused (ISO/IEC
     7816-4:2005 §5.2.2.1). The secure messaging key establishment command has its own writer,

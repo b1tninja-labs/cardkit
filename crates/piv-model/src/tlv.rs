@@ -1,4 +1,4 @@
-//! The little BER-TLV reading and writing that the three templates of this crate need. Private: this is
+//! The little BER-TLV reading and writing that the four templates of this crate need. Private: this is
 //! not a TLV codec for callers.
 //!
 //! Tag fields are one to three bytes and the padding bytes `00` and `FF` may surround a template but
@@ -47,6 +47,8 @@ pub enum BuildError {
     TooLong,
     /// A data object that its parser does not accept empty was given an empty value.
     EmptyValue,
+    /// A value was given for a data object that the template's mechanism does not take.
+    UnexpectedValue,
 }
 
 /// The first data object of `data`: its tag, its value and what follows.

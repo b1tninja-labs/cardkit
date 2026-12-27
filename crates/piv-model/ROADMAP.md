@@ -69,10 +69,10 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | The secure messaging key establishment command is `81` then `82 00`, written by `write_key_establishment` | P2 §4.1.8; App. A.6, Table 25 | `templates::standard_key_establishment_command_puts_the_challenge_first`, `templates::constructed_orders_with_a_challenge_and_an_exponentiation` |
 | [ok] | The second command of Table 23 prints `7C 24` over 38 bytes of objects (its Lc disagrees too); this crate writes `7C 26` and refuses the printed length | P2 App. A.2, Table 23 | `templates::standard_mutual_authentication_second_command_and_its_printed_length` |
 | [ok] | Public key template `7F49` for the mechanism asked for: RSA `81` modulus of exactly 256 or 384 bytes and non-empty `82`; ECC `86` of 65 or 97 bytes starting `04`; objects of the other family refused | P2 §3.3.2, Tables 12, 13; P1 §5.3, Table 6 | `templates::constructed_public_keys_of_every_mechanism`, `templates::constructed_public_keys_that_do_not_fit_the_mechanism` |
-| [ok] | Builders write into the caller's buffer, take the shortest length form, write nothing when the buffer is short and refuse more than 65535 bytes (crate limit) | P2 §3.1.1, §3.2.4, §3.3.2 | `templates::constructed_length_forms_change_at_128_and_256_bytes`, `templates::builders_write_nothing_when_they_refuse`, `templates::builders_refuse_values_and_templates_over_65535_bytes` |
+| [ok] | Builders write into the caller's buffer, take the shortest length form, write nothing when the buffer is short and refuse more than 65535 bytes (crate limit) | P2 §3.1.1, §3.2.4, §3.3.2 | `templates::constructed_length_forms_change_at_128_and_256_bytes`, `templates::builders_write_nothing_when_they_refuse`, `templates::builders_refuse_values_and_templates_over_65535_bytes`, `templates::control_references_that_would_not_be_read_back_are_not_written` |
 | [ok] | `00` and `FF` may surround a template and are refused inside it; a tag field is one to three bytes, with `00` to `1E` and `80` invalid as second byte | ISO/IEC 7816-4:2005 §5.2.2.1 | `templates::constructed_padding_surrounds_a_template_but_does_not_enter_it`, `templates::constructed_apt_skips_unlisted_tags_of_two_and_three_bytes` |
 | [ok] | Crate policy: length forms short and `81` to `84`, minimal or not; nothing but padding after the template. `FF` is taken as padding without looking for a card that declares it a tag | P2 §3 (silent on length forms); ISO/IEC 7816-4:2005 §5.2.2.1 | `templates::constructed_three_and_four_byte_length_fields_are_read`, `templates::constructed_authentication_templates_that_are_refused_or_tolerated` |
-| [open] | A builder for the `AC` control reference template of GENERATE ASYMMETRIC KEY PAIR (the command data) | P2 §3.3.2, Table 11 | none |
+| [ok] | Control reference template of GENERATE ASYMMETRIC KEY PAIR, built and parsed: `AC` with `80` (mandatory, one of the four mechanisms) and `81` (the parameter: an RSA public exponent, big-endian; the ECC mechanisms take none). Crate policy: either order is read and `80 81` is written; a missing, repeated or unlisted object, an unknown mechanism, and a `81` that is empty or goes with ECC are refused, and the builder writes neither of the last two. The exponent's value is not checked | P2 §3.3.2, Table 11; P1 §5.3, Table 6 | `templates::constructed_control_references_of_every_mechanism`, `templates::constructed_control_references_that_are_refused`, `templates::control_references_that_would_not_be_read_back_are_not_written` [M580 to M591, M596] |
 | [open] | Rules the parsers do not check: the RSA exponent's range, `27` or `2E` but not both in the property template's `AC`, the point lying on the curve, the value lengths inside `7C` | SP 800-78-5 §3.1; P2 §3.1.1, §3.2.4 | none |
 
 ## Mutation proofs
@@ -168,6 +168,16 @@ below made at least one test fail.
   accepted; the key establishment order replaced by that of `write` and the reverse; `85` before `81` without a
   witness; an RSA 3072 modulus longer than 384 bytes accepted; the P-384 point prefix unchecked.
 
+- Round 10, the `AC` template (`src/control_reference.rs`), each run with `cargo test -p piv-model -p piv-applet
+  --no-fail-fast`: M580 template tag `AD`; M581 an unlisted object skipped; M582 a second `80` accepted; M583 a second
+  `81` accepted; M584 a longer `80` accepted; M585 an empty `81` accepted; M586 `81` accepted with ECC; M587 the builder
+  writing a parameter for ECC; M588 the builder writing an empty parameter; M589 the last parameter byte not written;
+  M590 always `11` written; M591 the parsed parameter dropped; M596 `83` for `80`. M581 to M586 fail
+  `constructed_control_references_that_are_refused`, M587 and M588
+  `control_references_that_would_not_be_read_back_are_not_written`, the others
+  `constructed_control_references_of_every_mechanism` or the applet's
+  `keys::tests::a_host_using_piv_model_generates_every_mechanism`.
+
 Not mutation-proven, and so not marked `[ok]` above: `KeyRef::kind`, the `names_are_distinct_and_non_empty` test and
 the `[unread]` rows' derived values.
 
@@ -178,4 +188,4 @@ Seeded pseudo-random sweeps. Each row failed when the code it covers was deliber
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [ok] | Arbitrary bytes given as an object tag, a `CertInfo` value or a PIN are refused or come back as they went in | SP 800-73-5 Part 1 Appendix A; Part 2 §2.4.3 | `crates/piv-model/tests/robust.rs::arbitrary_bytes_are_refused_or_come_back_as_they_went_in` |
-| [ok] | Truncated and damaged property, authentication and public key templates are refused, or what is written from the reading reads the same; no panic | P2 §3.1.1, §3.2.4, §3.3.2 | `crates/piv-model/tests/robust.rs::damaged_templates_are_refused_or_read_as_what_they_write` |
+| [ok] | Truncated and damaged property, authentication, control reference and public key templates are refused, or what is written from the reading reads the same; no panic | P2 §3.1.1, §3.2.4, §3.3.2 | `crates/piv-model/tests/robust.rs::damaged_templates_are_refused_or_read_as_what_they_write` |
