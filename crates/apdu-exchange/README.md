@@ -629,7 +629,7 @@ every mutation compiled.
 
 ### PPS card side
 
-Ids `M560` to `M577`, each applied once to `src/pps_card.rs` by a script that checked the replaced text occurs once, run with
+Ids `M560` to `M577`, `M610`, `M611`, `M613`, `M618` and `M619`, each applied once to `src/pps_card.rs` by a script that checked the replaced text occurs once, run with
 `cargo test -p apdu-exchange --test pps_card --no-fail-fast` (`M577` with `-p piv-applet --test e2e`), and the original bytes written back; every
 mutation compiled.
 
@@ -653,6 +653,11 @@ mutation compiled.
 | M575 | a reserved `TA1` read as the defaults | `pps_card::a_reserved_ta1_acknowledges_no_pps1` |
 | M576 | the exchange stays open after the response | `pps_card::a_short_transmit_buffer_is_refused_and_the_last_character_can_be_given_again` |
 | M577 | `PPS1` never echoed | `e2e::a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow` |
+| M610 | a first character in error mutes the card | `pps_card::a_first_character_in_error_goes_to_the_protocol` |
+| M611 | every character in error goes to the protocol | `pps_card::a_broken_character_or_a_stalled_request_is_not_answered` |
+| M613 | specific mode starts T=15 | `pps_card::a_ta2_naming_t15_starts_the_first_offered_protocol` |
+| M618 | the SPU byte is the last `TB` of any group | `pps_card::the_spu_byte_is_the_first_tb_for_t15` |
+| M619 | the SPU byte is the first `TB` of any group | the same test |
 
 ### ENVELOPE on the T=0 card side
 

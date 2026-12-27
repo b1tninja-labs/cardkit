@@ -213,6 +213,11 @@ Ids `M540` to `M559`, `M578` and `M579` (run with `-p piv-applet --test e2e`), e
 | M558 | `K` not put in `T0` | the chain test and the sweep |
 | M559 | an overlong Answer-to-Reset is cut instead of refused | the length test and the sweep |
 | M578 | `TC1` not announced | the chain test and the sweep |
+| M612 | `TA2` naming T=15 written | `atr_write::a_ta2_naming_t15_is_refused_and_one_naming_a_type_not_offered_is_written` |
+| M614 | a descent to T=0 accepted | `atr_write::t0_after_t1_is_out_of_order` |
+| M615 | a `TB` in a second T=15 group accepted | `atr_write::every_undefined_byte_after_t15_is_refused` |
+| M616 | `TC` refused only in the first T=15 group | the same test |
+| M617 | a `TB` of `40` to `7F` after T=15 accepted | the same test |
 | M579 | `TC` written before `TB` | `piv-applet`: `e2e::the_atrs_of_the_flows_are_the_bytes_worked_by_hand`, `a_tpdu_t1_reader_completes_the_flow_with_ifsc_32_and_254_and_with_crc` |
 
 ### Fi, Di, waiting times and PPS

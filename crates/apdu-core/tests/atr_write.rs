@@ -259,6 +259,65 @@ fn a_structure_that_cannot_be_encoded_is_refused_and_nothing_is_written() {
     ]);
 }
 
+/// T=0 after T=1 is as much out of order as any other descent.
+#[test]
+fn t0_after_t1_is_out_of_order() {
+    refused(&[
+        (
+            AtrSpec {
+                first_protocol: Some(1),
+                groups: &[EMPTY],
+                ..BASE
+            },
+            AtrWriteError::ProtocolOrder,
+        ),
+        (
+            AtrSpec {
+                groups: &[AtrGroup { t: 1, ..EMPTY }, EMPTY],
+                ..BASE
+            },
+            AtrWriteError::ProtocolOrder,
+        ),
+    ]);
+}
+
+#[test]
+fn a_ta2_naming_t15_is_refused_and_one_naming_a_type_not_offered_is_written() {
+    for ta2 in [0x0F, 0x8F, 0x1F] {
+        let spec = AtrSpec {
+            ta2: Some(ta2),
+            ..BASE
+        };
+        refused(&[(spec, AtrWriteError::Ta2Type15 { ta2 })]);
+    }
+    // No clause says the type of TA2 is one the TD bytes offer. constructed: T=0 offered, TA2 names T=1.
+    let spec = AtrSpec {
+        ta2: Some(0x01),
+        ..BASE
+    };
+    assert_eq!(write(&spec).unwrap(), [0x3B, 0x80, 0x10, 0x01]);
+}
+
+/// After T=15 only the first `TA` and the first `TB` are defined; a `TB` with bit 8 clear is reserved unless `00`.
+#[test]
+fn every_undefined_byte_after_t15_is_refused() {
+    let first = t15(Some(0x01), Some(0x81), None);
+    let again_b = [first, t15(None, Some(0x81), None)];
+    let with_tc_again = [first, t15(None, None, Some(0x00))];
+    for groups in [&again_b, &with_tc_again] {
+        let spec = AtrSpec { groups, ..BASE };
+        refused(&[(spec, AtrWriteError::ReservedGlobalByte)]);
+    }
+    for tb in [0x40, 0x7F] {
+        let groups = [t15(None, Some(tb), None)];
+        let spec = AtrSpec {
+            groups: &groups,
+            ..BASE
+        };
+        refused(&[(spec, AtrWriteError::ReservedSpu { tb })]);
+    }
+}
+
 #[test]
 fn a_reserved_value_of_a_global_byte_is_refused() {
     refused(&[
