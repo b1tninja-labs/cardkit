@@ -324,7 +324,8 @@ impl T0Card {
     }
 
     /// Returns to the state after a card reset: any command, any ENVELOPE string and any held data
-    /// are dropped.
+    /// are dropped. It also forgets that response data was dropped, so the application has to be reset with the card:
+    /// one that still counts bytes as delivered would answer the next GET RESPONSE from past them.
     pub const fn reset(&mut self) {
         *self = Self::new();
     }

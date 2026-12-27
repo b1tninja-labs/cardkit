@@ -330,8 +330,14 @@ fn constructed_public_keys_that_do_not_fit_the_mechanism() {
             Err(BadValue(0x81))
         );
     }
+    // Spelt by hand: the builder writes no empty value.
+    let no_exponent = cat(&[
+        &[0x7F, 0x49, 0x82, 0x01, 0x06, 0x81, 0x82, 0x01, 0x00],
+        &[1; 256],
+        &[0x82, 0x00],
+    ]);
     assert_eq!(
-        parse(MechanismId::Rsa2048, &rsa(&[1; 256], &[])),
+        parse(MechanismId::Rsa2048, &no_exponent),
         Err(BadValue(0x82))
     );
     let mut point = [0x04; 65];
@@ -559,6 +565,11 @@ fn constructed_apt_skips_unlisted_tags_of_two_and_three_bytes() {
         DynamicAuthentication::parse(&[0x7C, 0x04, 0x9F, 0x81, 0x01, 0x00]),
         Err(UnknownTag(0x009F_8101))
     );
+    // `1F` is the lowest second byte of a two-byte tag.
+    assert_eq!(
+        DynamicAuthentication::parse(&[0x7C, 0x03, 0x9F, 0x1F, 0x00]),
+        Err(UnknownTag(0x9F1F))
+    );
     for tag in [
         // second byte `00`, `1E` and `80`; a fourth tag byte
         &[0x9F, 0x00, 0x00][..],
@@ -727,4 +738,24 @@ fn control_references_that_would_not_be_read_back_are_not_written() {
         parameter: Some(&long),
     };
     assert_eq!(request.write(&mut out), Err(BuildError::TooLong));
+}
+
+/// An empty value is one the parser refuses.
+#[test]
+fn an_empty_public_key_value_is_not_written() {
+    let mut out = [0xAA; 300];
+    for key in [
+        PublicKey::Rsa {
+            modulus: &[1; 256],
+            exponent: &[],
+        },
+        PublicKey::Rsa {
+            modulus: &[],
+            exponent: &[1, 0, 1],
+        },
+        PublicKey::Ecc { point: &[] },
+    ] {
+        assert_eq!(key.write(&mut out), Err(BuildError::EmptyValue));
+    }
+    assert_eq!(out, [0xAA; 300]);
 }

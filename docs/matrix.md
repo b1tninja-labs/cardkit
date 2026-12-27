@@ -29,11 +29,11 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | Module | `[ok]` stated / rows | `[unread]` stated / rows | `[open]` stated / rows | Tests stated / names cited |
 |---|---:|---:|---:|---:|
 | apdu-core | 136 / 136 | 6 / 6 | 14 / 14 | 271 / 256 **differs** |
-| apdu-exchange | 165 / 165 | 27 / 27 | 29 / 29 | 387 / 366 **differs** |
+| apdu-exchange | 165 / 165 | 27 / 27 | 29 / 29 | 388 / 366 **differs** |
 | ccid-proto | 83 / 83 | 1 / 1 | 12 / 12 | 97 / 89 **differs** |
 | ccid-usb | 146 / 146 | 14 / 14 | 11 / 11 | 263 / 253 **differs** |
 | piv-applet | 75 / 75 | 0 / 0 | 45 / 45 | 125 / 125 |
-| piv-model | 67 / 67 | 1 / 1 | 2 / 2 | 118 / 90 **differs** |
+| piv-model | 67 / 67 | 1 / 1 | 2 / 2 | 119 / 90 **differs** |
 | usb-descriptors | 68 / 68 | 4 / 4 | 1 / 1 | 121 / 116 **differs** |
 
 ## Summary by standard document

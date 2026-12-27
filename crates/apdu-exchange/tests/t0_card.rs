@@ -221,6 +221,16 @@ fn an_aborted_process_sends_no_data() {
     }
 }
 
+/// Nothing was held, so a header the card refuses itself drops nothing.
+#[test]
+fn an_empty_hold_followed_by_a_refused_header_is_no_drop() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.case_4(&[], 0x9000), [0x90, 0x00]);
+    let step = rig.chars(&[0xFF, 0x20, 0x00, 0x80, 0x00]);
+    assert_eq!(rig.sent(step), [0x6E, 0x00]);
+    assert_ne!(rig.chars(&get_response(0x00, 16)), CardStep::Send { len: 2 });
+}
+
 #[test]
 fn a_case_4_command_with_9000_and_no_data_still_takes_a_get_response() {
     let mut rig = Rig::new();
@@ -373,9 +383,9 @@ fn after_a_drop_get_response_does_not_reach_the_application_until_a_command_has(
     }
 }
 
-/// A command with data still on its way has not reached the application.
+/// A reset forgets a drop, even in the middle of the data of the next command.
 #[test]
-fn a_drop_is_remembered_until_the_command_is_complete() {
+fn reset_forgets_a_drop() {
     let mut rig = Rig::new();
     rig.case_4(&[1, 2], 0x9000);
     let step = rig.header([0x00, 0x20, 0, 0x80, 1], Transfer::Incoming);

@@ -86,7 +86,8 @@ impl<'a> PublicKey<'a> {
     }
 
     /// Writes the template, objects in the order of Table 12, and returns its length. The values are
-    /// written as given: they are not checked against a mechanism.
+    /// written as given: they are not checked against a mechanism, except that an empty one, which [`PublicKey::parse`]
+    /// refuses, is not written.
     ///
     /// SP 800-73-5 Part 2 §3.3.2, Tables 12 and 13.
     ///
@@ -102,6 +103,9 @@ impl<'a> PublicKey<'a> {
         };
         let mut inner = 0;
         for (tag, value) in objects.into_iter().flatten() {
+            if value.is_empty() {
+                return Err(BuildError::EmptyValue);
+            }
             inner += tlv::size(tag, value.len())?;
         }
         let (mut to, len) = Writer::template(out, TEMPLATE, inner)?;
