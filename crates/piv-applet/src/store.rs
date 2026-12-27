@@ -92,15 +92,8 @@ fn put_data_request(data: &[u8]) -> Result<(DataObject, Range<usize>), StatusWor
 
 impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
     /// PUT DATA, SP 800-73-5 Part 2 §3.3.1, once all of its data, `len` bytes, is in the store's buffer. The
-    /// administrator's status and P1 P2 have been checked.
+    /// administrator's status, P1 P2 and the room in `out` for the response have been checked.
     pub(crate) fn put_data(&mut self, len: usize, out: &mut [u8]) -> Result<usize, Error> {
-        // A commit cannot be undone, so the response is known to fit before it.
-        if out.len() < 2 {
-            return Err(Error::BufferTooSmall {
-                needed: 2,
-                available: out.len(),
-            });
-        }
         let data = self.store.staging().get(..len).unwrap_or(&[]);
         let status = match put_data_request(data) {
             Err(status) => status,

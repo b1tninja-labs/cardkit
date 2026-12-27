@@ -451,3 +451,46 @@ fn an_aborted_chain_of_9b_ends_the_status() {
     assert_eq!(raw(&mut c, &long), [0x6A, 0x80]);
     assert!(!c.applet.is_admin_authenticated());
 }
+
+/// The witness is the secret of Appendix A.2: it must not be what is left in the answer when a backend says it
+/// encrypted and did not.
+#[test]
+fn a_backend_that_writes_nothing_does_not_give_the_witness_away() {
+    let mut c = card();
+    c.applet = PivApplet::new()
+        .with_backend(Admin {
+            silent: true,
+            ..Admin::default()
+        })
+        .with_store(Store::new(64));
+    assert_eq!(send(&mut c, &select(&PIV_AID)).1, OK);
+    assert_eq!(witness(&mut c, AES128), [0; 16]);
+}
+
+/// SP 800-73-5 Part 2 §2.4.2: an aborted or failed execution sets the status FALSE, also one refused for its
+/// class byte (secure messaging is not built, and the other classes are not allowed).
+#[test]
+fn a_request_refused_for_its_class_byte_ends_the_status() {
+    for cla in [0x04, 0x08, 0x0C, 0x1C, 0x80] {
+        let mut c = card();
+        authenticate(&mut c);
+        let answer = raw(
+            &mut c,
+            &[cla, 0x87, 0x08, 0x9B, 0x04, 0x7C, 0x02, 0x81, 0x00],
+        );
+        assert_ne!(answer[answer.len() - 2..], [0x90, 0x00], "{cla:02X}");
+        assert!(!c.applet.is_admin_authenticated(), "{cla:02X}");
+    }
+}
+
+#[test]
+fn get_response_on_another_channel_keeps_the_challenge() {
+    let mut c = card();
+    assert_eq!(
+        raw(&mut c, &[0x00, 0x70, 0x00, 0x00, 0x01]),
+        [0x01, 0x90, 0x00]
+    );
+    let drawn = challenge(&mut c, AES128);
+    assert_eq!(raw(&mut c, &[0x01, 0xC0, 0x00, 0x00, 0x00]), [0x69, 0x85]);
+    assert_eq!(respond(&mut c, AES128, &right(&drawn)), OK);
+}

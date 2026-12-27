@@ -24,6 +24,8 @@ pub struct Admin {
     pub fail_cipher: Option<KeyError>,
     /// Claim one byte less than a block.
     pub short: bool,
+    /// Claim a whole block and write nothing: a faulty backend.
+    pub silent: bool,
 }
 
 /// The low byte of `i`.
@@ -66,7 +68,9 @@ impl Admin {
         if self.holds.is_some_and(|held| held != algorithm) {
             return Err(KeyError::Algorithm);
         }
-        out.copy_from_slice(result);
+        if !self.silent {
+            out.copy_from_slice(result);
+        }
         Ok(result.len() - usize::from(self.short))
     }
 }

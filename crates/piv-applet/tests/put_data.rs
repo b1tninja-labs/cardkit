@@ -312,3 +312,38 @@ fn a_chain_of_another_channel_leaves_no_put_data_bytes() {
     );
     assert!(c.applet.store().is_wiped());
 }
+
+/// `BufferTooSmall` leaves the state unchanged, so the command that got it must not have written over the data
+/// of a chain that is then still there.
+#[test]
+fn a_call_that_fails_leaves_the_data_of_another_channels_chain() {
+    let data = data_field(&CHUID, &[0xAA; 4]);
+    let mut c = admin();
+    assert_eq!(
+        raw(&mut c, &[0x00, 0x70, 0x00, 0x00, 0x01]),
+        [0x01, 0x90, 0x00]
+    );
+    let mut pick = vec![0x01, 0xA4, 0x04, 0x00, 0x0B];
+    pick.extend_from_slice(&PIV_AID);
+    pick.push(0x00);
+    let answer = raw(&mut c, &pick);
+    assert_eq!(answer[answer.len() - 2..], [0x90, 0x00]);
+    let drawn = raw(
+        &mut c,
+        &[0x01, 0x87, 0x08, 0x9B, 0x04, 0x7C, 0x02, 0x81, 0x00, 0x00],
+    );
+    let mut respond = vec![0x01, 0x87, 0x08, 0x9B, 0x14, 0x7C, 0x12, 0x82, 0x10];
+    respond.extend(encrypt(AES128, &drawn[4..20]));
+    assert_eq!(raw(&mut c, &respond), [0x90, 0x00]);
+    assert_eq!(raw(&mut c, &link(0x10, &data[..9])), [0x90, 0x00]);
+    let other = data_field(&CHUID, &[0xBB; 4]);
+    for cla in [0x01, 0x11] {
+        let mut tiny = [0; 1];
+        assert!(c.applet.process(&link(cla, &other), &mut tiny).is_err());
+    }
+    assert_eq!(raw(&mut c, &link(0x00, &data[9..])), [0x90, 0x00]);
+    assert_eq!(
+        c.applet.store().objects[&piv_model::DataObject::Chuid],
+        [0xAA; 4]
+    );
+}

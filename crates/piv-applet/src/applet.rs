@@ -7,7 +7,7 @@ use apdu_core::{
     Response, SecureMessaging, StatusWord, channel_capability_bits, on_basic_channel,
 };
 use piv_model::{
-    Access, DataObject, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, ResponseWrapper,
+    Access, DataObject, KeyRef, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, ResponseWrapper,
     StatusWord as PivStatus, header,
 };
 
@@ -531,7 +531,6 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         // bits of CLA are constant), and a VERIFY speaks for its own channel only.
         let chain = chain.filter(|c| c.channel() == channel);
         let pin_fresh = fresh == Some(channel);
-        let exchange = exchange.filter(|e| e.channel() == channel);
         // GET RESPONSE is not one of the eight PIV commands (Part 2 §3, Table 2).
         let is_get_response = cmd.ins == GET_RESPONSE_INS;
         if !is_get_response {
@@ -539,7 +538,8 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             self.state.pending = None;
         }
         if is_get_response {
-            // It only reads out what the last command left.
+            // It only reads out what the last command left, so an authentication begun on any channel
+            // stays.
             self.state.exchange = exchange;
             if indicates_secure_messaging(cmd.cla) {
                 return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
@@ -552,6 +552,7 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             }
             return self.get_response(&cmd, out);
         }
+        let exchange = exchange.filter(|e| e.channel() == channel);
         if cmd.ins == MANAGE_CHANNEL_INS {
             if indicates_secure_messaging(cmd.cla) {
                 return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
@@ -561,6 +562,11 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         let Some(known) = piv_command(cmd.ins) else {
             return refuse(word::INS_NOT_SUPPORTED, out);
         };
+        // A run with `9B` is under way from its first link: one that is refused, for its class byte too, or
+        // dropped, too long or out of step is aborted, and leaves the status FALSE (SP 800-73-5 Part 2 §2.4.2).
+        if known == piv_model::Command::GeneralAuthenticate && cmd.p2 == KeyRef::ADMIN.value() {
+            self.set_admin_authenticated(false);
+        }
         if indicates_secure_messaging(cmd.cla) {
             // Part 2 §4.2.7: "'68 82' - Secure messaging not supported".
             return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
