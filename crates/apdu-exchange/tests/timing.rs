@@ -26,6 +26,7 @@ fn t1(params: Params, n: u8) -> T1Timing {
 fn t0(wi: u8, n: u8) -> T0Timing {
     T0Timing {
         etu: FiDi::DEFAULT,
+        indicated: FiDi::DEFAULT,
         ratio: FiDi::DEFAULT,
         wi,
         extra_guard_time: n,
@@ -170,9 +171,21 @@ fn the_t0_waiting_time_and_the_other_t0_delays() {
     let fidi = FiDi::from_byte(0x17).unwrap();
     let t = T0Timing {
         etu: fidi,
+        indicated: fidi,
         ratio: fidi,
         wi: 10,
         extra_guard_time: 0,
     };
     assert_eq!(cycles(t.command_delay().unwrap()), (93, 1));
+}
+
+/// §10.2 takes `Fi` from `TA1`, also after a PPS that left the default pair in force.
+#[test]
+fn the_t0_waiting_time_takes_fi_from_ta1_not_from_the_pair_in_force() {
+    // TA1 `94`: Fi 512. WT = 10 x 960 x 512 = 4 915 200 cycles.
+    let t = T0Timing {
+        indicated: FiDi::from_byte(0x94).unwrap(),
+        ..t0(10, 0)
+    };
+    assert_eq!(cycles(t.wt().unwrap()), (4_915_200, 1));
 }

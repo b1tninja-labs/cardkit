@@ -387,6 +387,7 @@ repository and compared with `diff`. (The first try at `M132` did not compile an
 | M136 | the silence of rule 6.1 is always BGT | `timing::the_silence_of_rule_6_1_is_the_larger_of_cwt_and_bgt` |
 | M137 | `T0Timing::wt` uses WI plus one | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
 | M138 | `T0Timing::gt` ignores the extra guard time | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
+| M796 | `T0Timing::wt` takes `Fi` from the pair in force | `timing::the_t0_waiting_time_takes_fi_from_ta1_not_from_the_pair_in_force` |
 | M139 | `completion_after_sw2` is 11 etu | `timing::the_t0_waiting_time_and_the_other_t0_delays` |
 | M140 | `cgt` uses the T=0 guard time (N = 255 is 12 etu) | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |
 | M141 | `bgt` is 21 etu | `timing::bgt_is_22_etu_and_cgt_follows_the_extra_guard_time` |

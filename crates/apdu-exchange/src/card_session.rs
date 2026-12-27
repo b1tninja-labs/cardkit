@@ -22,8 +22,9 @@
 //!   (selected application, security status, bytes counted as delivered).
 //! * The character frame and convention, guard times, and in the Answer-to-Reset, PPS and T=0 the error signal and
 //!   repetition of §7.3. [`CardSessionEvent::Corrupt`] is a character that repetition did not recover.
-//! * [`CardSessionEvent::Timeout`] when the waiting time of a PPS request (§9.1) or `CWT` within a T=1 block
-//!   (§11.4.3) passes. Under T=1 it is what ends a block whose length cannot be trusted.
+//! * [`CardSessionEvent::Timeout`] when the waiting time of a PPS request (§9.1) or the larger of `CWT` and `BGT`
+//!   within a T=1 block passes ([`T1Timing::loss_of_sync_silence`](crate::timing::T1Timing::loss_of_sync_silence),
+//!   §11.6.3.2 rule 6.1). Under T=1 it is what ends a block whose length cannot be trusted.
 //! * The card's own waiting time: [`CardSessionEvent::Null`] (T=0) or [`CardSessionEvent::RequestWtx`] (T=1)
 //!   before it runs out; [`CardSession::t0_waiting_time`] and [`CardSession::t1_timing`] give the figures.
 //!
@@ -415,8 +416,8 @@ impl CardSession {
     ///
     /// # Errors
     ///
-    /// A [`CardSessionError`]. The state does not change, except that a refused reset leaves the session
-    /// inactive. After [`T1Error::CommandBufferTooSmall`] the last character can be given again.
+    /// A [`CardSessionError`]. The state does not change, except that a reset whose Answer-to-Reset is
+    /// refused leaves the session inactive. After [`T1Error::CommandBufferTooSmall`] the last character can be given again.
     pub fn step(
         &mut self,
         event: CardSessionEvent<'_>,
@@ -482,7 +483,7 @@ impl CardSession {
             self.speed = speed;
         }
         self.phase = Phase::Selecting(PpsCard::new(&atr));
-        // `Atr::parse` takes at most 32 bytes, and `tx` holds more.
+        // `Atr::parse` takes at most `MAX_ATR_LEN` (33) bytes, and `tx` holds more.
         tx[..bytes.len()].copy_from_slice(bytes);
         Ok(CardSessionStep::Send {
             len: bytes.len(),

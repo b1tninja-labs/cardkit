@@ -120,8 +120,10 @@ impl T1Timing {
 /// Source: ISO/IEC 7816-3:2006 §10.2, §10.3.4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct T0Timing {
-    /// The pair `Fi`, `Di` in force.
+    /// The pair in force: the default one, or the one a PPS agreed.
     pub etu: FiDi,
+    /// The pair `TA1` indicates, whatever is in force. `WT` takes its `Fi` from here.
+    pub indicated: FiDi,
     /// `R = Fi / Di` of the guard time formula, as for [`T1Timing::ratio`].
     pub ratio: FiDi,
     /// `WI` of `TC2`; 10 when `TC2` is absent (`apdu_core::Atr::waiting_integer`).
@@ -140,7 +142,7 @@ impl T0Timing {
     ///
     /// Source: ISO/IEC 7816-3:2006 §10.2.
     pub const fn wt(&self) -> Result<ClockCycles, TimingError> {
-        self.etu.t0_waiting_time(self.wi)
+        self.indicated.t0_waiting_time(self.wi)
     }
 
     /// The guard time `GT = 12 etu + R x N / f` between characters sent by the interface device (the card uses no

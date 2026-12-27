@@ -4,21 +4,21 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 940. Placed under a clause: 853. Not placed (listed under Unanchored): 87.
+Rows read: 939. Placed under a clause: 852. Not placed (listed under Unanchored): 87.
 
 ## Summary by module
 
 | Module | `[ok]` | `[unread]` | `[open]` | Rows | Test names cited | Rows with a clause | Unanchored |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | apdu-core | 137 | 7 | 14 | 158 | 259 | 150 | 8 |
-| apdu-exchange | 179 | 28 | 32 | 239 | 400 | 220 | 19 |
+| apdu-exchange | 179 | 28 | 31 | 238 | 401 | 219 | 19 |
 | ccid-proto | 83 | 1 | 12 | 96 | 89 | 88 | 8 |
 | ccid-usb | 148 | 14 | 11 | 173 | 256 | 158 | 15 |
 | piv-applet | 75 | 0 | 46 | 121 | 128 | 109 | 12 |
 | piv-model | 67 | 1 | 2 | 70 | 90 | 64 | 6 |
 | usb-descriptors | 68 | 4 | 1 | 73 | 116 | 59 | 14 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 761 | 56 | 123 | 940 | 1340 | 853 | 87 |
+| **Total** | 761 | 56 | 122 | 939 | 1341 | 852 | 87 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -29,7 +29,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | Module | `[ok]` stated / rows | `[unread]` stated / rows | `[open]` stated / rows | Tests stated / names cited |
 |---|---:|---:|---:|---:|
 | apdu-core | 137 / 137 | 7 / 7 | 14 / 14 | 274 / 259 **differs** |
-| apdu-exchange | 179 / 179 | 28 / 28 | 32 / 32 | 424 / 400 **differs** |
+| apdu-exchange | 179 / 179 | 28 / 28 | 31 / 31 | 425 / 401 **differs** |
 | ccid-proto | 83 / 83 | 1 / 1 | 12 / 12 | 97 / 89 **differs** |
 | ccid-usb | 148 / 148 | 14 / 14 | 11 / 11 | 266 / 256 **differs** |
 | piv-applet | 75 / 75 | 0 / 0 | 46 / 46 | 128 / 128 |
@@ -43,7 +43,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | CCID 1.1 | 66 | 265 | 232 | 12 | 21 |
 | ICCD 1.0 | 31 | 32 | 29 | 2 | 1 |
 | ISO/IEC 13239:2002 | 4 | 2 | 1 | 1 | 0 |
-| ISO/IEC 7816-3:2006 | 82 | 286 | 223 | 38 | 25 |
+| ISO/IEC 7816-3:2006 | 82 | 285 | 223 | 38 | 24 |
 | ISO/IEC 7816-4:2005 | 69 | 175 | 128 | 11 | 36 |
 | SP 800-73-5 Part 1 | 34 | 46 | 44 | 0 | 2 |
 | SP 800-73-5 Part 2 | 65 | 145 | 109 | 2 | 34 |
@@ -622,8 +622,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §8.3 | In specific mode the values of `TA1`, or the implicit ones, hold from the end of the Answer-to-Reset and no PPS is taken; the caller is told | apdu-exchange | `[ok]` | card_session::specific_mode_changes_speed_after_the_answer_to_reset, card_session::specific_mode_with_implicit_values_says_so, ccid-usb card_session::a_warm_reset_into_specific_mode_changes_speed_without_pps [M745, M746, M747] |
 | §8.3 | The waiting time of T=0 counts with `Fi` of `TA1`; the T=1 timing takes the speed in force, `R` from `TA1` when T=15 is indicated, `N` from `TC1` and BWI and CWI from the Answer-to-Reset | apdu-exchange | `[ok]` | card_session::the_waiting_times_follow_the_answer_to_reset_and_the_speed, card_session::the_guard_time_ratio_is_ta1s_when_t15_is_indicated [M764, M766, M767, M768] |
 | §8.3 | Where the standard is silent the crate decides: only T=0 and T=1 are run and an Answer-to-Reset offering or naming another is refused; a refused reset leaves the card inactive; a reserved `TA1` in force or T=1 byte is refused; an unrecovered character under T=0 mutes the card until a reset | apdu-exchange | `[unread]` | card_session::an_answer_to_reset_the_session_cannot_serve_leaves_it_inactive, card_session::reserved_t1_bytes_and_a_reserved_ta1_in_force_are_refused, card_session::an_unrecovered_character_mutes_a_t0_card, card_session::an_erroneous_pps_leaves_the_card_mute_until_a_reset [M743, M744, M761, M765, M769] |
-| §8.3 | `timing::T0Timing::wt` takes `Fi` from the same pair as the etu, so a caller that passes the pair in force after a PPS that left out `PPS1` gets `WT` with `Fd`; §10.2 names the `Fi` of `TA1`, as `CardSession::t0_waiting_time` does | apdu-exchange | `[open]` | none |
-| §8.3 | The T=0 waits are computed for the caller: `T0Timing::wt` (`WI x 960 x Fi / f`, WI `00` refused), `gt` (12 etu plus the extra guard time of `TC1`), `command_delay` (16 etu when D = 64, otherwise none) and `completion_after_sw2` (12 etu). Measuring them and applying them is the caller's: the engine and driver read no clock | apdu-exchange | `[ok]` | timing::the_t0_waiting_time_and_the_other_t0_delays [M137, M138, M139, M142] |
+| §8.3 | The T=0 waits are computed for the caller: `T0Timing::wt` (`WI x 960 x Fi / f`, WI `00` refused), `gt` (12 etu plus the extra guard time of `TC1`), `command_delay` (16 etu when D = 64, otherwise none) and `completion_after_sw2` (12 etu). Measuring them and applying them is the caller's: the engine and driver read no clock | apdu-exchange | `[ok]` | timing::the_t0_waiting_time_and_the_other_t0_delays, timing::the_t0_waiting_time_takes_fi_from_ta1_not_from_the_pair_in_force [M137, M138, M139, M142, M796] |
 | §8.3 | `bmFindexDindex` is `TA1` as it is (`FI` high nibble, `DI` low), `11h` when `TA1` is absent; a reserved Table 7 / 8 code is `ReservedFiDi`. CCID 1.1 §6.1.7 says "index into the table 7 / 8 in ISO/IEC 7816-3:1997" and the 1997 edition was not available; the 2006 tables (read) are what `apdu_core` decodes, and equality of the two is assumed. The extraction of 2006 Table 7 runs the columns together (read as `0000` 372, `0001` 372 ... `1101` 2048) | ccid-usb | `[unread]` | atr_parameters::a_t0_atr_gives_the_five_fields_from_ta1_tc1_and_tc2 [M111], atr_parameters::reserved_and_implicit_values_are_refused_not_guessed |
 | §8.3 | `bGuardTimeT0` and `bGuardTimeT1` are `TC1` (`N`), `00h` when absent; `FFh` passes through, which is what both standards say (T=0: 12 etu, "FFh is the same as 00h"; T=1: CGT 11 etu, "reduced by 1 etu") | ccid-usb | `[ok]` | atr_parameters::a_t0_atr_gives_the_five_fields_from_ta1_tc1_and_tc2 [M112], atr_parameters::the_guard_time_and_the_checksum_bits_pass_through_untouched |
 | §8.3 | `bClockStop` is the first `TA` for T=15 (Table 9: not supported 00h, state L 01h, state H 02h, no preference 03h) | ccid-usb | `[ok]` | atr_parameters::the_clock_stop_indicator_maps_to_the_three_ccid_values_only_if_the_reader_can_stop [M122] |
@@ -686,9 +685,8 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §10.2 | Refused as reserved: an RFU `Fi` or `Di` in `TA1`, bits 7 and 6 of `TA2`, `TC2` `00`, a class indicator not in Table 10, a first `TB` for T=15 with bit 8 clear and not `00`, a `TC` or a second `TA` or `TB` for T=15. `TB1` and `TB2` cannot be said at all ("should not transmit them") | apdu-core | `[ok]` | atr_write::a_reserved_value_of_a_global_byte_is_refused [M546 to M552], atr_write::every_undefined_byte_after_t15_is_refused [M615, M616, M617] |
 | §10.2 | `D` = 64 in T=0: a delay of at least 16 etu between the last received character and the first character of a command (`FiDi::t0_command_delay_at_d64`) | apdu-core | `[ok]` | timing_clock::d64_in_t0_asks_for_a_16_etu_delay_before_a_command |
 | §10.2 | The waiting time of T=0 counts with `Fi` of `TA1`; the T=1 timing takes the speed in force, `R` from `TA1` when T=15 is indicated, `N` from `TC1` and BWI and CWI from the Answer-to-Reset | apdu-exchange | `[ok]` | card_session::the_waiting_times_follow_the_answer_to_reset_and_the_speed, card_session::the_guard_time_ratio_is_ta1s_when_t15_is_indicated [M764, M766, M767, M768] |
-| §10.2 | `timing::T0Timing::wt` takes `Fi` from the same pair as the etu, so a caller that passes the pair in force after a PPS that left out `PPS1` gets `WT` with `Fd`; §10.2 names the `Fi` of `TA1`, as `CardSession::t0_waiting_time` does | apdu-exchange | `[open]` | none |
 | §10.2 | Error signal and character repetition on a parity error is the driver's, in both directions ("Both the card and the interface device shall use the error signal and character repetition according to 7.3"); the engine is never given a character that failed parity. Recorded as a boundary, not coded | apdu-exchange | `[open]` | none |
-| §10.2 | The T=0 waits are computed for the caller: `T0Timing::wt` (`WI x 960 x Fi / f`, WI `00` refused), `gt` (12 etu plus the extra guard time of `TC1`), `command_delay` (16 etu when D = 64, otherwise none) and `completion_after_sw2` (12 etu). Measuring them and applying them is the caller's: the engine and driver read no clock | apdu-exchange | `[ok]` | timing::the_t0_waiting_time_and_the_other_t0_delays [M137, M138, M139, M142] |
+| §10.2 | The T=0 waits are computed for the caller: `T0Timing::wt` (`WI x 960 x Fi / f`, WI `00` refused), `gt` (12 etu plus the extra guard time of `TC1`), `command_delay` (16 etu when D = 64, otherwise none) and `completion_after_sw2` (12 etu). Measuring them and applying them is the caller's: the engine and driver read no clock | apdu-exchange | `[ok]` | timing::the_t0_waiting_time_and_the_other_t0_delays, timing::the_t0_waiting_time_takes_fi_from_ta1_not_from_the_pair_in_force [M137, M138, M139, M142, M796] |
 | §10.2 | Character-level and timing duties (parity error signal and repetition, the 16 etu delay for `D = 64`, `WT`, guard time, the 12 etu after `SW2`) are the caller's, as for the engine; the driver itself is below `Transmit` (`ccid-usb`'s `T0Reader` feeds it, over a scripted mock) and is checked against no real card or reader | apdu-exchange | `[open]` | none |
 | §10.2 | The card never acknowledges one byte at a time (`INS xor FF`); parity repetition, guard time and waiting time are the caller's; the chaining rules of §12.2.1 for TPDUs are the interface device's and nothing is done for them | apdu-exchange | `[open]` | none |
 | §10.2 | `bWaitingIntegerT0` is `TC2` (`WI`), 10 when absent; `TC2` = `00h` is reserved and refused (`ReservedWi`) | ccid-usb | `[ok]` | atr_parameters::the_defaults_fill_what_the_atr_leaves_out [M124], atr_parameters::reserved_and_implicit_values_are_refused_not_guessed [M125] |
@@ -715,7 +713,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §10.3.3 | The card never acknowledges one byte at a time (`INS xor FF`); parity repetition, guard time and waiting time are the caller's; the chaining rules of §12.2.1 for TPDUs are the interface device's and nothing is done for them | apdu-exchange | `[open]` | none |
 | §10.3.3 | A `DataBlock` that is not `SW1 SW2` after at most the data asked for (`SW1` 6X but not 60, or 9X) is `T0Response`; a failed command is passed on | ccid-usb | `[ok]` | tpdu_t0::an_answer_that_is_not_data_and_a_status_is_refused [M235, M236, M237], tpdu_t0::a_failed_tpdu_is_the_readers_failure [M251] |
 | §10.3.4 | `SW1 SW2` ends the command and is returned with the data so far, unacted on; `6Cxx` and `61xx` are for the exchange layer, which already has `reissue_with_exact_le` and `get_response_for` (the tests drive those builders into `Tpdu::from_command`) | apdu-exchange | `[ok]` | t0_engine::a_status_before_the_data_ends_the_command_with_what_was_received [M88]; t0_engine::a_61xx_is_returned_not_acted_on [M88]; t0_engine::a_61xx_is_followed_by_the_existing_get_response_builder_and_mapped_as_case_2 [M73] |
-| §10.3.4 | The T=0 waits are computed for the caller: `T0Timing::wt` (`WI x 960 x Fi / f`, WI `00` refused), `gt` (12 etu plus the extra guard time of `TC1`), `command_delay` (16 etu when D = 64, otherwise none) and `completion_after_sw2` (12 etu). Measuring them and applying them is the caller's: the engine and driver read no clock | apdu-exchange | `[ok]` | timing::the_t0_waiting_time_and_the_other_t0_delays [M137, M138, M139, M142] |
+| §10.3.4 | The T=0 waits are computed for the caller: `T0Timing::wt` (`WI x 960 x Fi / f`, WI `00` refused), `gt` (12 etu plus the extra guard time of `TC1`), `command_delay` (16 etu when D = 64, otherwise none) and `completion_after_sw2` (12 etu). Measuring them and applying them is the caller's: the engine and driver read no clock | apdu-exchange | `[ok]` | timing::the_t0_waiting_time_and_the_other_t0_delays, timing::the_t0_waiting_time_takes_fi_from_ta1_not_from_the_pair_in_force [M137, M138, M139, M142, M796] |
 | §10.3.4 | Character-level and timing duties (parity error signal and repetition, the 16 etu delay for `D = 64`, `WT`, guard time, the 12 etu after `SW2`) are the caller's, as for the engine; the driver itself is below `Transmit` (`ccid-usb`'s `T0Reader` feeds it, over a scripted mock) and is checked against no real card or reader | apdu-exchange | `[open]` | none |
 | §10.3.4 | The five header bytes are read one character at a time; CLA `FF` is answered `6E 00` and INS `6X`, `9X` `6D 00`, never acknowledged | apdu-exchange | `[ok]` | t0_card::cla_ff_and_ins_6x_9x_get_a_status_and_no_ack [M423] |
 | §11.2 | `BGT = 22 etu` | apdu-core | `[ok]` | fidi_pps::bgt_is_22_etu [MF8] |
