@@ -261,6 +261,15 @@ Tests are in `tests/tpdu_secure.rs`; every byte string is `constructed`.
 | [ok] | A cancelled entry is `CommandFailed` with its code and the next command resynchronises | CCID 1.1 §6.1.11.10; ISO/IEC 7816-3:2006 §11.6.3.2 | tpdu_secure::a_cancelled_entry_is_the_failure_and_the_next_command_resynchronises [M291] |
 | [ok] | 02h, 03h, 04h, 05h, 06h and a modification whose tail cannot be read are not the caller's to send; a structure over one message is refused; nothing is sent | CCID 1.1 §6.1.11.1, §6.1.4 | tpdu_secure::the_other_operations_are_not_the_callers_to_send [M287, M288], tpdu_secure::a_structure_longer_than_a_message_is_refused_unsent [M289] |
 
+## TPDU level against a card session
+
+`tests/card_session.rs` puts `apdu_exchange::card_session::CardSession` behind the mock device, so the host side and the card side of this workspace run against each other; every byte is `constructed`. The mock refuses to carry characters while the two sides run at different speeds. Mutations `M740` to `M772` are listed in `crates/apdu-exchange/README.md`.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | `T0Reader` and `T1Reader` exchange with the card side over T=0 and T=1, with a PPS by the host and without one | CCID 1.1 §3.2, §6.1; ISO/IEC 7816-3:2006 §6.3.1, §9 | card_session::t0_and_t1_with_and_without_pps [M748, M751, M752] |
+| [ok] | A second `IccPowerOn` is a warm reset, after which both sides are at the default speed again, and a card that then names specific mode is used without PPS | CCID 1.1 §6.1.1; ISO/IEC 7816-3:2006 §6.2.3, §6.3.1 | card_session::a_warm_reset_starts_a_new_session, card_session::a_warm_reset_into_specific_mode_changes_speed_without_pps [M740, M746] |
+
 ## Not done
 
 | Status | Obligation | Anchor | Test |

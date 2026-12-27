@@ -39,6 +39,7 @@ and PIV meaning belongs to `piv-model` and `piv-applet`. It does not depend on e
   and extended commands that come by ENVELOPE (`command` must then hold `9 + Nc` bytes). Sans-IO, no allocation.
 - PPS, in the module `pps`: `PpsExchange` (`new`, `for_atr`, `step`), `PpsEvent`, `PpsStep` (`Send`, `Receive`, `Proceed`, `Deactivate`), `PpsFailure`, `PpsExchangeError`, `pps_waiting_time`, `PPS_WAITING_TIME_ETU`. The frame type is `apdu_core::Pps`.
 - PPS, card side, in the module `pps_card`: `PpsCard` (`new`, `step`), `PpsCardEvent`, `PpsCardStep` (`Receive`, `Send`, `NotPps`, `Mute`), `PpsRefusal`, `PpsCardError`.
+- Card session, in the module `card_session`: `CardSession` (`new`, `step`, `deactivate`, `protocol`, `speed`, `negotiated`, `t0`, `t1`, `t1_mut`, `set_chain_turns`, `t0_waiting_time`, `t1_timing`), `CardSessionEvent`, `CardSessionStep`, `CardSessionError`, `CardMute`, `ResetKind`, `Speed`, `TX_LEN`. Reset, Answer-to-Reset, PPS or the first protocol character, then `T0Card` or `T1Card`, character by character; `then` of a `Send` says when to change speed. Sans-IO, no allocation.
 - Warm reset, in the module `reset`: `warm_reset_allowed`, `judge_reset_answer`, `ResetAnswer`, `RESET_LOW_CYCLES`, `RESET_IO_HIGH_CYCLES`, `RESET_ANSWER_MAX_CYCLES`, `WARM_RESET_MIN_CYCLES_AFTER_T0`.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`.
 - T=0 APDU driver, in the module `t0_driver` (`apdu_exchange::t0_driver`): `T0Driver` (`new(command, options, scratch)`, `step`), `T0Options` (`policy`, `get_response_le`; `DEFAULT`, `with_*`), `GetResponseLe` (`Sw2`, `MinNeNx`), `DriverError`. Sans-IO, below `Transmit` (`ccid-usb`'s `T0Reader` wires it to a reader); it reads `Policy::chaining`, `wrong_le`, `max_get_response` and `get_response_cla` and ignores `chain_chunk_len` and `oversize`.
@@ -716,3 +717,43 @@ compiled. Before the fix, `t0_card::a_6cxx_to_an_enveloped_command_sends_the_who
 | M533 | `WrongLe::Report` is ignored for a string | `t0_card::a_6cxx_to_an_enveloped_command_sends_the_whole_string_again` |
 | M534 | a stopped string is handled as an answered command | `channels::an_envelope_string_that_stops_early_records_nothing` |
 | M535 | the driver sends the last ENVELOPE again after `6Cxx` | `t0_card::the_driver_returns_a_6cxx_to_an_enveloped_command_unsent` |
+
+### Card session
+
+Applied one at a time to `src/card_session.rs`, each running `apdu-exchange`'s `card_session`, `ccid-usb`'s `card_session` and `piv-applet`'s `e2e`, then restored. All compiled and failed at least one test.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M740 | a reset keeps what the session before left | `card_session::an_answer_to_reset_the_session_cannot_serve_leaves_it_inactive`, `card_session::specific_mode_with_implicit_values_says_so` and 2 more |
+| M741 | a warm reset is taken before any cold one | `card_session::before_a_cold_reset_nothing_is_taken` |
+| M742 | `deactivate` keeps the protocol state | `card_session::an_answer_to_reset_the_session_cannot_serve_leaves_it_inactive`, `card_session::before_a_cold_reset_nothing_is_taken` |
+| M743 | an ATR offering another protocol is taken | `card_session::an_answer_to_reset_the_session_cannot_serve_leaves_it_inactive` |
+| M744 | `TA2` naming another protocol is taken | `card_session::an_answer_to_reset_the_session_cannot_serve_leaves_it_inactive` |
+| M745 | implicit values are not reported | `card_session::specific_mode_with_implicit_values_says_so` |
+| M746 | specific mode keeps the default values | `card_session::specific_mode_changes_speed_after_the_answer_to_reset`, `ccid-usb card_session::a_warm_reset_into_specific_mode_changes_speed_without_pps` |
+| M747 | `speed()` does not follow the ATR | `card_session::specific_mode_changes_speed_after_the_answer_to_reset`, `card_session::specific_mode_with_implicit_values_says_so` |
+| M748 | no change of speed after the PPS response | `card_session::a_pps_is_answered_and_the_speed_changes_after_the_response`, `ccid-usb card_session::a_warm_reset_starts_a_new_session` and 2 more |
+| M749 | a change of speed told when nothing changes | `card_session::an_erroneous_pps_leaves_the_card_mute_until_a_reset`, `card_session::a_pps_without_pps1_changes_no_speed` |
+| M750 | PPS starts T=0 whatever it agreed | `card_session::a_pps_without_pps1_changes_no_speed`, `card_session::a_reset_drops_everything_the_session_before_left` and 5 more |
+| M751 | the first T=0 character is lost | `card_session::a_short_transmit_buffer_is_refused_and_changes_nothing`, `card_session::the_first_character_of_t0_is_the_class_byte` and 11 more |
+| M752 | the first T=1 character is lost | `card_session::a_command_that_did_not_fit_can_end_again_in_a_larger_buffer`, `card_session::a_damaged_first_character_is_answered_when_the_block_has_ended` and 15 more |
+| M753 | the PPS result is not kept | `card_session::a_pps_is_answered_and_the_speed_changes_after_the_response` |
+| M754 | chain turns are lost on a new T=1 card | `card_session::chain_turns_hold_from_the_first_block_and_over_resets` |
+| M755 | the epilogue is always one byte | `card_session::a_t1_block_is_assembled_from_its_characters`, `e2e::a_tpdu_t1_reader_completes_the_flow_with_ifsc_32_and_254_and_with_crc` |
+| M756 | a block with a damaged character is taken as received | `card_session::a_damaged_first_character_is_answered_when_the_block_has_ended` |
+| M757 | a damaged `LEN` is believed | `card_session::a_damaged_len_waits_for_the_time_out` |
+| M758 | silence with no block is a damaged block | `card_session::a_block_that_stops_is_ended_by_the_time_out_and_silence_is_not` |
+| M759 | a block is not cleared once given | `card_session::an_abort_of_the_card_is_asked_through_the_session`, `card_session::a_damaged_len_waits_for_the_time_out` and 12 more |
+| M760 | a refused block keeps its last character | `card_session::a_command_that_did_not_fit_can_end_again_in_a_larger_buffer` |
+| M761 | T=0 ignores an unrecovered character | `card_session::an_unrecovered_character_mutes_a_t0_card` |
+| M762 | a reset keeps a partial block | `card_session::a_reset_drops_everything_the_session_before_left` |
+| M763 | a short transmit buffer is not refused | `card_session::a_short_transmit_buffer_is_refused_and_changes_nothing` |
+| M764 | the T=1 parameters of the ATR are ignored | `card_session::a_t1_block_is_assembled_from_its_characters`, `card_session::the_waiting_times_follow_the_answer_to_reset_and_the_speed` and 6 more |
+| M765 | a reserved `TA1` in force is read as the default | `card_session::reserved_t1_bytes_and_a_reserved_ta1_in_force_are_refused` |
+| M766 | `WT` counts with the F in force | `card_session::the_waiting_times_follow_the_answer_to_reset_and_the_speed` |
+| M767 | `R` of the guard time ignores T=15 | `card_session::the_guard_time_ratio_is_ta1s_when_t15_is_indicated` |
+| M768 | `N` is left out of the T=1 timing | `card_session::the_guard_time_ratio_is_ta1s_when_t15_is_indicated` |
+| M769 | a mute card listens again | `card_session::an_unrecovered_character_mutes_a_t0_card`, `card_session::an_erroneous_pps_leaves_the_card_mute_until_a_reset` |
+| M770 | chain turns set in mid session are not passed on | `card_session::chain_turns_set_in_mid_session_reach_the_card` |
+| M771 | a dropped command is not reported | `card_session::a_resynchronisation_reports_the_dropped_command` |
+| M772 | an aborted response chain is not reported | `card_session::an_aborted_response_chain_is_reported` |

@@ -1,8 +1,9 @@
 //! Whole flows with the host side of the workspace and the applet connected in process.
 //!
 //! The host is `apdu-exchange` (directly over the applet, or over a `ccid-usb` reader whose USB device is the
-//! [`Bench`] below); the card is `piv-applet`, behind `apdu_exchange::t1_card::T1Card` or
-//! `apdu_exchange::t0_card::T0Card` where the reader is at TPDU level. No real reader, card or key is involved.
+//! [`Bench`] below); the card is `piv-applet`, behind `apdu_exchange::card_session::CardSession` where the reader
+//! is at TPDU level: the session takes the reset, any PPS exchange and T=0 or T=1. No real reader, card or key is
+//! involved.
 //!
 //! Every byte here is CONSTRUCTED: the PIN, the ATRs, the object values, the APDUs (from the command syntax of
 //! SP 800-73-5 Part 2 §3.1 to §3.3), the CCID messages and descriptors, and the key results, which are the
@@ -15,17 +16,17 @@ mod ccid_common;
 use std::collections::VecDeque;
 
 use apdu_core::t1::{Edc, Params};
-use apdu_core::{
-    Atr, AtrGroup, AtrSpec, Command, FiDi, MAX_ATR_LEN, MAX_PPS_LEN, Negotiated, StatusWord,
+use apdu_core::{Atr, AtrGroup, AtrSpec, Command, FiDi, MAX_ATR_LEN, StatusWord};
+use apdu_exchange::card_session::{
+    CardSession, CardSessionEvent, CardSessionStep, ResetKind, Speed, TX_LEN,
 };
-use apdu_exchange::pps_card::{PpsCard, PpsCardEvent, PpsCardStep};
 use apdu_exchange::t0::{Event, Step, T0Engine, Tpdu};
-use apdu_exchange::t0_card::{self, CardEvent as T0Event, CardStep as T0Step, T0Card, Transfer};
+use apdu_exchange::t0_card::Transfer;
 use apdu_exchange::t0_driver::T0Options;
-use apdu_exchange::t1_card::{CardEvent, CardStep, T1Card};
 use apdu_exchange::{
     Buffers, Capabilities, LogicalChannels, Oversize, Policy, Transmit, exchange, exchange_tracked,
 };
+use ccid_proto::ProtocolParameters;
 use ccid_usb::{FiDiChoice, PpsOutcome, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
 use piv_applet::{KeyBackend, KeyError, PivApplet};
 use piv_model::{
@@ -199,46 +200,73 @@ enum Contacts {
         command: Vec<u8>,
         rest: Vec<u8>,
     },
-    /// A TPDU level reader with a T=1 card.
-    T1 {
-        card: Box<T1Card>,
-        command: Vec<u8>,
-        response: Vec<u8>,
-        /// Ask for a waiting time extension before answering each command.
-        wtx: bool,
-        /// Flip a bit of this block of the card (counted from 0) on its way to the host.
-        noise: Option<usize>,
-        blocks: usize,
-        bwi_seen: Vec<u8>,
-    },
-    /// A TPDU level reader with a T=0 card: the reader's side of each TPDU is `T0Engine`, the card's `T0Card`,
-    /// and they exchange one character at a time.
-    T0(Box<T0Line>),
+    /// A TPDU level reader: the card is a `CardSession`. Over T=1 the reader carries blocks; over T=0 the reader's
+    /// side of each TPDU is `T0Engine` and they exchange one character at a time.
+    Card(Box<CardLine>),
 }
 
-/// The card of a T=0 slot.
-struct T0Line {
-    card: T0Card,
+/// The card in a TPDU level slot.
+struct CardLine {
+    card: CardSession,
+    /// The protocol the reader was last told (`SetParameters`).
+    protocol: u8,
     /// Room for an extended command that comes by ENVELOPE.
     command: [u8; 1024],
     response: Vec<u8>,
-    /// Send a NULL byte before answering each command.
+    /// T=0: send a NULL byte before answering each command.
     null: bool,
     nulls: usize,
-    /// The header of every TPDU the reader sent.
+    /// T=0: the header of every TPDU the reader sent.
     tpdus: Vec<Vec<u8>>,
+    /// T=1: ask for a waiting time extension before answering each command.
+    wtx: bool,
+    /// T=1: flip a bit of this block of the card (counted from 0) on its way to the host.
+    noise: Option<usize>,
+    blocks: usize,
+    bwi_seen: Vec<u8>,
+    /// What the card was told to change to.
+    speed: Option<Speed>,
 }
 
-impl T0Line {
-    fn new(null: bool) -> Self {
+impl CardLine {
+    fn new() -> Self {
         Self {
-            card: T0Card::new(),
+            card: CardSession::new(),
+            protocol: 0,
             command: [0; 1024],
             response: Vec::new(),
-            null,
+            null: false,
             nulls: 0,
             tpdus: Vec::new(),
+            wtx: false,
+            noise: None,
+            blocks: 0,
+            bwi_seen: Vec::new(),
+            speed: None,
         }
+    }
+
+    /// A card that has had its cold reset with `atr`, for tests that drive it without a reader.
+    fn powered(atr: &[u8]) -> Self {
+        let mut line = Self::new();
+        assert_eq!(line.reset(atr), atr);
+        line
+    }
+
+    /// The reader's `IccPowerOn`: a warm reset when the card is powered already (CCID 1.1 §6.1.1).
+    fn reset(&mut self, atr: &[u8]) -> Vec<u8> {
+        let mut tx = [0; TX_LEN];
+        let mut reset = |kind| {
+            let event = CardSessionEvent::Reset { kind, atr };
+            self.card.step(event, &[], &mut tx, &mut self.command)
+        };
+        let step = reset(ResetKind::Warm)
+            .or_else(|_| reset(ResetKind::Cold))
+            .unwrap();
+        let CardSessionStep::Send { len, .. } = step else {
+            panic!("no Answer-to-Reset: {step:?}");
+        };
+        tx[..len].to_vec()
     }
 
     /// One character to the card; returns what the card sends for it, running the applet as asked.
@@ -248,33 +276,49 @@ impl T0Line {
         applet: &mut PivApplet<'_, MockKeys>,
         processed: &mut Vec<Vec<u8>>,
     ) -> Vec<u8> {
-        let mut tx = [0; t0_card::TX_LEN];
+        self.run(CardSessionEvent::Character(byte), applet, processed)
+    }
+
+    /// One event to the card and everything it leads to; returns what the card sends.
+    fn run(
+        &mut self,
+        event: CardSessionEvent<'_>,
+        applet: &mut PivApplet<'_, MockKeys>,
+        processed: &mut Vec<Vec<u8>>,
+    ) -> Vec<u8> {
+        let mut tx = [0; TX_LEN];
         let mut sent = Vec::new();
-        let mut event = T0Event::Character(byte);
+        let mut event = event;
         loop {
             let step = self
                 .card
                 .step(event, &self.response, &mut tx, &mut self.command)
                 .unwrap();
             event = match step {
-                T0Step::Receive => return sent,
-                T0Step::Send { len } => {
+                CardSessionStep::Receive => return sent,
+                CardSessionStep::Send { len, then, .. } => {
+                    self.speed = then.or(self.speed);
                     sent.extend_from_slice(&tx[..len]);
-                    if tx[..len] != [0x60] {
+                    if self.card.protocol() != Some(0) || tx[..len] != [0x60] {
                         return sent;
                     }
                     self.nulls += 1;
-                    T0Event::Respond
+                    CardSessionEvent::Respond
                 }
-                T0Step::Header(header) => T0Event::Transfer(piv_transfer(header[1])),
-                T0Step::Command { len } => {
+                CardSessionStep::Header(header) => {
+                    CardSessionEvent::Transfer(piv_transfer(header[1]))
+                }
+                CardSessionStep::Command { len } => {
                     self.response = answer(applet, processed, &self.command[..len]);
-                    if self.null {
-                        T0Event::Null
+                    if self.wtx {
+                        CardSessionEvent::RequestWtx(3)
+                    } else if self.null {
+                        CardSessionEvent::Null
                     } else {
-                        T0Event::Respond
+                        CardSessionEvent::Respond
                     }
                 }
+                other => panic!("the card says {other:?}"),
             };
         }
     }
@@ -344,10 +388,6 @@ struct Bench<'a> {
     applet: PivApplet<'a, MockKeys>,
     contacts: Contacts,
     atr: Vec<u8>,
-    /// The card's PPS exchange, while the characters after the Answer-to-Reset may still be one.
-    pps: Option<PpsCard>,
-    /// What the card agreed to by PPS.
-    negotiated: Option<Negotiated>,
     queue: VecDeque<Vec<u8>>,
     /// Command APDUs or TPDUs the applet processed.
     processed: Vec<Vec<u8>>,
@@ -359,8 +399,6 @@ impl<'a> Bench<'a> {
             applet,
             contacts,
             atr,
-            pps: None,
-            negotiated: None,
             queue: VecDeque::new(),
             processed: Vec::new(),
         }
@@ -381,22 +419,6 @@ fn answer(
 impl Bench<'_> {
     /// The answer to one `XfrBlock`: `bChainParameter` and `abData`.
     fn xfr(&mut self, bwi: u8, level: u16, data: &[u8]) -> (u8, Vec<u8>) {
-        if let Some(mut card) = self.pps.take() {
-            let mut tx = [0; MAX_PPS_LEN];
-            for (i, &b) in data.iter().enumerate() {
-                match card.step(PpsCardEvent::Character(b), &mut tx).unwrap() {
-                    PpsCardStep::Receive => {}
-                    PpsCardStep::Send { len, negotiated } => {
-                        assert_eq!(i + 1, data.len(), "characters after PCK");
-                        self.negotiated = Some(negotiated);
-                        return (0, tx[..len].to_vec());
-                    }
-                    // Not a PPS: the characters are the protocol's.
-                    PpsCardStep::NotPps { .. } => break,
-                    PpsCardStep::Mute(why) => panic!("the card is silent: {why:?}"),
-                }
-            }
-        }
         match &mut self.contacts {
             Contacts::Apdu {
                 extended,
@@ -428,51 +450,30 @@ impl Bench<'_> {
                 };
                 (chain, piece)
             }
-            Contacts::T1 {
-                card,
-                command,
-                response,
-                wtx,
-                noise,
-                blocks,
-                bwi_seen,
-            } => {
-                bwi_seen.push(bwi);
-                let mut tx = [0; 259];
-                let mut step = card
-                    .step(CardEvent::Received(data), response, &mut tx, command)
-                    .unwrap();
-                loop {
-                    match step {
-                        CardStep::Send { len, .. } => {
-                            let mut piece = tx[..len].to_vec();
-                            if *noise == Some(*blocks) {
-                                *piece.last_mut().unwrap() ^= 0x01;
-                            }
-                            *blocks += 1;
-                            return (0, piece);
-                        }
-                        CardStep::Command { len } => {
-                            *response =
-                                answer(&mut self.applet, &mut self.processed, &command[..len]);
-                            let event = if *wtx {
-                                CardEvent::RequestWtx(3)
-                            } else {
-                                CardEvent::Respond
-                            };
-                            step = card.step(event, response, &mut tx, command).unwrap();
-                        }
-                        // The reply to S(WTX request): the answer was ready all along.
-                        CardStep::Wait => {
-                            step = card
-                                .step(CardEvent::Respond, response, &mut tx, command)
-                                .unwrap();
-                        }
-                        CardStep::Aborted => panic!("the card asked for no abortion"),
-                    }
+            Contacts::Card(line) => {
+                line.bwi_seen.push(bwi);
+                let pps = line.card.protocol().is_none() && data[0] == 0xFF;
+                if !pps && line.protocol == 0 {
+                    return (0, line.tpdu(data, &mut self.applet, &mut self.processed));
                 }
+                let mut piece = Vec::new();
+                for &b in data {
+                    assert!(piece.is_empty(), "characters after the card's answer");
+                    piece = line.character(b, &mut self.applet, &mut self.processed);
+                }
+                // The reply to S(WTX request): the answer was ready all along.
+                if piece.is_empty() && line.wtx {
+                    let respond = CardSessionEvent::Respond;
+                    piece = line.run(respond, &mut self.applet, &mut self.processed);
+                }
+                if !pps {
+                    if line.noise == Some(line.blocks) {
+                        *piece.last_mut().unwrap() ^= 0x01;
+                    }
+                    line.blocks += 1;
+                }
+                (0, piece)
             }
-            Contacts::T0(line) => (0, line.tpdu(data, &mut self.applet, &mut self.processed)),
         }
     }
 }
@@ -487,10 +488,20 @@ impl UsbBulk for Bench<'_> {
         let (slot, seq) = (message.slot, message.seq);
         let reply = match message.body {
             CommandBody::IccPowerOn { .. } => {
-                ccid_common::data_block(slot, seq, 0, 0, 0, &self.atr)
+                let atr = match &mut self.contacts {
+                    Contacts::Card(line) => line.reset(&self.atr),
+                    Contacts::Apdu { .. } => self.atr.clone(),
+                };
+                ccid_common::data_block(slot, seq, 0, 0, 0, &atr)
             }
             CommandBody::IccPowerOff => ccid_common::slot_status(slot, seq, 1, 0, 0),
             CommandBody::SetParameters(parameters) => {
+                if let Contacts::Card(line) = &mut self.contacts {
+                    line.protocol = match parameters {
+                        ProtocolParameters::T0(_) => 0,
+                        ProtocolParameters::T1(_) => 1,
+                    };
+                }
                 let response = ccid_proto::Response {
                     slot,
                     seq,
@@ -1075,15 +1086,10 @@ fn t1_flow<'a>(
     let params = Params::from_atr(&Atr::parse(&atr).unwrap())
         .unwrap()
         .unwrap();
-    let contacts = Contacts::T1 {
-        card: Box::new(T1Card::new(params).unwrap()),
-        command: vec![0; 1024],
-        response: Vec::new(),
-        wtx,
-        noise,
-        blocks: 0,
-        bwi_seen: Vec::new(),
-    };
+    let mut line = CardLine::new();
+    line.wtx = wtx;
+    line.noise = noise;
+    let contacts = Contacts::Card(Box::new(line));
     let bench = Bench::new(applet(values, objects), contacts, atr);
     let mut scratch = [0; 271];
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
@@ -1100,12 +1106,8 @@ fn t1_flow<'a>(
 }
 
 fn blocks_and_bwi<'b>(bench: &'b Bench<'_>) -> (usize, &'b [u8]) {
-    match &bench.contacts {
-        Contacts::T1 {
-            blocks, bwi_seen, ..
-        } => (*blocks, bwi_seen),
-        _ => panic!("not a T=1 bench"),
-    }
+    let line = card_line(bench);
+    (line.blocks, &line.bwi_seen)
 }
 
 #[test]
@@ -1161,7 +1163,9 @@ fn a_corrupted_t1_block_is_recovered_without_running_a_command_twice() {
 
 /// A TPDU level reader with a T=0 card: ATR, parameters, `T0Reader`, the whole flow. Returns the bench.
 fn t0_flow<'a>(values: &'a Values, objects: &'a [(DataObject, &'a [u8])], null: bool) -> Bench<'a> {
-    let contacts = Contacts::T0(Box::new(T0Line::new(null)));
+    let mut line = CardLine::new();
+    line.null = null;
+    let contacts = Contacts::Card(Box::new(line));
     let bench = Bench::new(applet(values, objects), contacts, atr_t0());
     let mut scratch = [0; 271];
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
@@ -1177,10 +1181,10 @@ fn t0_flow<'a>(values: &'a Values, objects: &'a [(DataObject, &'a [u8])], null: 
     t0.into_reader().into_usb()
 }
 
-fn t0_line<'b>(bench: &'b Bench<'_>) -> &'b T0Line {
+fn card_line<'b>(bench: &'b Bench<'_>) -> &'b CardLine {
     match &bench.contacts {
-        Contacts::T0(line) => line,
-        _ => panic!("not a T=0 bench"),
+        Contacts::Card(line) => line,
+        Contacts::Apdu { .. } => panic!("not a TPDU level bench"),
     }
 }
 
@@ -1194,8 +1198,8 @@ fn a_tpdu_t0_reader_completes_the_flow() {
     assert_eq!(chain_links(&bench.processed), 4);
     // The applet divides long responses itself, and is asked for the rest as often as over T=1.
     assert_eq!(get_responses(&bench.processed), 13);
-    let line = t0_line(&bench);
-    assert_eq!(line.card.held_len(), 0);
+    let line = card_line(&bench);
+    assert_eq!(line.card.t0().unwrap().held_len(), 0);
     // The reader sent one GET RESPONSE more for each of the eleven commands with data that were answered with
     // data (SELECT, three GET DATA, seven GENERAL AUTHENTICATE): the card answers that one from what it holds.
     assert_eq!(line.tpdus.len(), bench.processed.len() + 11);
@@ -1208,7 +1212,7 @@ fn null_bytes_of_a_t0_card_do_not_disturb_the_flow() {
     let objects = values.objects();
     let bench = t0_flow(&values, &objects, true);
     assert_every_operation_reached_the_keys(&bench.applet);
-    assert_eq!(t0_line(&bench).nulls, bench.processed.len());
+    assert_eq!(card_line(&bench).nulls, bench.processed.len());
 }
 
 /// With an ENVELOPE buffer the reader takes extended APDUs, so the long commands go whole: the card side
@@ -1217,7 +1221,7 @@ fn null_bytes_of_a_t0_card_do_not_disturb_the_flow() {
 fn extended_commands_reach_the_applet_over_a_t0_reader_by_envelope() {
     let values = Values::new();
     let objects = values.objects();
-    let contacts = Contacts::T0(Box::new(T0Line::new(false)));
+    let contacts = Contacts::Card(Box::new(CardLine::new()));
     let bench = Bench::new(applet(&values, &objects), contacts, atr_t0());
     let mut scratch = [0; 271];
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
@@ -1247,9 +1251,9 @@ fn extended_commands_reach_the_applet_over_a_t0_reader_by_envelope() {
         assert_eq!(c[c.len() - 2..], [0, 0]);
     }
     // Each string is longer than 255 and shorter than 510 bytes: two ENVELOPE TPDUs.
-    let line = t0_line(&bench);
+    let line = card_line(&bench);
     assert_eq!(line.tpdus.iter().filter(|t| t[1] == 0xC2).count(), 8);
-    assert_eq!(line.card.held_len(), 0);
+    assert_eq!(line.card.t0().unwrap().held_len(), 0);
 }
 
 /// SELECT over T=0 is `61xx` and then GET RESPONSE (ISO/IEC 7816-3:2006 §12.2.5): the TPDUs, byte for byte.
@@ -1259,7 +1263,7 @@ fn a_t0_select_is_two_tpdus() {
     let objects = values.objects();
     let mut applet = applet(&values, &objects);
     let mut processed = Vec::new();
-    let mut line = T0Line::new(false);
+    let mut line = CardLine::powered(&atr_t0());
     let mut command = vec![0x00, 0xA4, 0x04, 0x00, 11];
     command.extend_from_slice(&PIV_AID);
     let first = line.tpdu(&command, &mut applet, &mut processed);
@@ -1286,7 +1290,7 @@ fn a_dropped_part_of_an_object_is_never_replaced_by_the_next_one() {
     ] {
         let mut applet = applet(&values, &objects);
         let mut processed = Vec::new();
-        let mut line = T0Line::new(false);
+        let mut line = CardLine::powered(&atr_t0());
         let mut select = vec![0x00, 0xA4, 0x04, 0x00, 11];
         select.extend_from_slice(&PIV_AID);
         line.tpdu(&select, &mut applet, &mut processed);
@@ -1301,7 +1305,7 @@ fn a_dropped_part_of_an_object_is_never_replaced_by_the_next_one() {
         assert_eq!(line.tpdu(&get, &mut applet, &mut processed), [0x61, 0x00]);
         let seen = processed.len();
 
-        let mut header = |line: &mut T0Line, header: [u8; 5]| -> Vec<u8> {
+        let mut header = |line: &mut CardLine, header: [u8; 5]| -> Vec<u8> {
             header
                 .iter()
                 .flat_map(|&b| line.character(b, &mut applet, &mut processed))
@@ -1322,8 +1326,8 @@ fn a_dropped_part_of_an_object_is_never_replaced_by_the_next_one() {
 // ---- (d) PPS ----------------------------------------------------------------------------------
 
 /// A TPDU level reader that leaves the PPS to the host: the card offers T=0 and T=1 and `D` = 4 (CONSTRUCTED),
-/// the host negotiates with `Reader::negotiate_pps`, the card answers with `PpsCard`, and the whole flow runs
-/// over the protocol agreed.
+/// the host negotiates with `Reader::negotiate_pps`, the card's session answers, and the whole flow runs over the
+/// protocol agreed, at the speed agreed.
 #[test]
 fn a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow() {
     let atr = encode(&AtrSpec {
@@ -1337,21 +1341,8 @@ fn a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow(
         let values = Values::new();
         let objects = values.objects();
         let params = Params::from_atr(&parsed).unwrap().unwrap();
-        let contacts = if protocol == 0 {
-            Contacts::T0(Box::new(T0Line::new(false)))
-        } else {
-            Contacts::T1 {
-                card: Box::new(T1Card::new(params).unwrap()),
-                command: vec![0; 1024],
-                response: Vec::new(),
-                wtx: false,
-                noise: None,
-                blocks: 0,
-                bwi_seen: Vec::new(),
-            }
-        };
-        let mut bench = Bench::new(applet(&values, &objects), contacts, atr.clone());
-        bench.pps = Some(PpsCard::new(&parsed));
+        let contacts = Contacts::Card(Box::new(CardLine::new()));
+        let bench = Bench::new(applet(&values, &objects), contacts, atr.clone());
         let mut scratch = [0; 271];
         let mut reader = Reader::new(bench, info(TPDU_HOST_PPS), &mut scratch);
         let mut buf = [0; MAX_ATR_LEN];
@@ -1375,10 +1366,11 @@ fn a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow(
             t1.into_reader().into_usb()
         };
         assert_every_operation_reached_the_keys(&bench.applet);
-        let agreed = bench.negotiated.unwrap();
+        let line = card_line(&bench);
+        assert_eq!(line.card.protocol(), Some(protocol));
         assert_eq!(
-            (agreed.protocol, agreed.fi_di),
-            (protocol, FiDi::from_byte(0x13).unwrap())
+            line.speed,
+            Some(Speed::Values(FiDi::from_byte(0x13).unwrap()))
         );
     }
 }
