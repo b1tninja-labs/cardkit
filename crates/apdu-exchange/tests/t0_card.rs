@@ -11,7 +11,9 @@ use apdu_exchange::t0_card::{
     CardError, CardEvent, CardStep, MAX_COMMAND_LEN, T0Card, TX_LEN, Transfer,
 };
 use apdu_exchange::t0_driver::{GetResponseLe, T0Driver, T0Options};
-use apdu_exchange::{Buffers, Capabilities, GetResponseCla, Oversize, Policy, Transmit, exchange};
+use apdu_exchange::{
+    Buffers, Capabilities, Error, GetResponseCla, Oversize, Policy, Transmit, WrongLe, exchange,
+};
 
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
@@ -1383,6 +1385,103 @@ fn both_hosts_at_the_segment_boundary_run_the_command_once_and_whole() {
             assert_eq!((r.data, r.status.0), (value, 0x9000), "{nc} {le:?}");
             assert_eq!(seen, [want], "{nc} {le:?}");
         }
+    }
+}
+
+/// An application that answers an enveloped command `6Cxx` while its Le is not the 4 bytes there are, and the
+/// strings it was given. `stubborn` answers `6Cxx` whatever the Le.
+fn wants_le_4(seen: &mut Vec<Vec<u8>>, stubborn: bool) -> impl FnMut(&[u8]) -> Vec<u8> {
+    move |c: &[u8]| {
+        seen.push(c.to_vec());
+        if stubborn || !c.ends_with(&[0, 4]) {
+            apdu(&[], 0x6C04)
+        } else {
+            apdu(&[1, 2, 3, 4], 0x9000)
+        }
+    }
+}
+
+/// `exchange` with `Oversize::Envelope` against an application that answers `6Cxx`: the card has forgotten the
+/// string by then, so the whole of it goes again with `Le = SW2` (ISO/IEC 7816-4:2005 §5.1.3, "the same
+/// command"). Re-sending the last segment alone was read as a new string and answered `9000` for Nc = 503.
+#[test]
+fn a_6cxx_to_an_enveloped_command_sends_the_whole_string_again() {
+    for (nc, le) in [(300, 256), (503, 256), (600, 512)] {
+        for (wrong_le, stubborn) in [
+            (WrongLe::Resend, false),
+            (WrongLe::Resend, true),
+            (WrongLe::Report, false),
+        ] {
+            let data = pattern(nc);
+            let command = Command::new(0x00, 0xDB, 0x3F, 0xFF)
+                .with_data(&data)
+                .with_le(le);
+            let string = |le: u32| {
+                let mut v = vec![0x00, 0xDB, 0x3F, 0xFF, 0x00];
+                v.extend(u16::try_from(nc).unwrap().to_be_bytes());
+                v.extend(&data);
+                v.extend(u16::try_from(le).unwrap().to_be_bytes());
+                v
+            };
+            let mut rig = Rig::new();
+            rig.command = vec![0; 1024];
+            let mut seen = Vec::new();
+            let mut app = wants_le_4(&mut seen, stubborn);
+            let mut wire = Wire {
+                rig: &mut rig,
+                caps: Capabilities::SHORT_APDU.with_extended(le > 256),
+                app: &mut app,
+            };
+            let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 16]);
+            let buffers = Buffers {
+                command: &mut tx,
+                response: &mut rx,
+            };
+            let policy = Policy {
+                wrong_le,
+                ..Policy::DEFAULT.with_oversize(Oversize::Envelope)
+            };
+            let result = exchange(&mut wire, &command, &policy, buffers, &mut out)
+                .map(|r| (r.data.to_vec(), r.status.0));
+            drop(app);
+            let case = format!("{nc} {wrong_le:?} {stubborn}");
+            match (wrong_le, stubborn) {
+                (WrongLe::Report, _) => {
+                    assert_eq!(result, Ok((vec![], 0x6C04)), "{case}");
+                    assert_eq!(seen, [string(le)], "{case}");
+                }
+                (_, false) => {
+                    assert_eq!(result, Ok((vec![1, 2, 3, 4], 0x9000)), "{case}");
+                    assert_eq!(seen, [string(le), string(4)], "{case}");
+                }
+                (_, true) => {
+                    assert_eq!(result, Err(Error::RepeatedWrongLe { sw2: 4 }), "{case}");
+                    assert_eq!(seen, [string(le), string(4)], "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// `T0Driver` carries one APDU and sends no ENVELOPE twice: the `6Cxx` is the response (ISO/IEC 7816-3:2006
+/// §12.2.8 case 4E.1 a, to which 4E.2 continues).
+#[test]
+fn the_driver_returns_a_6cxx_to_an_enveloped_command_unsent() {
+    for nc in [300, 503] {
+        let data = pattern(nc);
+        let mut rig = Rig::new();
+        rig.command = vec![0; 1024];
+        let mut seen = Vec::new();
+        let got = through_the_driver(
+            &mut rig,
+            Command::new(0x00, 0xDB, 0x3F, 0xFF)
+                .with_data(&data)
+                .with_le(256),
+            T0Options::DEFAULT,
+            Transfer::IncomingThenOutgoing,
+            &mut wants_le_4(&mut seen, false),
+        );
+        assert_eq!((got, seen.len()), ((vec![], 0x6C04), 1), "{nc}");
     }
 }
 

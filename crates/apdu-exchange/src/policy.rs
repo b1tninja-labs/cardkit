@@ -131,8 +131,8 @@ pub struct Policy {
     /// but the last must answer `9000` (the card "shall be ready to receive further ENVELOPE
     /// commands"); a first `6D00` means ENVELOPE is not supported and is returned unchanged
     /// (§12.2.7), and so is any other status. The last ENVELOPE carries the command's Le, and its
-    /// response is the response to the whole command, followed by `61xx` and `6Cxx` as for any
-    /// command. [`Chaining::Never`] forbids this splitting too. The standard does not say, so this
+    /// response is the response to the whole command, followed by `61xx` as for any command; after a
+    /// `6Cxx`, [`WrongLe::Resend`] sends the whole string again with Le = SW2. [`Chaining::Never`] forbids this splitting too. The standard does not say, so this
     /// crate decides: CLA is the command's CLA unchanged, P1 and P2 are `00`, no empty ENVELOPE
     /// ends the string, and the Le of the command is also the Le of the last ENVELOPE. A command
     /// that fits one APDU is never wrapped.

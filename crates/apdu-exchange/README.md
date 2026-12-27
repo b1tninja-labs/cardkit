@@ -116,7 +116,8 @@ assert_eq!(reply.data, [1, 2]);
   this as the interface device's mapping of an extended APDU onto T=0 and ISO/IEC 7816-4:2005 §7.6.2 defines the
   command; neither says a host may do it one level up, so it is a choice of the caller. Every segment but the last
   must answer `9000`, a first `6D00` (not supported) and any other status stops the exchange and is returned, and the
-  last ENVELOPE carries the command's Le, with `61xx` and `6Cxx` handled as for any command. `Chaining::Never`
+  last ENVELOPE carries the command's Le, with `61xx` handled as for any command; after a `6Cxx` the whole string is
+  sent again with Le = SW2. `Chaining::Never`
   forbids it too. What the standard leaves to this crate: CLA is the command's own on every ENVELOPE, P1-P2 are
   `00`, no segment ends exactly before the Le in the string, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
   APDU (a card that wants the data fetched by GET RESPONSE after a `9000`, 7816-3 §12.2.8 case 4E.1 b, is not served).
@@ -242,8 +243,8 @@ outside the repository and checked with `diff`. `M21` was not used. `M38` to `M6
 | M61 | an empty I-block inside a chain is refused | `t1_engine::an_empty_i_block_may_sit_inside_a_chain` |
 | M62 | ENVELOPE segments are 254 bytes, not 255 | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `the_last_envelope_carries_the_le_and_its_response_is_the_response`, `a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, and four more |
 | M63 | the ENVELOPE instruction is `C3` | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and eight more |
-| M64 | the encapsulated APDU leaves its Le out | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
-| M65 | the Le is put on every ENVELOPE, not only the last | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
+| M64 | the encapsulated APDU leaves its Le out | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_sends_the_whole_string_again_with_le_sw2` |
+| M65 | the Le is put on every ENVELOPE, not only the last | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_sends_the_whole_string_again_with_le_sw2` |
 | M66 | a middle ENVELOPE that does not answer `9000` does not stop the exchange | `traffic::a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, `an_envelope_that_does_not_answer_9000_ends_the_exchange` |
 | M67 | `Oversize::Envelope` chains | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and nine more |
 | M68 | `Chaining::Never` is ignored by the ENVELOPE split | `traffic::chaining_never_forbids_the_envelope_split_too_and_sends_nothing` |
@@ -667,3 +668,18 @@ apdu-exchange` run, the original bytes written back; every mutation compiled.
 | M526 | a segment may end exactly before the Le | `traffic::no_envelope_segment_ends_exactly_before_the_le`, `t0_card::both_hosts_at_the_segment_boundary_run_the_command_once_and_whole` |
 | M527 | the last segment is lengthened without an Le too | `traffic::no_envelope_segment_ends_exactly_before_the_le` |
 | M528 | the last segment is lengthened when it holds 1 byte, not 2 | the two tests of `M526` |
+
+`M529` to `M535`, applied once each to `src/exchange.rs` or (`M535`) `src/t0_driver.rs` by a script that checked the edited
+text occurs once, the tests of this crate and of `piv-applet` run, the original bytes written back; every mutation
+compiled. Before the fix, `t0_card::a_6cxx_to_an_enveloped_command_sends_the_whole_string_again` failed with `6700`
+(Nc = 300) and `69 85` (Nc = 503).
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M529 | no resend after `6Cxx` to an ENVELOPE string | `t0_card::a_6cxx_to_an_enveloped_command_sends_the_whole_string_again`, two `traffic` tests, `robust` |
+| M530 | the string is sent again with the old Le | the first and the two `traffic` tests |
+| M531 | a second `6Cxx` is returned, not an error | `t0_card` and `traffic::a_second_6cxx_after_an_envelope_string_is_an_error_and_a_middle_one_is_not_resent` |
+| M532 | a `6Cxx` to an earlier segment is resent too | `traffic::a_second_6cxx_after_an_envelope_string_is_an_error_and_a_middle_one_is_not_resent` |
+| M533 | `WrongLe::Report` is ignored for a string | `t0_card::a_6cxx_to_an_enveloped_command_sends_the_whole_string_again` |
+| M534 | a stopped string is handled as an answered command | `channels::an_envelope_string_that_stops_early_records_nothing` |
+| M535 | the driver sends the last ENVELOPE again after `6Cxx` | `t0_card::the_driver_returns_a_6cxx_to_an_enveloped_command_unsent` |

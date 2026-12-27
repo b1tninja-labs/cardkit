@@ -142,7 +142,6 @@ impl Transmit for Card {
         match c.ins {
             0xC0 => return Ok(self.part(ne, response)),
             0xC2 => {
-                let before = self.envelope.len();
                 self.envelope.extend_from_slice(&data);
                 // the ENVELOPE chain ends with the segment that completes the command APDU inside it
                 let Ok((inner, _)) = Command::parse(&self.envelope) else {
@@ -156,9 +155,9 @@ impl Transmit for Card {
                 }
                 let inner_le = inner.le.map_or(0, |le| le as usize);
                 let took = inner.data.to_vec();
-                // The host corrects the Le of the last ENVELOPE, not the one inside it.
+                // A card that has answered keeps nothing of the string: the whole of it has to come again.
                 if self.wrong_le(ne, response) {
-                    self.envelope.truncate(before);
+                    self.envelope.clear();
                     return Ok(2);
                 }
                 self.took = took;
