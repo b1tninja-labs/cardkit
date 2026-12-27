@@ -1,15 +1,18 @@
 //! Deterministic pseudo-random command sequences against the applet. No new dependency.
 //!
-//! Not vectors: every command is constructed, most from a valid SELECT, VERIFY, GENERAL AUTHENTICATE (whole
-//! or chained), GET DATA or GET RESPONSE and then, some of the time, damaged. The test keeps its own model of
+//! Not vectors: every command is constructed, most from a valid SELECT, VERIFY, CHANGE REFERENCE DATA, RESET
+//! RETRY COUNTER, GENERAL AUTHENTICATE (whole or chained), GET DATA or GET RESPONSE and then, some of the time,
+//! damaged. The test keeps its own model of
 //! the security status from what it sends and is answered, and checks after every command:
 //!
 //! * no panic; the response fits the buffer, the buffer after it is untouched, and it ends in a status word;
 //! * an error is only `BufferTooSmall`, writes nothing, and leaves the state as it was and the backend uncalled;
 //! * the backend is called only with the application selected and the PIN state the key asks for;
-//! * the security status and the retry counter after every command are what SP 800-73-5 Part 2 §3.2.1 says:
-//!   only the right PIN verifies; a wrong one, verified before or not, costs exactly one retry and ends the
-//!   status; a blocked PIN stays blocked; no other command moves either;
+//! * the security status, the reference data of the PIN and the PUK and their retry counters after every command
+//!   are what SP 800-73-5 Part 2 §3.2.1 to §3.2.3 say: only the current PIN verifies or changes the PIN; a
+//!   wrong value, verified before or not, costs exactly one retry of the reference it was for and ends the
+//!   status of the PIN (not for a change of the PUK); a blocked PIN stays blocked until the current PUK
+//!   unblocks it; a blocked PUK stays blocked; no other command moves any of these;
 //! * which logical channels are open, and whether PIV is selected and the PIN verified on each, are after every
 //!   command what SELECT, VERIFY and MANAGE CHANNEL make of them (ISO/IEC 7816-4:2005 §5.1.1.2, §7.1.2), and
 //!   MANAGE CHANNEL answers the status the model predicts;
@@ -26,6 +29,10 @@ use piv_model::{AlgorithmId, DataObject, KeyRef, MechanismId, PIV_AID, PIV_AID_T
 
 const RETRIES: u8 = 4;
 const PIN: [u8; 8] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0xFF, 0xFF];
+/// The other PIN a change may set, `2222222`.
+const OTHER_PIN: [u8; 8] = [0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0xFF];
+const PUK: [u8; 8] = [0x00, 0xFF, 0x80, 0x7F, 0x41, 0x01, 0xFE, 0x10];
+const OTHER_PUK: [u8; 8] = [0x5A; 8];
 /// The channels the generator works on: both class byte forms, and their ends.
 const CHANNELS: [u8; 5] = [0, 1, 3, 4, 19];
 
@@ -249,8 +256,30 @@ fn authenticate(r: &mut Rng) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn generate_commands(r: &mut Rng) -> Vec<Vec<u8>> {
-    let one = match r.below(20) {
+/// CHANGE REFERENCE DATA or RESET RETRY COUNTER, mostly with the current value and a well-formed new one.
+fn change_reference(r: &mut Rng, pin: [u8; 8], puk: [u8; 8]) -> Vec<u8> {
+    let (ins, p2, current) = match r.below(8) {
+        0..=2 => (0x24, 0x80, pin),
+        3 => (0x24, 0x81, puk),
+        _ => (0x2C, 0x80, puk),
+    };
+    let mut current = current;
+    // A blocked PUK stays so for the rest of a run, so a wrong one is the rarer.
+    let of_the_puk = ins == 0x2C || p2 == 0x81;
+    if r.below(if of_the_puk { 4 } else { 3 }) == 0 {
+        current[r.below(6)] ^= 1;
+    }
+    let new = if p2 == 0x81 {
+        [PUK, OTHER_PUK][r.below(2)]
+    } else {
+        [PIN, OTHER_PIN][r.below(2)]
+    };
+    apdu(0, ins, 0, p2, &[current, new].concat(), None)
+}
+
+fn generate_commands(r: &mut Rng, pin: [u8; 8], puk: [u8; 8]) -> Vec<Vec<u8>> {
+    let one = match r.below(24) {
+        20..=23 => change_reference(r, pin, puk),
         0 => {
             let aid: &[u8] = if r.below(4) == 0 {
                 &PIV_AID_TRUNCATED
@@ -259,9 +288,9 @@ fn generate_commands(r: &mut Rng) -> Vec<Vec<u8>> {
             };
             apdu(0, 0xA4, 0x04, 0, aid, Some(0))
         }
-        1..=3 => apdu(0, 0x20, 0, 0x80, &PIN, None),
+        1..=3 => apdu(0, 0x20, 0, 0x80, &pin, None),
         4 => {
-            let mut wrong = PIN;
+            let mut wrong = pin;
             wrong[r.below(6)] = b'7' + r.below(3) as u8;
             apdu(0, 0x20, 0, 0x80, &wrong, None)
         }
@@ -329,6 +358,9 @@ struct Model {
     /// The channel on which the last thing that happened, chain links apart, was a successful VERIFY.
     fresh: Option<u8>,
     retries: u8,
+    pin: [u8; 8],
+    puk: [u8; 8],
+    puk_retries: u8,
 }
 
 impl Model {
@@ -379,7 +411,7 @@ fn verify_rule(command: &[u8], channel: u8, model: Model) -> (bool, u8, Option<[
             let padding = cmd.data.iter().skip(digits).all(|&b| b == 0xFF);
             if cmd.data.len() != 8 || digits < 6 || !padding {
                 unchanged(Some([0x6A, 0x80]))
-            } else if cmd.data == PIN {
+            } else if cmd.data == model.pin {
                 (true, RETRIES, Some([0x90, 0x00]))
             } else {
                 let left = model.retries - 1;
@@ -388,6 +420,75 @@ fn verify_rule(command: &[u8], channel: u8, model: Model) -> (bool, u8, Option<[
         }
         _ => unchanged(None),
     }
+}
+
+/// Whether `value` is a PIN as presented to the card. SP 800-73-5 Part 2 §2.4.3.
+fn pin_form(value: &[u8]) -> bool {
+    let digits = value.iter().take_while(|b| b.is_ascii_digit()).count();
+    value.len() == 8 && digits >= 6 && value[digits..].iter().all(|&b| b == 0xFF)
+}
+
+/// Carries out CHANGE REFERENCE DATA and RESET RETRY COUNTER in the model and says what must be answered.
+/// SP 800-73-5 Part 2 §3.2.2, §3.2.3; the words for what they leave open are the ROADMAP's.
+fn reference_rule(command: &[u8], channel: u8, model: &mut Model) -> Option<[u8; 2]> {
+    let ch = usize::from(channel);
+    let (cmd, _) = apdu_core::Command::parse(command).ok()?;
+    if split(cmd.cla) != Some((channel, 0x00))
+        || !matches!(cmd.ins, 0x24 | 0x2C)
+        || !model.selected[ch]
+    {
+        return None;
+    }
+    if cmd.p1 != 0 {
+        return Some([0x6A, 0x86]);
+    }
+    let unblock = cmd.ins == 0x2C;
+    let of_puk = !unblock && cmd.p2 == 0x81;
+    if cmd.p2 != 0x80 && !of_puk {
+        return Some([0x6A, 0x88]);
+    }
+    let left = if of_puk || unblock {
+        model.puk_retries
+    } else {
+        model.retries
+    };
+    if left == 0 {
+        return Some([0x69, 0x83]);
+    }
+    if cmd.data.len() != 16 {
+        return Some([0x6A, 0x80]);
+    }
+    let (first, new) = cmd.data.split_at(8);
+    if !of_puk && !pin_form(new) || !of_puk && !unblock && !pin_form(first) {
+        return Some([0x6A, 0x80]);
+    }
+    let new: [u8; 8] = new.try_into().unwrap();
+    let right = first
+        == if of_puk || unblock {
+            model.puk
+        } else {
+            model.pin
+        };
+    if !right {
+        if !of_puk {
+            model.verified[ch] = false;
+        }
+        let counter = if of_puk || unblock {
+            &mut model.puk_retries
+        } else {
+            &mut model.retries
+        };
+        *counter -= 1;
+        return Some([0x63, 0xC0 | *counter]);
+    }
+    if unblock {
+        (model.pin, model.retries, model.puk_retries) = (new, RETRIES, RETRIES);
+    } else if of_puk {
+        (model.puk, model.puk_retries) = (new, RETRIES);
+    } else {
+        (model.pin, model.retries, model.verified[ch]) = (new, RETRIES, true);
+    }
+    Some([0x90, 0x00])
 }
 
 /// Carries out SELECT and MANAGE CHANNEL in the model and, for MANAGE CHANNEL, says what must be answered:
@@ -499,6 +600,11 @@ struct Reached {
     opened: usize,
     closed: usize,
     keys_off_the_basic_channel: usize,
+    pins_changed: usize,
+    puks_changed: usize,
+    unblocked: usize,
+    unblocked_when_blocked: usize,
+    puk_blocked: usize,
 }
 
 #[test]
@@ -512,6 +618,8 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
         let objects: [(DataObject, &[u8]); 1] = [(DataObject::CardCapability, &small)];
         let mut applet = PivApplet::new()
             .with_pin(&PIN[..6], RETRIES)
+            .unwrap()
+            .with_puk(&PUK, RETRIES)
             .unwrap()
             .with_chuid(&chuid)
             .unwrap()
@@ -528,6 +636,9 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             verified: [false; 20],
             fresh: None,
             retries: RETRIES,
+            pin: PIN,
+            puk: PUK,
+            puk_retries: RETRIES,
         };
         model.reset();
         let mut channel = 0;
@@ -555,7 +666,8 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                             apdu(0, 0xA4, 0x04, 0, &PIV_AID, Some(0)),
                             channel,
                         ));
-                        queue.push_back(on_channel(apdu(0, 0x20, 0, 0x80, &PIN, None), channel));
+                        let verify = apdu(0, 0x20, 0, 0x80, &model.pin, None);
+                        queue.push_back(on_channel(verify, channel));
                     }
                 }
                 if r.below(8) == 0 {
@@ -563,7 +675,7 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                     queue.push_back(on_channel(manage(&mut r), from));
                 }
                 queue.extend(
-                    generate_commands(&mut r)
+                    generate_commands(&mut r, model.pin, model.puk)
                         .into_iter()
                         .map(|c| on_channel(c, channel)),
                 );
@@ -575,7 +687,10 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                 } else {
                     channel
                 };
-                for c in generate_commands(&mut r).into_iter().rev() {
+                for c in generate_commands(&mut r, model.pin, model.puk)
+                    .into_iter()
+                    .rev()
+                {
                     queue.push_front(on_channel(c, other));
                 }
             }
@@ -657,13 +772,33 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                 usize::from(model.verified[at] && retries < model.retries);
             reached.blocked += usize::from(model.retries == 0);
             let presented = apdu_core::Command::parse(&command)
-                .is_ok_and(|(c, _)| c.ins == 0x20 && c.data == PIN);
+                .is_ok_and(|(c, _)| c.ins == 0x20 && c.data == model.pin);
             let link = command.first().and_then(|&c| split(c)) == Some((on, 0x10))
                 && command.get(1) == Some(&0x87)
                 && ok;
             model.fresh = (ok && presented || link && model.fresh == Some(on)).then_some(on);
             model.verified[at] = verified;
             model.retries = retries;
+            // CHANGE REFERENCE DATA and RESET RETRY COUNTER, the only things that change reference data.
+            let before = (model.pin, model.puk, model.retries);
+            if let Some(word) = reference_rule(&command, on, &mut model) {
+                assert_eq!(sw, word, "{ctx}");
+                reached.pins_changed +=
+                    usize::from(ok && command[1] == 0x24 && model.pin != before.0);
+                reached.puks_changed += usize::from(model.puk != before.1);
+                let unblock = ok && command[1] == 0x2C;
+                reached.unblocked += usize::from(unblock);
+                reached.unblocked_when_blocked += usize::from(unblock && before.2 == 0);
+            }
+            reached.puk_blocked += usize::from(model.puk_retries == 0);
+            let digits = model.pin.iter().take_while(|b| b.is_ascii_digit()).count();
+            assert_eq!(
+                applet.pin_reference_data(),
+                Some(&model.pin[..digits]),
+                "{ctx}"
+            );
+            assert_eq!(applet.puk_reference_data(), Some(&model.puk), "{ctx}");
+            assert_eq!(applet.puk_retries_left(), Some(model.puk_retries), "{ctx}");
 
             // SELECT and MANAGE CHANNEL, the only things that open, close and select.
             let before = model.open;
@@ -673,7 +808,11 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             reached.opened += (0..20).filter(|&n| !before[n] && model.open[n]).count();
             reached.closed += (0..20).filter(|&n| before[n] && !model.open[n]).count();
             assert_channels(&applet, &model, &ctx);
-            assert_eq!(applet.pin_retries_left(), Some(retries), "{ctx}: retries");
+            assert_eq!(
+                applet.pin_retries_left(),
+                Some(model.retries),
+                "{ctx}: retries"
+            );
 
             // The response, whole or in parts.
             let get_response = command.get(1) == Some(&0xC0);
@@ -715,15 +854,20 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
     assert!(
         reached.calls.iter().all(|&n| n > 300)
             && reached.long_responses > 300
-            && reached.blocked > 300
+            && reached.blocked > 200
             && reached.refused_unverified > 300
             && reached.too_small > 100
             && reached.wrong_while_verified > 100
             && reached.opened > 1000
             && reached.closed > 300
-            && reached.keys_off_the_basic_channel > 300,
+            && reached.keys_off_the_basic_channel > 300
+            && reached.pins_changed > 300
+            && reached.puks_changed > 100
+            && reached.unblocked > 100
+            && reached.unblocked_when_blocked > 5
+            && reached.puk_blocked > 300,
         "calls {:?} long {} blocked {} unverified {} small {} wrong while verified {} \
-         opened {} closed {} keys off channel 0 {}",
+         opened {} closed {} keys off channel 0 {} pins {} puks {} unblocked {} when blocked {} puk blocked {}",
         reached.calls,
         reached.long_responses,
         reached.blocked,
@@ -732,6 +876,11 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
         reached.wrong_while_verified,
         reached.opened,
         reached.closed,
-        reached.keys_off_the_basic_channel
+        reached.keys_off_the_basic_channel,
+        reached.pins_changed,
+        reached.puks_changed,
+        reached.unblocked,
+        reached.unblocked_when_blocked,
+        reached.puk_blocked
     );
 }

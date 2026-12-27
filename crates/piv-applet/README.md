@@ -5,7 +5,8 @@ The card side of the PIV Card Application of NIST SP 800-73-5 Part 2: one comman
 `docs/design/piv-applet.md`; the status of every obligation is in `ROADMAP.md`.
 
 This is rung V3: SELECT of the PIV application; GET DATA under each object's read rule; VERIFY of the PIV Card
-Application PIN (key reference `80`) with its retry counter and security status; GENERAL AUTHENTICATE with the
+Application PIN (key reference `80`) with its retry counter and security status; CHANGE REFERENCE DATA of the PIN and
+of the PIN Unblocking Key (PUK, `81`), and RESET RETRY COUNTER, which unblocks the PIN with the PUK; GENERAL AUTHENTICATE with the
 asymmetric keys, with command chaining; authentication of the PIV Card Application Administrator with key `9B`, and
 PUT DATA and GENERATE ASYMMETRIC KEY PAIR behind it; and GET RESPONSE of a response over 256 bytes.
 MANAGE CHANNEL opens and closes logical channels 1 to 19 (ISO/IEC 7816-4:2005 §7.1.2; SP 800-73-5 says nothing of
@@ -14,13 +15,15 @@ the Answer-to-Reset or EF.ATR says so: put `CHANNEL_CAPABILITY_BITS` in the thir
 crate does not write.
 The private keys and `9B` are behind the `KeyBackend` trait (`with_backend`), which the crate does not implement
 beyond `NoKeys`; for `9B` it needs `random`, `encrypt_block` and `decrypt_block`. PUT DATA writes to an `ObjectStore`
-(`with_store`), which the crate does not implement beyond `NoStore`. CHANGE REFERENCE DATA and
-RESET RETRY COUNTER are refused with `6A 81`, secure messaging with `68 82`, an unknown instruction with
+(`with_store`), which the crate does not implement beyond `NoStore`. Secure messaging is refused with `68 82`, an unknown instruction with
 `6D 00`. No CCID side.
 
-The retry counter lives in the applet value: keep the value for as long as the card is meant to remember it.
-`reset` is a card reset; it clears the security statuses and keeps the counter. To remember it longer, store
-`pin_retries_left` yourself and give it back with `with_pin_retries_left`; 0 is a blocked PIN.
+The PIN, the PUK (`with_puk`, 8 bytes of any value, retry value 1 to 15) and their retry counters live in the applet
+value: keep the value for as long as the card is meant to remember them. `reset` is a card reset; it clears the security
+statuses and keeps the reference data and counters. To remember them longer, store `pin_reference_data`,
+`puk_reference_data`, `pin_retries_left` and `puk_retries_left` yourself after each command, before the response leaves,
+and give them back with `with_pin_retries_left` and `with_puk_retries_left`; a count of 0 is blocked. The first two are
+secrets.
 
 ## Dependencies
 
