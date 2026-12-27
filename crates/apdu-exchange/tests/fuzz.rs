@@ -7,10 +7,12 @@
 // Narrowing a generated number to an index or a byte is the point of a generator.
 #![allow(clippy::cast_possible_truncation)]
 
+use std::collections::VecDeque;
+
 use apdu_core::t1::{Block, Edc, Params, Pcb, RCode, SKind};
 use apdu_core::{Command, StatusWord};
 use apdu_exchange::t0::{self, T0Engine, Tpdu};
-use apdu_exchange::t0_card::{CardEvent, CardStep, T0Card, TX_LEN, Transfer};
+use apdu_exchange::t0_card::{CardEvent, CardStep, MAX_COMMAND_LEN, T0Card, TX_LEN, Transfer};
 use apdu_exchange::t0_driver::{GetResponseLe, T0Driver, T0Options};
 use apdu_exchange::t1::{Event, Step, T1Engine, T1Error};
 use apdu_exchange::{Chaining, Policy};
@@ -330,21 +332,60 @@ fn t0_engine_and_driver_survive_arbitrary_events() {
     }
 }
 
-/// Headers that reach every branch come up often: CLA `00` and `FF`, GET RESPONSE, a refused INS, short P3.
+/// The characters of the ENVELOPE TPDUs of one extended command: some short of it, some past it, some with a
+/// bad 5th byte, a segment of another CLA or an empty one.
+fn envelope_characters(r: &mut Rng) -> VecDeque<u8> {
+    let nc = [1u16, 2, 200, 252, 300, 600][r.below(6) as usize];
+    let mut string = vec![0x00, 0xDB, 0x3F, 0xFF, u8::from(r.below(12) == 0)];
+    string.extend(nc.to_be_bytes());
+    string.extend((0..nc).map(|_| 0x5A));
+    match r.below(5) {
+        0 => string.extend([0, 0]),
+        1 => string.extend([0, 0, 0]),
+        2 => string.truncate(string.len() - 1),
+        _ => {}
+    }
+    let segment = [1usize, 5, 100, 255, 255, 255][r.below(6) as usize];
+    let mut characters = VecDeque::new();
+    for data in string.chunks(segment) {
+        let cla = u8::from(r.below(40) == 0);
+        let p3 = if r.below(60) == 0 { 0 } else { data.len() };
+        characters.extend([cla, 0xC2, 0, 0, u8::try_from(p3).unwrap()]);
+        characters.extend(&data[..p3]);
+    }
+    characters
+}
+
+/// Headers that reach every branch come up often: CLA `00` and `FF`, GET RESPONSE, a refused INS, short P3, and
+/// whole ENVELOPE strings.
 #[test]
 fn t0_card_survives_arbitrary_events_and_buffers() {
-    let (mut commands, mut fetched) = (0, 0);
+    let (mut commands, mut fetched, mut enveloped) = (0, 0, 0);
     for seed in 1..2000u64 {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut card = T0Card::new();
         let mut response = vec![0x90, 0x00];
-        let (mut tx, mut command) = ([0; 300], [0; 300]);
-        for _ in 0..300 {
+        let (mut tx, mut command) = ([0; 300], [0; 700]);
+        let mut queued = VecDeque::new();
+        // The card asks for no character here: it waits for the caller's answer.
+        let mut waiting = false;
+        for _ in 0..1500 {
+            if queued.is_empty() && r.below(60) == 0 {
+                queued = envelope_characters(&mut r);
+                // From a command boundary, or hardly any string would be read as it was written.
+                card.reset();
+                waiting = false;
+            }
             let pick = |r: &mut Rng, from: &[u8]| {
                 let i = r.below(from.len() as u64 + 1) as usize;
                 from.get(i).copied().unwrap_or_else(|| r.byte())
             };
-            let event = match r.below(12) {
+            let choice = if queued.is_empty() || waiting || r.below(2000) == 0 {
+                r.below(12)
+            } else {
+                12
+            };
+            let event = match choice {
                 0 => CardEvent::Transfer(
                     [
                         Transfer::Incoming,
@@ -355,7 +396,8 @@ fn t0_card_survives_arbitrary_events_and_buffers() {
                 1 => CardEvent::Refuse(StatusWord(r.next() as u16)),
                 2 => CardEvent::Respond,
                 3 => CardEvent::Null,
-                _ => CardEvent::Character(pick(&mut r, &[0x00, 0xC0, 0x01, 0x02, 0x00])),
+                12 => CardEvent::Character(queued.pop_front().unwrap()),
+                _ => CardEvent::Character(pick(&mut r, &[0x00, 0xC0, 0xC2, 0x01, 0x02, 0x00])),
             };
             if event == CardEvent::Respond && r.below(4) > 0 {
                 let n = [0, 1, 2, 40, 256, 700][r.below(6) as usize];
@@ -368,10 +410,10 @@ fn t0_card_survives_arbitrary_events_and_buffers() {
             } else {
                 TX_LEN
             };
-            let room = if r.below(10) == 0 {
-                r.below(8) as usize
-            } else {
-                261
+            let room = match r.below(200) {
+                0..10 => r.below(8) as usize,
+                10 => 261,
+                _ => 700,
             };
             let step = card.step(event, &response, &mut tx[..tx_len], &mut command[..room]);
             match step {
@@ -382,11 +424,26 @@ fn t0_card_survives_arbitrary_events_and_buffers() {
                 Ok(CardStep::Command { len }) => {
                     assert!(len <= room, "seed {seed}");
                     commands += 1;
+                    enveloped += usize::from(len > MAX_COMMAND_LEN);
                 }
                 Ok(CardStep::Receive | CardStep::Header(_)) | Err(_) => {}
+            }
+            // A character refused for a short buffer is offered again.
+            if let (12, Err(_), CardEvent::Character(c)) = (choice, step, event) {
+                queued.push_front(c);
+            }
+            match step {
+                Ok(CardStep::Header(_) | CardStep::Command { .. }) => waiting = true,
+                Ok(CardStep::Send { .. } | CardStep::Receive) if event != CardEvent::Null => {
+                    waiting = false;
+                }
+                _ => {}
             }
         }
     }
     // The sweep is worth something only if it gets through commands and fetches.
-    assert!(commands > 1000 && fetched > 100, "{commands} {fetched}");
+    assert!(
+        commands > 1000 && fetched > 100 && enveloped > 100,
+        "{commands} {fetched} {enveloped}"
+    );
 }

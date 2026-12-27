@@ -35,8 +35,8 @@ and PIV meaning belongs to `piv-model` and `piv-applet`. It does not depend on e
 - T=0 card side, in the module `t0_card` (`apdu_exchange::t0_card`): `T0Card` (`new`, `step`, `reset`, `held_len`), `CardEvent`
   (`Character`, `Transfer`, `Refuse`, `Respond`, `Null`), `CardStep` (`Receive`, `Header`, `Command`, `Send`), `Transfer` (`Incoming`,
   `IncomingThenOutgoing`, `Outgoing`), `CardError`, `TX_LEN`, `MAX_COMMAND_LEN`. After each header the application says which way the
-  data goes; the card then hands over a command APDU and maps the response APDU onto `61xx`, GET RESPONSE and `6Cxx`. Short cases
-  only. Sans-IO, no allocation.
+  data goes; the card then hands over a command APDU and maps the response APDU onto `61xx`, GET RESPONSE and `6Cxx`. Short cases,
+  and extended commands that come by ENVELOPE (`command` must then hold `9 + Nc` bytes). Sans-IO, no allocation.
 - PPS, in the module `pps`: `PpsExchange` (`new`, `for_atr`, `step`), `PpsEvent`, `PpsStep` (`Send`, `Receive`, `Proceed`, `Deactivate`), `PpsFailure`, `PpsExchangeError`, `pps_waiting_time`, `PPS_WAITING_TIME_ETU`. The frame type is `apdu_core::Pps`.
 - Warm reset, in the module `reset`: `warm_reset_allowed`, `judge_reset_answer`, `ResetAnswer`, `RESET_LOW_CYCLES`, `RESET_IO_HIGH_CYCLES`, `RESET_ANSWER_MAX_CYCLES`, `WARM_RESET_MIN_CYCLES_AFTER_T0`.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`.
@@ -624,3 +624,37 @@ every mutation compiled.
 | M434 | a command that reaches the application does not end the refusal | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has` |
 | M435 | a drop by a header the application classifies is forgotten | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has` |
 | M436 | `61xx` announces at most 128 bytes, so the reader sends more GET RESPONSE TPDUs | `e2e::a_tpdu_t0_reader_completes_the_flow` and others |
+
+### ENVELOPE on the T=0 card side
+
+`M500` to `M525`, applied once each to `src/t0_card.rs` by a script that checked the edited text occurs once, the tests
+`t0_card` and `fuzz` of this crate and `e2e` of `piv-applet` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M500 | ENVELOPE is handed to the application like any command | `t0_card::an_envelope_string_is_collected_and_the_command_in_it_is_handed_over` and others, `e2e::extended_commands_reach_the_applet_over_a_t0_reader_by_envelope`, `fuzz` |
+| M501 | each segment restarts the string | the same, and `fuzz` |
+| M502 | a string not yet whole is answered `6100` | the collecting test and others, the `e2e` test |
+| M503 | a string of `7 + Nc` bytes is not taken as whole | the collecting test and others, the `e2e` test |
+| M504 | a string of `9 + Nc` bytes is not taken as whole | `t0_card::the_le_of_an_enveloped_command_is_the_strings_or_the_cards` and another |
+| M505 | the 5th byte of the string is not checked | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten`, `another_header_breaks_an_envelope_string_off` |
+| M506 | an Lc of `0000` is accepted | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten` |
+| M507 | a string past `9 + Nc` is not refused | the same |
+| M508 | the buffer is not checked against `9 + Nc` | `t0_card::an_envelope_that_does_not_fit_the_command_buffer_gets_6700` |
+| M509 | no room check before the ACK | the same |
+| M510 | an empty ENVELOPE is acknowledged | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten`, `fuzz` |
+| M511 | P1 P2 of ENVELOPE not checked | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten` |
+| M512 | a segment of another CLA continues the string | the same |
+| M513 | another header keeps the string (survived until the test answered it with response data) | `t0_card::another_header_breaks_an_envelope_string_off` |
+| M514 | a broken-off string is not recorded as a drop | the same |
+| M515 | the Le `0000` is not appended | `t0_card::the_le_of_an_enveloped_command_is_the_strings_or_the_cards` and others, the `e2e` test |
+| M516 | `Outgoing` for a string appends no Le | `t0_card::the_le_of_an_enveloped_command_is_the_strings_or_the_cards` |
+| M517 | the appended Le bytes are not cleared | the same, the `e2e` test |
+| M518 | an enveloped command does not end the refusal of GET RESPONSE | `t0_card::the_first_envelope_drops_held_data_and_the_command_ends_the_refusal` |
+| M519 | no GET RESPONSE is awaited after an enveloped case 4 command | `t0_card::the_response_of_an_enveloped_command_waits_for_get_response` and another |
+| M520 | a status that ends the string keeps it (survived until the test began a new string after it) | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten` |
+| M521 | a shrunken buffer panics instead of an error | `t0_card::an_enveloped_command_takes_null_and_refuse_and_errors_change_nothing`, `fuzz` |
+| M522 | the first ENVELOPE keeps the held data | `t0_card::the_first_envelope_drops_held_data_and_the_command_ends_the_refusal` |
+| M523 | the header of the string says `P3 = 01` | the collecting test and another |
+| M524 | no NULL while a string waits for its direction | `t0_card::an_enveloped_command_takes_null_and_refuse_and_errors_change_nothing` |
+| M525 | `C3` is collected too | `t0_card::an_envelope_c3_reaches_the_application_as_any_command` and another |

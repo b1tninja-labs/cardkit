@@ -212,7 +212,8 @@ enum Contacts {
 /// The card of a T=0 slot.
 struct T0Line {
     card: T0Card,
-    command: [u8; t0_card::MAX_COMMAND_LEN],
+    /// Room for an extended command that comes by ENVELOPE.
+    command: [u8; 1024],
     response: Vec<u8>,
     /// Send a NULL byte before answering each command.
     null: bool,
@@ -225,7 +226,7 @@ impl T0Line {
     fn new(null: bool) -> Self {
         Self {
             card: T0Card::new(),
-            command: [0; t0_card::MAX_COMMAND_LEN],
+            command: [0; 1024],
             response: Vec::new(),
             null,
             nulls: 0,
@@ -1074,6 +1075,47 @@ fn null_bytes_of_a_t0_card_do_not_disturb_the_flow() {
     let bench = t0_flow(&values, &objects, true);
     assert_every_operation_reached_the_keys(&bench.applet);
     assert_eq!(t0_line(&bench).nulls, bench.processed.len());
+}
+
+/// With an ENVELOPE buffer the reader takes extended APDUs, so the long commands go whole: the card side
+/// collects each ENVELOPE string (ISO/IEC 7816-3:2006 §12.2.7, §12.2.8) and the applet sees one command.
+#[test]
+fn extended_commands_reach_the_applet_over_a_t0_reader_by_envelope() {
+    let values = Values::new();
+    let objects = values.objects();
+    let contacts = Contacts::T0(Box::new(T0Line::new(false)));
+    let bench = Bench::new(applet(&values, &objects), contacts, atr_t0());
+    let mut scratch = [0; 271];
+    let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
+    let mut buf = [0; 33];
+    let atr = reader
+        .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+        .unwrap();
+    reader
+        .set_parameters_from_atr(&atr, FiDiChoice::Default)
+        .unwrap();
+    let mut envelope = [0; 1024];
+    let mut t0 = T0Reader::new(reader, T0Options::DEFAULT)
+        .unwrap()
+        .with_envelope_buffer(&mut envelope);
+    whole_flow(&mut t0, &values);
+    let bench = t0.into_reader().into_usb();
+
+    assert_every_operation_reached_the_keys(&bench.applet);
+    assert_eq!(chain_links(&bench.processed), 0);
+    assert!(bench.processed.iter().all(|c| c[1] != 0xC2));
+    // The four RSA operations have more than 255 data bytes: extended, with the Le `0000` the card supplies.
+    let extended: Vec<&Vec<u8>> = bench.processed.iter().filter(|c| c.len() > 261).collect();
+    assert_eq!(extended.len(), 4);
+    for c in extended {
+        let nc = usize::from(u16::from_be_bytes([c[5], c[6]]));
+        assert_eq!((c[1], c[4], c.len()), (0x87, 0, nc + 9));
+        assert_eq!(c[c.len() - 2..], [0, 0]);
+    }
+    // Each string is longer than 255 and shorter than 510 bytes: two ENVELOPE TPDUs.
+    let line = t0_line(&bench);
+    assert_eq!(line.tpdus.iter().filter(|t| t[1] == 0xC2).count(), 8);
+    assert_eq!(line.card.held_len(), 0);
 }
 
 /// SELECT over T=0 is `61xx` and then GET RESPONSE (ISO/IEC 7816-3:2006 §12.2.5): the TPDUs, byte for byte.
