@@ -4,7 +4,7 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 986. Placed under a clause: 894. Not placed (listed under Unanchored): 92.
+Rows read: 987. Placed under a clause: 895. Not placed (listed under Unanchored): 92.
 
 ## Summary by module
 
@@ -14,11 +14,11 @@ Rows read: 986. Placed under a clause: 894. Not placed (listed under Unanchored)
 | apdu-exchange | 179 | 28 | 31 | 238 | 401 | 219 | 19 |
 | ccid-proto | 83 | 1 | 12 | 96 | 89 | 88 | 8 |
 | ccid-usb | 148 | 14 | 11 | 173 | 256 | 158 | 15 |
-| piv-applet | 99 | 0 | 61 | 160 | 189 | 143 | 17 |
+| piv-applet | 100 | 0 | 61 | 161 | 193 | 144 | 17 |
 | piv-model | 67 | 1 | 2 | 70 | 90 | 64 | 6 |
 | usb-descriptors | 68 | 4 | 1 | 73 | 116 | 59 | 14 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 791 | 56 | 139 | 986 | 1411 | 894 | 92 |
+| **Total** | 792 | 56 | 139 | 987 | 1415 | 895 | 92 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -32,7 +32,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | apdu-exchange | 179 / 179 | 28 / 28 | 31 / 31 | 425 / 401 **differs** |
 | ccid-proto | 83 / 83 | 1 / 1 | 12 / 12 | 97 / 89 **differs** |
 | ccid-usb | 148 / 148 | 14 / 14 | 11 / 11 | 266 / 256 **differs** |
-| piv-applet | 99 / 99 | 0 / 0 | 61 / 61 | 187 / 189 **differs** |
+| piv-applet | 100 / 100 | 0 / 0 | 61 / 61 | 193 / 193 |
 | piv-model | 67 / 67 | 1 / 1 | 2 / 2 | 119 / 90 **differs** |
 | usb-descriptors | 68 / 68 | 4 / 4 | 1 / 1 | 121 / 116 **differs** |
 
@@ -46,7 +46,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | ISO/IEC 7816-3:2006 | 82 | 287 | 224 | 38 | 25 |
 | ISO/IEC 7816-4:2005 | 69 | 197 | 143 | 11 | 43 |
 | SP 800-73-5 Part 1 | 34 | 47 | 44 | 0 | 3 |
-| SP 800-73-5 Part 2 | 67 | 169 | 122 | 2 | 45 |
+| SP 800-73-5 Part 2 | 67 | 170 | 123 | 2 | 45 |
 | SP 800-78-5 | 8 | 11 | 5 | 1 | 5 |
 | USB 2.0 | 13 | 36 | 33 | 2 | 1 |
 | USB 3.2 | 3 | 4 | 4 | 0 | 0 |
@@ -1574,6 +1574,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §3.2.1 | An applet with no PIN configured answers `6A 88` for `80`. A PIV application must be able to verify `80`, so this is a configuration the standard does not have | piv-applet | `[open]` | verify::an_applet_without_a_pin_has_no_reference_80 pins the choice |
 | §3.2.1 | VERIFY to an unselected application answers `6A 81` and compares nothing; no source read gives a word | piv-applet | `[open]` | verify::verify_before_select_is_6a81_and_compares_nothing [broke: selection check off; failed] pins the choice |
 | §3.2.1 | A card reset sets the status FALSE and keeps the retry counter | piv-applet | `[ok]` | verify::a_card_reset_clears_the_status_and_keeps_the_counter [broke: status kept; counter restored; each failed] |
+| §3.2.1 | A caller that kept the retry counter gives it back with `with_pin_retries_left`: the counter starts there, 0 is blocked, a right PIN restores the retry value, and a count above the retry value is refused | piv-applet | `[ok]` | verify::a_restored_counter_is_where_the_caller_left_it, verify::a_right_pin_restores_the_retry_value_not_the_restored_count, verify::a_pin_restored_as_blocked_stays_blocked, verify::a_restored_count_above_the_retry_value_is_refused [broke: count not applied; range check off; right PIN restores less; failed] |
 | §3.2.1 | Over `apdu-exchange` directly: select, verify, a 1,856-byte object by `61 xx` and GET RESPONSE, signature (RSA 2048 and 3072 and ECDSA P-384), RSA key transport and ECDH, with command chaining for short APDUs, the "PIN Always" status of `9C` holding across the links of its chain, and long commands sent whole over extended ones | piv-applet | `[ok]` | e2e::direct_short_apdus_complete_the_whole_flow, e2e::direct_extended_apdus_send_long_commands_whole_and_still_fetch_long_responses, e2e::a_key_agreement_is_chained_in_small_pieces [broke: pin_fresh dropped by a link; chain length ignored; no GET RESPONSE; no chaining bit; failed] |
 | §3.2.1 | Each channel has its own selection and security status; the PIN retry counter is the card's | piv-applet | `[ok]` | channels::each_channel_has_its_own_security_status_and_the_card_one_retry_counter [M730] |
 | §3.2.1 | A wrong PIN, or P1 `FF`, ends the status of its own channel only, though the counter it spends is shared and may block. SP 800-73-5 sets "the security status indicator associated with the credential" to FALSE and knows of one; ISO/IEC 7816-4 leaves sharing outside its scope | piv-applet | `[open]` | channels::each_channel_has_its_own_security_status_and_the_card_one_retry_counter [M730] pins the choice |
@@ -1586,6 +1587,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §3.2.1.1 | The right PIN restores the counter to the retry value | piv-applet | `[ok]` | verify::the_right_pin_restores_the_counter [broke: not restored; failed] |
 | §3.2.1.1 | A badly formed PIN is `6A 80`; status and counter unchanged, nothing compared. The standard also allows `63 CX` | piv-applet | `[ok]` | verify::a_badly_formed_pin_is_6a80_and_costs_nothing [broke: format check off; failed] |
 | §3.2.1.1 | The retry value is 1 to 10 and the PIN 6 to 8 digits, checked at configuration | piv-applet | `[ok]` | verify::a_pin_outside_the_limits_is_refused_at_configuration [broke: upper limit off; failed] |
+| §3.2.1.1 | A caller that kept the retry counter gives it back with `with_pin_retries_left`: the counter starts there, 0 is blocked, a right PIN restores the retry value, and a count above the retry value is refused | piv-applet | `[ok]` | verify::a_restored_counter_is_where_the_caller_left_it, verify::a_right_pin_restores_the_retry_value_not_the_restored_count, verify::a_pin_restored_as_blocked_stays_blocked, verify::a_restored_count_above_the_retry_value_is_refused [broke: count not applied; range check off; right PIN restores less; failed] |
 | §3.2.1.3 | Retry counter ("10 or lower" for `00`, `80`, `96`, `97`; "Issuer Specific" for `81`, `98`) and number of unblocks ("Platform Specific" for `00`, "Issuer Specific" for the rest). Read from the raw extraction, where the rows of `96`, `97`, `98` are contiguous; the `-layout` extraction shifts them. Table 4 prints "Issuer Specific" for `98` while P2 §3.2.1 footnote 7 says the pairing code has no retry counter: the crate returns Table 4 from `retry_limit()` and the footnote from `has_retry_counter()` (`false` for `98`). Settled as far as the text allows: P2 §3.2.1.3 answers a wrong pairing code with `63 00`, never `63 CX`, which agrees with the footnote, but both are normative text and none says which governs, so both are exposed | piv-model | `[ok]` | `references::auth_reference_retry_and_unblock_cells`, `references::pairing_code_has_no_retry_counter_while_table_4_prints_issuer_specific` |
 | §3.2.2 | Case 1: header only, 4 bytes; case 2: header + Le; case 3: header + Lc + data; case 4: header + Lc + data + Le, in that order | apdu-core | `[ok]` | command_forms::short_case_1_is_the_header; command_forms::short_case_2_le_only; command_forms::short_case_3_data_only [M1]; command_forms::short_case_4_lc_then_data_then_le [M1]; command_forms::short_lengths_match_ccid_dw_length |
 | §3.2.2 | The command syntaxes (SELECT case 4, GET DATA Lc `05` + Le `00`, VERIFY without data case 1, CHANGE REFERENCE DATA case 3) encode to the case the standard names | apdu-core | `[ok]` | sp800_73_vectors::select_piv_aid_is_case_4; sp800_73_vectors::get_data_is_case_4_with_lc_05; sp800_73_vectors::verify_status_check_is_case_1; sp800_73_vectors::change_reference_data_is_case_3 |
@@ -1939,7 +1941,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | ccid-usb | `[open]` | UNVERIFIED expectation, not a fact: a CCID reader may already be claimed by an operating-system smart-card driver (for example the PC/SC stack), so exclusive USB access may not be possible without replacing or detaching that driver. Nothing in the corpus says so; it has not been tried. A backend crate would have to find out | none (CCID 1.1 is silent) | none | standard named, no clause: CCID 1.1 |
 | piv-applet | `[ok]` | A call that returns `BufferTooSmall` changes neither counter, status nor pending response | design: `piv-applet.md` §4.1 (crate rule) | verify::a_buffer_too_small_leaves_the_counter_and_the_status, get_response::a_buffer_too_small_keeps_the_pending_response_where_it_was [broke: no roll-back; both failed] | refers to the repository's own notes |
 | piv-applet | `[ok]` | `Debug` output does not depend on the PIN | crate rule | verify::debug_output_does_not_depend_on_the_pin [broke: first PIN byte printed; failed] | refers to the repository's own notes |
-| piv-applet | `[open]` | The retry counter survives only as long as the applet value: a new applet starts full | design: `piv-applet.md` §4.1 | none: no persistence is built | refers to the repository's own notes |
+| piv-applet | `[open]` | The applet persists nothing: the counter lives in the applet value, and a new applet starts full unless the caller gives the count back. Keeping it, and keeping it before the response leaves, is the caller's | design: `piv-applet.md` §4.1 | none: no persistence is built | refers to the repository's own notes |
 | piv-applet | `[open]` | GENERAL AUTHENTICATE to an unselected application is `6A 81`, as VERIFY | none | general_authenticate::before_select_it_is_6a81_and_uses_no_key [broke: check off; failed] pins the choice | no anchor |
 | piv-applet | `[ok]` | An applet given no backend answers `6A 81` | crate rule | general_authenticate::an_applet_without_keys_is_6a81 [broke: `Failed` instead; failed] | refers to the repository's own notes |
 | piv-applet | `[ok]` | A call whose buffer cannot hold the first response does not call the backend and changes nothing, "PIN Always" and a chain included | design: `piv-applet.md` §4.2 (crate rule) | general_authenticate::a_buffer_too_small_uses_no_key_and_changes_nothing [broke: room check off; state not restored; each failed] | refers to the repository's own notes |

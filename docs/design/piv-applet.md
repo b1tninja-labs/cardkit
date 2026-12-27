@@ -96,7 +96,8 @@ left alone by a SELECT of PIV or of an AID the card does not have (§3.1.1), and
 application, which this card does not have.
 
 Crate rules of V2, not of the standard: one number is both the initial and the reset retry value (the standard names
-two, each 10 or less); the counter lives in the applet value and is not persisted; `process` that returns
+two, each 10 or less); the counter lives in the applet value and is not persisted (a caller that keeps it gives
+it back with `with_pin_retries_left`, 0 meaning blocked); `process` that returns
 `BufferTooSmall` changes nothing, the counter included; `PivApplet` is no longer `Copy`, so the counter is not
 snapshotted by accident, and its `Debug` omits the PIN.
 

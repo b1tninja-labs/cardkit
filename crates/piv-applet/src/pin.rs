@@ -27,6 +27,8 @@ pub enum PinConfigError {
     Reference(PinError),
     /// The retry value is 0 or above [`MAX_PIN_RETRIES`]; the payload is the value given.
     Retries(u8),
+    /// The retries left are more than the retry value; the payload is the number left that was given.
+    RetriesLeft(u8),
 }
 
 /// The reference data of key reference `80` and its reset retry value. No `Debug`: the reference data is a
