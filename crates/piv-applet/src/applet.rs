@@ -2,7 +2,10 @@
 
 use core::fmt;
 
-use apdu_core::{Class, Command, Error, GET_RESPONSE_INS, Response, SecureMessaging, StatusWord};
+use apdu_core::{
+    CardChannels, Class, Command, Error, GET_RESPONSE_INS, MANAGE_CHANNEL_INS, MAX_CHANNEL,
+    Response, SecureMessaging, StatusWord, channel_capability_bits, on_basic_channel,
+};
 use piv_model::{
     Access, DataObject, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, ResponseWrapper,
     StatusWord as PivStatus, header,
@@ -27,6 +30,19 @@ pub const APT_LEN: usize = 24;
 /// The largest response APDU this applet writes: 256 data bytes and the status word. A caller's output buffer
 /// of this size never causes [`apdu_core::Error::BufferTooSmall`].
 pub const MAX_RESPONSE_LEN: usize = 258;
+
+/// The logical channels of this card, the basic one included: every number the class byte can name.
+///
+/// ISO/IEC 7816-4:2005 §5.1.1 (Tables 2 and 3), §7.1.2 (channels 1 to 19).
+pub const LOGICAL_CHANNELS: usize = MAX_CHANNEL as usize + 1;
+
+/// The logical channel bits of the third software function table that describes this card: a number
+/// assigned by the card or the interface device, eight or more channels. Whoever writes the historical
+/// bytes of the Answer-to-Reset (or EF.ATR) for this applet puts them there; without them a host is
+/// to use the basic channel only.
+///
+/// ISO/IEC 7816-4:2005 §5.1.1.2, §8.1.1.2.7 (Table 88).
+pub const CHANNEL_CAPABILITY_BITS: u8 = channel_capability_bits(LOGICAL_CHANNELS);
 
 /// Interindustry status words that SP 800-73-5 does not define.
 pub(crate) mod word {
@@ -55,16 +71,35 @@ pub struct ObjectTooLong {
     pub max: usize,
 }
 
-/// The security status of the application. SP 800-73-5 Part 2 §2.4.2.
+/// The security status of the application on one logical channel. SP 800-73-5 Part 2 §2.4.2;
+/// ISO/IEC 7816-4:2005 §5.1.1.2 ("Each logical channel has its own security status").
 #[derive(Clone, Copy)]
 pub(crate) struct Security {
     /// The application security status indicator of key reference `80`.
     pub(crate) pin_verified: bool,
-    /// A successful VERIFY with no other command since: what a "PIN Always" key asks.
-    pub(crate) pin_fresh: bool,
     /// The application security status indicator of the administration key `9B`. Nothing in this applet
     /// sets it: it has no administrator authentication.
     pub(crate) admin_authenticated: bool,
+}
+
+/// What one logical channel keeps.
+///
+/// ISO/IEC 7816-4:2005 §5.1.1.2, §7.1.1 (the selected DF is current in the logical channel).
+#[derive(Clone, Copy)]
+pub(crate) struct Context {
+    pub(crate) selected: bool,
+    pub(crate) security: Security,
+}
+
+impl Context {
+    /// Nothing selected, nothing authenticated.
+    pub(crate) const NEW: Self = Self {
+        selected: false,
+        security: Security {
+            pin_verified: false,
+            admin_authenticated: false,
+        },
+    };
 }
 
 /// What a command can change. It is `Copy` so that [`PivApplet::process`] can put it back when the response
@@ -73,18 +108,40 @@ pub(crate) struct Security {
 /// SP 800-73-5 Part 2 §2.4.2 (security status) and §2.5 (the state of the application).
 #[derive(Clone, Copy)]
 pub(crate) struct State<'a> {
-    pub(crate) selected: bool,
-    pub(crate) security: Security,
+    pub(crate) channels: CardChannels<Context, LOGICAL_CHANNELS>,
+    /// The channel of the command being run.
+    pub(crate) channel: u8,
+    /// The channel on which the last command was a successful VERIFY (a link of a chain on it keeps
+    /// this): what a "PIN Always" key asks.
+    pub(crate) fresh: Option<u8>,
     pub(crate) retries_left: u8,
-    pub(crate) pending: Option<Pending<'a>>,
+    /// The response data not yet fetched and the channel of the command that left it.
+    pub(crate) pending: Option<(u8, Pending<'a>)>,
     pub(crate) chain: Option<Chain>,
+}
+
+impl State<'_> {
+    /// What the channel of the command keeps; nothing, if the channel is not open.
+    pub(crate) fn context(&self) -> Context {
+        self.channels
+            .get(self.channel)
+            .copied()
+            .unwrap_or(Context::NEW)
+    }
+
+    /// Changes the security status of the channel of the command, if it is open.
+    pub(crate) fn security_mut(&mut self) -> Option<&mut Security> {
+        let context = self.channels.get_mut(self.channel)?;
+        Some(&mut context.security)
+    }
 }
 
 /// The PIV Card Application as a pure state machine.
 ///
 /// The applet owns no I/O: [`PivApplet::process`] takes one command APDU and writes one response APDU. Its
-/// state is whether the application is selected, the security status of the PIN, the PIN retry counter and
-/// the response data GET RESPONSE has yet to fetch. The objects it serves are borrowed from the caller: a
+/// state is, for each open logical channel, whether the application is selected there and the security status;
+/// and for the whole card the PIN retry counter, one unfinished chain and the response data GET RESPONSE has
+/// yet to fetch. The objects it serves are borrowed from the caller: a
 /// CHUID value ([`PivApplet::with_chuid`]), other values ([`PivApplet::with_objects`]) and a list of objects
 /// that exist but are empty ([`PivApplet::with_empty_objects`]).
 ///
@@ -113,8 +170,14 @@ pub struct PivApplet<'a, B = NoKeys> {
 impl<B: KeyBackend> fmt::Debug for PivApplet<'_, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PivApplet")
-            .field("selected", &self.state.selected)
-            .field("pin_verified", &self.state.security.pin_verified)
+            .field("selected", &self.is_selected())
+            .field("pin_verified", &self.is_pin_verified())
+            .field(
+                "open_channels",
+                &(0..=MAX_CHANNEL)
+                    .filter(|&n| self.is_channel_open(n))
+                    .fold(0u32, |set, n| set | (1 << n)),
+            )
             .field("pin_retries_left", &self.pin_retries_left())
             .finish_non_exhaustive()
     }
@@ -132,12 +195,9 @@ impl<'a> PivApplet<'a, NoKeys> {
     pub const fn new() -> Self {
         Self {
             state: State {
-                selected: false,
-                security: Security {
-                    pin_verified: false,
-                    pin_fresh: false,
-                    admin_authenticated: false,
-                },
+                channels: CardChannels::new(Context::NEW),
+                channel: 0,
+                fresh: None,
                 retries_left: 0,
                 pending: None,
                 chain: None,
@@ -181,7 +241,8 @@ impl<'a> PivApplet<'a, NoKeys> {
         match Pin::new(pin, retries) {
             Ok(pin) => {
                 self.state.retries_left = pin.retries;
-                self.state.security.pin_verified = false;
+                self.state.channels = CardChannels::new(Context::NEW);
+                self.state.fresh = None;
                 self.pin = Some(pin);
                 Ok(self)
             }
@@ -255,18 +316,41 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         &self.backend
     }
 
-    /// Whether the PIV Card Application is the currently selected application.
+    /// Whether the PIV Card Application is the currently selected application on the basic channel.
     #[must_use]
     pub const fn is_selected(&self) -> bool {
-        self.state.selected
+        self.is_selected_on(0)
     }
 
-    /// The security status of the PIV Card Application PIN: whether it has been verified.
+    /// Whether logical channel `channel` is open. The basic channel, 0, always is.
+    ///
+    /// ISO/IEC 7816-4:2005 §5.1.1.2.
+    #[must_use]
+    pub const fn is_channel_open(&self, channel: u8) -> bool {
+        self.state.channels.is_open(channel)
+    }
+
+    /// Whether the PIV Card Application is selected on `channel`; `false` if the channel is not open.
+    #[must_use]
+    pub const fn is_selected_on(&self, channel: u8) -> bool {
+        matches!(self.state.channels.get(channel), Some(c) if c.selected)
+    }
+
+    /// The security status of the PIV Card Application PIN on the basic channel: whether it has been
+    /// verified.
     ///
     /// SP 800-73-5 Part 2 §2.4.2.
     #[must_use]
     pub const fn is_pin_verified(&self) -> bool {
-        self.state.security.pin_verified
+        self.is_pin_verified_on(0)
+    }
+
+    /// The security status of the PIN on `channel`; `false` if the channel is not open.
+    ///
+    /// ISO/IEC 7816-4:2005 §5.1.1.2 (each logical channel has its own security status).
+    #[must_use]
+    pub const fn is_pin_verified_on(&self, channel: u8) -> bool {
+        matches!(self.state.channels.get(channel), Some(c) if c.security.pin_verified)
     }
 
     /// The retry counter of the PIN, or `None` if the applet has no PIN. `Some(0)` means blocked.
@@ -280,13 +364,12 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         }
     }
 
-    /// Returns to the state after a card reset: nothing selected, the PIN not verified, no response pending, no
-    /// chain begun. The retry counter is kept.
+    /// Returns to the state after a card reset: only the basic channel open, nothing selected, the PIN not
+    /// verified, no response pending, no chain begun. The retry counter is kept.
     pub fn reset(&mut self) {
-        self.state.selected = false;
-        self.state.security.pin_verified = false;
-        self.state.security.pin_fresh = false;
-        self.state.security.admin_authenticated = false;
+        self.state.channels.reset(Context::NEW);
+        self.state.channel = 0;
+        self.state.fresh = None;
         self.state.pending = None;
         self.state.chain = None;
         wipe(&mut self.computed);
@@ -312,7 +395,7 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             self.state = before;
         } else {
             // What is no longer awaited is not kept.
-            if !self.state.pending.is_some_and(|p| p.is_computed()) {
+            if !self.state.pending.is_some_and(|(_, p)| p.is_computed()) {
                 wipe(&mut self.computed);
             }
             if self.state.chain.is_none() {
@@ -326,11 +409,18 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         // Both are taken here: a path that does not put them back has ended the chain (SP 800-73-5 Part 2
         // §3.2.4) and come between VERIFY and a "PIN Always" operation.
         let chain = self.state.chain.take();
-        let pin_fresh = core::mem::take(&mut self.state.security.pin_fresh);
+        let fresh = self.state.fresh.take();
         let Ok((cmd, _form)) = Command::parse(command) else {
             self.state.pending = None;
             return refuse(word::WRONG_LENGTH, out);
         };
+        // A class byte with no channel number is refused below, whatever the channel.
+        let channel = Class::decode(cmd.cla).channel().unwrap_or(0);
+        self.state.channel = channel;
+        // A command on another channel is not part of the chain (ISO/IEC 7816-4:2005 §5.1.1.1: the other
+        // bits of CLA are constant), and a VERIFY speaks for its own channel only.
+        let chain = chain.filter(|c| c.channel() == channel);
+        let pin_fresh = fresh == Some(channel);
         // GET RESPONSE is not one of the eight PIV commands (Part 2 §3, Table 2).
         let is_get_response = cmd.ins == GET_RESPONSE_INS;
         if !is_get_response {
@@ -341,10 +431,19 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             if indicates_secure_messaging(cmd.cla) {
                 return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
             }
-            if cmd.cla != header::CLA_PLAIN {
+            if on_basic_channel(cmd.cla) != header::CLA_PLAIN {
                 return refuse(word::CLA_NOT_SUPPORTED, out);
             }
+            if let Err(status) = self.state.channels.check(channel, false) {
+                return refuse(status, out);
+            }
             return self.get_response(&cmd, out);
+        }
+        if cmd.ins == MANAGE_CHANNEL_INS {
+            if indicates_secure_messaging(cmd.cla) {
+                return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
+            }
+            return self.manage_channel(&cmd, out);
         }
         let Some(known) = piv_command(cmd.ins) else {
             return refuse(word::INS_NOT_SUPPORTED, out);
@@ -353,7 +452,14 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             // Part 2 §4.2.7: "'68 82' - Secure messaging not supported".
             return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
         }
-        if !known.cla_values().contains(&cmd.cla) {
+        // Only SELECT may name a channel that is not open: completing it opens the channel.
+        if Class::decode(cmd.cla).channel().is_some() {
+            let selects = known == piv_model::Command::Select;
+            if let Err(status) = self.state.channels.check(channel, selects) {
+                return refuse(status, out);
+            }
+        }
+        if !known.cla_values().contains(&on_basic_channel(cmd.cla)) {
             return refuse(word::CLA_NOT_SUPPORTED, out);
         }
         match known {
@@ -366,6 +472,27 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             // The other commands are not built. `6A 81` is in the response tables of §3.2.2, §3.2.3 and
             // §3.3.1 and in Part 1 Table 7.
             _ => refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out),
+        }
+    }
+
+    /// MANAGE CHANNEL, ISO/IEC 7816-4:2005 §7.1.2. It is a function of the card, not of the PIV application,
+    /// and SP 800-73-5 says nothing of it: it is served whether or not PIV is selected.
+    ///
+    /// A new channel starts with no security status. Opened from the basic channel it has nothing selected,
+    /// as after a reset; opened from another, it has what that channel has selected (§7.1.2: the current DF
+    /// becomes current on the new channel).
+    fn manage_channel(&mut self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
+        let answered = self.state.channels.manage(cmd, |from| Context {
+            selected: from.is_some_and(|c| c.selected),
+            ..Context::NEW
+        });
+        match answered {
+            Ok(answer) => {
+                let assigned = answer.assigned.map(|n| [n]);
+                let data = assigned.as_ref().map_or(&[][..], |n| n.as_slice());
+                Response::encode_into(data, answer.status, out)
+            }
+            Err(status) => refuse(status, out),
         }
     }
 
@@ -386,14 +513,18 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         // The selection takes effect only when the card completes the command: a `6C xx` answer
         // means "not processed" and a buffer that is too small is an error.
         if out[..len].ends_with(&StatusWord::SUCCESS.to_bytes()) {
-            self.state.selected = true;
+            // ISO/IEC 7816-4:2005 §7.1.1: a completed SELECT opens the channel, if not yet opened.
+            let channel = self.state.channel;
+            if let Some(context) = self.state.channels.open_by_select(channel, Context::NEW) {
+                context.selected = true;
+            }
         }
         Ok(len)
     }
 
     /// GET DATA, SP 800-73-5 Part 2 §3.1.2.
     fn get_data(&mut self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
-        if !self.state.selected {
+        if !self.state.context().selected {
             // Part 2 defines no word for a command to an unselected application; `6A 82` is the
             // "not found" word of the SELECT and GET DATA tables.
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
@@ -435,10 +566,10 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
     /// satisfy (OCC alone, VCI, secure messaging, never) is not satisfied.
     ///
     /// SP 800-73-5 Part 1 §3.5, Table 2; Part 2 §2.4.1.
-    const fn may_read(&self, rule: Access) -> bool {
+    fn may_read(&self, rule: Access) -> bool {
         match rule {
             Access::Always => true,
-            Access::Pin | Access::PinOrOcc => self.state.security.pin_verified,
+            Access::Pin | Access::PinOrOcc => self.state.context().security.pin_verified,
             _ => false,
         }
     }
@@ -459,7 +590,7 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         }
         let ne = le.map_or(MAX_RESPONSE_DATA_LEN, |le| le as usize);
         let len = pending.send(ne, &[], out)?;
-        self.state.pending = (pending.remaining() > 0).then_some(pending);
+        self.state.pending = (pending.remaining() > 0).then_some((self.state.channel, pending));
         Ok(len)
     }
 }

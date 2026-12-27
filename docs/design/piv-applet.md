@@ -59,7 +59,7 @@ The table is the V1 design as V2 left it; section 4.1 is what V2 added.
 | CHANGE REFERENCE DATA, RESET RETRY COUNTER, PUT DATA | refused | `6A 81` (in the tables of §3.2.2, §3.2.3, §3.3.1) |
 | an interindustry CLA that indicates secure messaging (`04`, `08`, `0C` and their variants) | refused | `68 82` (Part 2 §4.2.7; ISO/IEC 7816-4:2005 §5.1.1) |
 | any INS that is not one of the eight, nor GET RESPONSE `C0` | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
-| CLA the command does not allow | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading, and **open**: §5.1.1.1 gives `68 84` for chaining that is not supported) |
+| CLA the command does not allow (the channel number apart, section 4.3) | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading, and **open**: §5.1.1.1 gives `68 84` for chaining that is not supported) |
 | APDU matching no case | refused | `67 00` (ISO/IEC 7816-3:2006 §12.2.1) |
 | Le smaller than the data | `6C xx` with the exact length | ISO/IEC 7816-3:2006 §12.2.1 (the card should not use it in cases 1 and 3); ISO/IEC 7816-4:2005 §5.1.3; SP 800-73-5 Part 2 gives Le `00` for SELECT and GET DATA |
 | GET DATA to an unselected card | `6A 82` (VERIFY and the other PIV commands answer `6A 81`, an unknown INS `6D 00`) | **unverified**: neither Part 2 nor ISO/IEC 7816-4:2005 gives a word; both say an application is selected after reset (§2.3.1, §7.1) |
@@ -128,6 +128,23 @@ the backend, or a personalisation entry point. Until then an applet's keys are w
 Also not built: `9B` in GENERAL AUTHENTICATE, secure messaging key establishment with `04`, the witness and
 challenge requests of Table 7, `public` (no command of this crate reads a public key without generating it). The words
 chosen where the standard names none are the `[open]` rows of the ROADMAP.
+
+### 4.3 Logical channels and MANAGE CHANNEL
+
+SP 800-73-5 Part 2 says nothing of logical channels; everything here is ISO/IEC 7816-4:2005 (§5.1.1, §5.1.1.2,
+§7.1.1, §7.1.2) or, where that is silent, a choice with an `[open]` row in the ROADMAP. The card has channels 0 to 19.
+The table of open channels, MANAGE CHANNEL and the capability bits are not PIV's and are in `apdu-core`
+(`CardChannels<T, N>`, where `T` is what an application keeps per channel).
+
+| Per channel | For the whole card |
+|---|---|
+| open or not; PIV selected or not; the PIN and administrator security statuses | the PIN retry counter; one unfinished chain and one pending response, each tagged with its channel; "the last command was a successful VERIFY" (with its channel) |
+
+A channel is opened by a completed SELECT that names it or by MANAGE CHANNEL. A new channel starts with no security
+status; one opened from a non-basic channel takes that channel's selection (§7.1.2), one opened from the basic channel
+has nothing selected, as this card has after a reset. A command other than SELECT on a channel that is not open is
+`68 81`. A host is told of the channels by the third software function table (`CHANNEL_CAPABILITY_BITS`), which whoever
+writes the Answer-to-Reset puts in the historical bytes.
 
 ## 5. The `KeyBackend` seam
 
@@ -200,4 +217,4 @@ None of them is needed by V1. The note's own list, recorded here so that the des
 
 Persistence of objects and of the retry counter across power cycles; PUT DATA and the object store; CHANGE REFERENCE
 DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; administrator authentication (§4.2); secure messaging; the contactless
-interface; the Discovery Object. Each is a later row, not a gap in V1.
+interface; the Discovery Object; sharing a security status between logical channels. Each is a later row, not a gap in V1.

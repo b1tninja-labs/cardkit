@@ -33,10 +33,18 @@ const EXPONENT_65537: [u8; 3] = [0x01, 0x00, 0x01];
 /// ISO/IEC 7816-4:2005 §5.1.1.1.
 #[derive(Clone, Copy)]
 pub(crate) struct Chain {
+    channel: u8,
     ins: u8,
     p1: u8,
     p2: u8,
     len: usize,
+}
+
+impl Chain {
+    /// The logical channel the chain is on.
+    pub(crate) const fn channel(&self) -> u8 {
+        self.channel
+    }
 }
 
 impl<B: KeyBackend> PivApplet<'_, B> {
@@ -51,7 +59,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         pin_fresh: bool,
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        if !self.state.selected {
+        if !self.state.context().selected {
             // As VERIFY: no source read gives a word.
             return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
         }
@@ -74,13 +82,14 @@ impl<B: KeyBackend> PivApplet<'_, B> {
             let len = held + cmd.data.len();
             if more {
                 self.state.chain = Some(Chain {
+                    channel: self.state.channel,
                     ins: cmd.ins,
                     p1: cmd.p1,
                     p2: cmd.p2,
                     len,
                 });
                 // A link of the chain does not come between VERIFY and the operation.
-                self.state.security.pin_fresh = pin_fresh;
+                self.state.fresh = pin_fresh.then_some(self.state.channel);
                 return refuse(StatusWord::SUCCESS, out);
             }
             Some(len)
@@ -108,11 +117,12 @@ impl<B: KeyBackend> PivApplet<'_, B> {
     ///
     /// SP 800-73-5 Part 1 §5.1, Table 5 and §3.2.1 ("every time immediately before a digital signature key
     /// operation").
-    const fn may_use(&self, rule: Access, pin_fresh: bool) -> bool {
+    fn may_use(&self, rule: Access, pin_fresh: bool) -> bool {
+        let pin_verified = self.state.context().security.pin_verified;
         match rule {
             Access::Always => true,
-            Access::PinOrOcc => self.state.security.pin_verified,
-            Access::PinAlwaysOrOccAlways => self.state.security.pin_verified && pin_fresh,
+            Access::PinOrOcc => pin_verified,
+            Access::PinAlwaysOrOccAlways => pin_verified && pin_fresh,
             _ => false,
         }
     }
@@ -230,7 +240,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         data: &[u8],
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        if !self.state.security.admin_authenticated {
+        if !self.state.context().security.admin_authenticated {
             return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
         }
         let key = KeyRef::new(cmd.p2).filter(|k| k.generatable());
@@ -289,7 +299,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         let mut pending = Pending::computed(total);
         let ne = le.map_or(MAX_RESPONSE_DATA_LEN, |le| le as usize);
         let len = pending.send(ne, &self.computed, out)?;
-        self.state.pending = (pending.remaining() > 0).then_some(pending);
+        self.state.pending = (pending.remaining() > 0).then_some((self.state.channel, pending));
         Ok(len)
     }
 }

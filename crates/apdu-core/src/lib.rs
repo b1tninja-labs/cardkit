@@ -17,6 +17,8 @@
 //!   meaning lives here.
 //! * [`set_chaining`], [`clear_chaining`], [`is_chaining`] and [`Fragmenter`] implement command
 //!   chaining on the CLA byte.
+//! * [`CardChannels`] is the card side of logical channels: the open channels, what each keeps and
+//!   MANAGE CHANNEL.
 //! * [`get_response`] and [`get_response_for`] build the GET RESPONSE command, [`reissue_with_exact_le`]
 //!   the command repeated after `6Cxx`, and [`envelope`] and [`EnvelopeSplitter`] the ENVELOPE command.
 //! * [`ManageChannel`] builds MANAGE CHANNEL (open and close) and [`assigned_channel`] reads the number a card
@@ -60,6 +62,7 @@ mod atr;
 mod atr_write;
 mod chain;
 mod channel;
+mod channel_card;
 mod class;
 mod command;
 mod dir;
@@ -91,6 +94,7 @@ pub use chain::{
 pub use channel::{
     ChannelError, MANAGE_CHANNEL_INS, MAX_CHANNEL, ManageChannel, assigned_channel, is_completed,
 };
+pub use channel_card::{CardChannels, ChannelAnswer, channel_capability_bits, on_basic_channel};
 pub use class::{Class, SecureMessaging, ins_is_valid, try_clear_chaining, try_set_chaining};
 pub use command::{
     Command, EXTENDED_MAX_LC, EXTENDED_MAX_LE, Form, HEADER_LEN, SHORT_MAX_LC, SHORT_MAX_LE,

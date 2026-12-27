@@ -11,8 +11,9 @@
 //! This is rung V3 of the virtual smart card ladder: SELECT of the PIV application, GET DATA under the
 //! object's read rule, VERIFY of the PIV Card Application PIN with its retry counter, GENERAL AUTHENTICATE
 //! with the asymmetric keys (with command chaining), GENERATE ASYMMETRIC KEY PAIR (always refused: no
-//! administrator authentication), and GET RESPONSE of a response longer than 256 bytes. Every other command is
-//! refused with a status word: from
+//! administrator authentication), and GET RESPONSE of a response longer than 256 bytes. MANAGE CHANNEL opens
+//! and closes logical channels 1 to 19, each with its own selection and security status (the table is
+//! `apdu_core::CardChannels`). Every other command is refused with a status word: from
 //! the SP 800-73-5 Part 2 tables where they list one, else from Part 1 Table 7 or ISO/IEC 7816; the
 //! ROADMAP marks each word the standard does not give. See `docs/design/piv-applet.md`.
 //!
@@ -43,7 +44,10 @@ mod pending;
 mod pin;
 mod wipe;
 
-pub use applet::{APT_LEN, MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN, ObjectTooLong, PivApplet};
+pub use applet::{
+    APT_LEN, CHANNEL_CAPABILITY_BITS, LOGICAL_CHANNELS, MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN,
+    ObjectTooLong, PivApplet,
+};
 pub use backend::{KeyBackend, KeyError, NoKeys};
 pub use keys::MAX_CHAINED_DATA_LEN;
 pub use pending::MAX_RESPONSE_DATA_LEN;

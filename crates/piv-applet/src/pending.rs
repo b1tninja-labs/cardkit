@@ -126,11 +126,14 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         let Some(le) = cmd.le.filter(|_| cmd.data.is_empty()) else {
             return refuse(word::WRONG_LENGTH, out);
         };
-        let Some(mut pending) = self.state.pending else {
+        // ISO/IEC 7816-4:2005 §5.1.3: GET RESPONSE is issued "with the same CLA". One on another channel
+        // finds nothing, and what is pending stays.
+        let channel = self.state.channel;
+        let Some((_, mut pending)) = self.state.pending.filter(|(of, _)| *of == channel) else {
             return refuse(word::CONDITIONS_NOT_SATISFIED, out);
         };
         let len = pending.send(le as usize, &self.computed, out)?;
-        self.state.pending = (pending.remaining() > 0).then_some(pending);
+        self.state.pending = (pending.remaining() > 0).then_some((channel, pending));
         Ok(len)
     }
 }

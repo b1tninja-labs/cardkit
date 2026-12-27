@@ -1,6 +1,6 @@
 //! The PIV Card Application PIN: its reference data, retry counter and security status, as VERIFY uses them.
 
-use apdu_core::{Command, Error, StatusWord};
+use apdu_core::{Command, Error, StatusWord, on_basic_channel};
 use piv_model::{AuthRef, PIN_MAX_LEN, PinError, StatusWord as PivStatus, pad_pin};
 
 use crate::applet::{PivApplet, refuse, word};
@@ -69,14 +69,21 @@ fn is_presented_form(data: &[u8]) -> bool {
 }
 
 impl<B: KeyBackend> PivApplet<'_, B> {
+    /// Sets the status of the PIN on the channel of the command; the retry counter is the card's.
+    fn set_pin_verified(&mut self, verified: bool) {
+        if let Some(security) = self.state.security_mut() {
+            security.pin_verified = verified;
+        }
+    }
+
     /// VERIFY, SP 800-73-5 Part 2 §3.2.1 and §3.2.1.1.
     pub(crate) fn verify(&mut self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
-        if cmd.cla != piv_model::header::CLA_PLAIN {
+        if on_basic_channel(cmd.cla) != piv_model::header::CLA_PLAIN {
             // Part 2 §3, Table 2, footnote 2: VERIFY has to chain only if the application supports OCC, and
             // this one does not. ISO/IEC 7816-4:2005 §5.1.1.1: `68 84`.
             return refuse(word::CHAINING_NOT_SUPPORTED, out);
         }
-        if !self.state.selected {
+        if !self.state.context().selected {
             // No source read gives a word for this; `6A 81` is in the VERIFY table.
             return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
         }
@@ -93,12 +100,12 @@ impl<B: KeyBackend> PivApplet<'_, B> {
                 // §3.2.1 defines P1 `FF` only with the data field absent.
                 return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
             }
-            self.state.security.pin_verified = false;
+            self.set_pin_verified(false);
             return refuse(StatusWord::SUCCESS, out);
         }
         if cmd.data.is_empty() {
             // §3.2.1: the query. It changes nothing.
-            let status = if self.state.security.pin_verified {
+            let status = if self.state.context().security.pin_verified {
                 StatusWord::SUCCESS
             } else {
                 retries_word(self.state.retries_left)
@@ -115,12 +122,12 @@ impl<B: KeyBackend> PivApplet<'_, B> {
             return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
         }
         if pin.matches(cmd.data) {
-            self.state.security.pin_verified = true;
-            self.state.security.pin_fresh = true;
+            self.set_pin_verified(true);
+            self.state.fresh = Some(self.state.channel);
             self.state.retries_left = pin.retries;
             return refuse(StatusWord::SUCCESS, out);
         }
-        self.state.security.pin_verified = false;
+        self.set_pin_verified(false);
         self.state.retries_left -= 1;
         refuse(retries_word(self.state.retries_left), out)
     }
