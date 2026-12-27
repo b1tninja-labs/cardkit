@@ -7,6 +7,11 @@
 //! "by echoing" it or leaves it out to continue with `Fd` and `Dd` (§9.2). What it leaves open, and this module
 //! decides:
 //!
+//! * a first character in error is not known to be `PPSS`, so it goes to the protocol
+//!   ([`PpsCardStep::NotPps`]): a T=1 card must answer an invalid first block with R(0) (§11.6.3.2 rule 7.5),
+//!   and in specific mode there is no PPS. If it was a damaged `PPSS`, what the protocol answers is no PPS
+//!   response and the interface device deactivates, as it would after silence;
+//! * a `TA2` naming T=15, which is not a protocol, starts the first offered one;
 //! * a request for a type the Answer-to-Reset did not offer (T=15 included) is not answered, since a response must
 //!   repeat the type (§9.3);
 //! * `PPS1` outside `Fd` to `Fi` and `Dd` to `Di`, or holding a reserved value, is left out of the response, so
@@ -48,10 +53,11 @@ pub enum PpsCardStep {
         /// The type and the values that hold once the response has been sent.
         negotiated: Negotiated,
     },
-    /// The first character was not `PPSS`: there is no PPS. The character belongs to protocol `protocol`, which
-    /// the caller starts with it: the first offered one, or the one `TA2` names.
+    /// The first character was not `PPSS`, or arrived in error: there is no PPS. The character belongs to protocol
+    /// `protocol`, which the caller starts with it, as a character in error if that is what was reported (for T=1,
+    /// the invalid first block that rule 7.5 answers with R(0)): the first offered one, or the one `TA2` names.
     ///
-    /// Source: ISO/IEC 7816-3:2006 §6.3.1.
+    /// Source: ISO/IEC 7816-3:2006 §6.3.1, §11.6.3.2.
     NotPps {
         /// The type `T`.
         protocol: u8,
@@ -65,7 +71,7 @@ pub enum PpsCardStep {
 /// Why the card does not answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PpsRefusal {
-    /// A character in error.
+    /// A character of a request, after `PPSS`, in error.
     Corrupt,
     /// The request stopped before `PCK`.
     Timeout,
@@ -131,7 +137,7 @@ impl PpsCard {
     /// The exchange for a card that answered the reset with `atr`.
     ///
     /// A card in specific mode (`TA2` present) has no PPS exchange: every first character is
-    /// [`PpsCardStep::NotPps`] with the type of `TA2`.
+    /// [`PpsCardStep::NotPps`] with the type of `TA2` (the first offered type when `TA2` names T=15).
     ///
     /// Source: ISO/IEC 7816-3:2006 §6.3.1, §8.2.3, §8.3.
     #[must_use]
@@ -139,7 +145,13 @@ impl PpsCard {
         Self {
             offered: atr.protocols(),
             first_protocol: atr.first_protocol(),
-            specific: atr.specific_mode().map(|m| m.protocol),
+            specific: atr.specific_mode().map(|m| {
+                if m.protocol == 15 {
+                    atr.first_protocol()
+                } else {
+                    m.protocol
+                }
+            }),
             indicated: atr.fi_di().ok(),
             spu: atr.type_15_bytes().and_then(|g| g.tb),
             request: [0; MAX_PPS_LEN],
@@ -164,6 +176,7 @@ impl PpsCard {
             Phase::Muted(why) => Ok(PpsCardStep::Mute(why)),
             Phase::Receiving => match event {
                 PpsCardEvent::Character(c) => self.character(c, tx),
+                PpsCardEvent::Corrupt if self.received == 0 => Ok(self.not_pps()),
                 PpsCardEvent::Corrupt => Ok(self.mute(PpsRefusal::Corrupt)),
                 // Before the first character there is no request whose `WT` could run out.
                 PpsCardEvent::Timeout if self.received == 0 => Ok(PpsCardStep::Receive),
@@ -177,12 +190,16 @@ impl PpsCard {
         PpsCardStep::Mute(why)
     }
 
+    fn not_pps(&mut self) -> PpsCardStep {
+        self.phase = Phase::Ended;
+        PpsCardStep::NotPps {
+            protocol: self.specific.unwrap_or(self.first_protocol),
+        }
+    }
+
     fn character(&mut self, c: u8, tx: &mut [u8]) -> Result<PpsCardStep, PpsCardError> {
         if self.received == 0 && (c != PPSS || self.specific.is_some()) {
-            self.phase = Phase::Ended;
-            return Ok(PpsCardStep::NotPps {
-                protocol: self.specific.unwrap_or(self.first_protocol),
-            });
+            return Ok(self.not_pps());
         }
         // The count is kept only once the step succeeds, so a short `tx` can be retried.
         self.request[self.received] = c;

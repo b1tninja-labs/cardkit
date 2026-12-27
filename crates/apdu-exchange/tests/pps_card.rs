@@ -209,6 +209,10 @@ fn a_broken_character_or_a_stalled_request_is_not_answered() {
     let parsed = Atr::parse(&bytes).unwrap();
     let mut card = PpsCard::new(&parsed);
     assert_eq!(
+        card.step(PpsCardEvent::Character(0xFF), &mut []),
+        Ok(PpsCardStep::Receive)
+    );
+    assert_eq!(
         card.step(PpsCardEvent::Corrupt, &mut []),
         Ok(PpsCardStep::Mute(PpsRefusal::Corrupt))
     );
@@ -266,6 +270,91 @@ fn a_card_in_specific_mode_has_no_pps_exchange() {
         card.step(PpsCardEvent::Character(0xFF), &mut []),
         Ok(PpsCardStep::NotPps { protocol: 1 })
     );
+}
+
+/// A T=1 card whose first block's NAD is damaged has to answer R(0) (7816-3 §11.6.3.2 rule 7.5), and a card in
+/// specific mode has no PPS: a first character in error goes to the protocol.
+#[test]
+fn a_first_character_in_error_goes_to_the_protocol() {
+    let t1 = atr(&AtrSpec {
+        first_protocol: Some(1),
+        ..AtrSpec::DEFAULT
+    });
+    // constructed: T=0 offered, specific mode T=1.
+    let specific = atr(&AtrSpec {
+        first_protocol: Some(0),
+        ta2: Some(0x01),
+        ..AtrSpec::DEFAULT
+    });
+    for (bytes, protocol) in [(t1, 1), (specific, 1), (dual(None, None), 0)] {
+        let parsed = Atr::parse(&bytes).unwrap();
+        let mut card = PpsCard::new(&parsed);
+        assert_eq!(
+            card.step(PpsCardEvent::Corrupt, &mut []),
+            Ok(PpsCardStep::NotPps { protocol })
+        );
+        assert_eq!(
+            card.step(PpsCardEvent::Character(0x00), &mut []),
+            Err(PpsCardError::Ended)
+        );
+    }
+}
+
+/// The writer refuses it; a card's bytes written by hand may hold it.
+#[test]
+fn a_ta2_naming_t15_starts_the_first_offered_protocol() {
+    // constructed by hand: TD1 11 (TA2 follows, T=1), TA2 0F, TCK.
+    let bytes = [0x3B, 0x80, 0x11, 0x0F, 0x80 ^ 0x11 ^ 0x0F];
+    let parsed = Atr::parse(&bytes).unwrap();
+    assert_eq!(parsed.specific_mode().map(|m| m.protocol), Some(15));
+    let mut card = PpsCard::new(&parsed);
+    assert_eq!(
+        card.step(PpsCardEvent::Character(0xFF), &mut []),
+        Ok(PpsCardStep::NotPps { protocol: 1 })
+    );
+}
+
+/// `PPS2` is judged against the first `TB` for T=15 and no other `TB`.
+#[test]
+fn the_spu_byte_is_the_first_tb_for_t15() {
+    let group = |t, tb| AtrGroup {
+        t,
+        tb,
+        ..AtrGroup::default()
+    };
+    let written = |groups: &[AtrGroup]| {
+        atr(&AtrSpec {
+            first_protocol: Some(1),
+            groups,
+            ..AtrSpec::DEFAULT
+        })
+    };
+    // constructed by hand, the writer refuses a second TB for T=15: TD1 81, TD2 AF (TB3 and TD3, T=15), TB3 81,
+    // TD3 2F (TB4, T=15), TB4 82, TCK.
+    let two = {
+        let mut v = vec![0x3B, 0x80, 0x81, 0xAF, 0x81, 0x2F, 0x82];
+        v.push(v[1..].iter().fold(0, |a, b| a ^ b));
+        v
+    };
+    for (bytes, pps2, echoed) in [
+        // A TB of T=1 is not the SPU byte.
+        (written(&[group(1, Some(0x81))]), 0x81, None),
+        (
+            written(&[group(1, Some(0x45)), group(15, Some(0x81))]),
+            0x81,
+            Some(0x81),
+        ),
+        (two.clone(), 0x81, Some(0x81)),
+        (two, 0x82, None),
+    ] {
+        let parsed = Atr::parse(&bytes).unwrap();
+        let mut host = PpsExchange::new(Pps::new(1, None, Some(pps2), None).unwrap());
+        let (step, _) = exchange(&mut host, &mut PpsCard::new(&parsed));
+        let PpsStep::Proceed(n) = step else {
+            panic!("{bytes:02X?}: {step:?}");
+        };
+        assert_eq!(n.pps2, echoed, "{bytes:02X?} {pps2:02X}");
+    }
 }
 
 #[test]

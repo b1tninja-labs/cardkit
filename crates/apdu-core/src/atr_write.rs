@@ -95,6 +95,11 @@ pub enum AtrWriteError {
         /// The byte given.
         ta2: u8,
     },
+    /// `TA2` names T=15, which "does not refer to a transmission protocol" (§8.2.3).
+    Ta2Type15 {
+        /// The byte given.
+        ta2: u8,
+    },
     /// `TC2` is `00`, a reserved `WI` (§10.2).
     ReservedTc2,
     /// Bits 6 to 1 of the first `TA` for T=15 are not one of the values of Table 10 (§8.3).
@@ -133,6 +138,7 @@ impl fmt::Display for AtrWriteError {
             Self::NoFirstProtocol => f.write_str("interface bytes after TD1 are given without it"),
             Self::ReservedTa1(e) => write!(f, "TA1: {e}"),
             Self::ReservedTa2 { ta2 } => write!(f, "TA2 {ta2:#04x} sets a reserved bit"),
+            Self::Ta2Type15 { ta2 } => write!(f, "TA2 {ta2:#04x} names T=15, not a protocol"),
             Self::ReservedTc2 => f.write_str("TC2 00 is reserved"),
             Self::ReservedClasses { ta } => {
                 write!(f, "class indicator of TA {ta:#04x} after T=15 is reserved")
@@ -222,6 +228,9 @@ impl AtrSpec<'_> {
         if let Some(ta2) = self.ta2 {
             if ta2 & 0x60 != 0 {
                 return Err(AtrWriteError::ReservedTa2 { ta2 });
+            }
+            if ta2 & 0x0F == 15 {
+                return Err(AtrWriteError::Ta2Type15 { ta2 });
             }
         }
         if self.tc2 == Some(0) {
