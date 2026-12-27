@@ -11,10 +11,12 @@ use piv_model::{
     StatusWord as PivStatus, header,
 };
 
+use crate::admin::Exchange;
 use crate::backend::{KeyBackend, NoKeys};
 use crate::keys::{Chain, MAX_CHAINED_DATA_LEN, MAX_COMPUTED_LEN};
 use crate::pending::{MAX_HEADER_LEN, MAX_RESPONSE_DATA_LEN, Pending};
 use crate::pin::{Pin, PinConfigError};
+use crate::store::{NoStore, ObjectStore};
 use crate::wipe::wipe;
 
 /// The longest value a configured object may have, 65,535 bytes: the longest that this applet's `53 82 HH LL`
@@ -77,8 +79,8 @@ pub struct ObjectTooLong {
 pub(crate) struct Security {
     /// The application security status indicator of key reference `80`.
     pub(crate) pin_verified: bool,
-    /// The application security status indicator of the administration key `9B`. Nothing in this applet
-    /// sets it: it has no administrator authentication.
+    /// The application security status indicator of the administration key `9B`, set only by the protocols of
+    /// SP 800-73-5 Part 2 Appendix A.1 and A.2.
     pub(crate) admin_authenticated: bool,
 }
 
@@ -118,6 +120,8 @@ pub(crate) struct State<'a> {
     /// The response data not yet fetched and the channel of the command that left it.
     pub(crate) pending: Option<(u8, Pending<'a>)>,
     pub(crate) chain: Option<Chain>,
+    /// The administrator authentication begun and not yet answered.
+    pub(crate) exchange: Option<Exchange>,
 }
 
 impl State<'_> {
@@ -145,7 +149,8 @@ impl State<'_> {
 /// CHUID value ([`PivApplet::with_chuid`]), other values ([`PivApplet::with_objects`]) and a list of objects
 /// that exist but are empty ([`PivApplet::with_empty_objects`]).
 ///
-/// The private keys are behind `B`, a [`KeyBackend`]; an applet given none has [`NoKeys`].
+/// The private keys and the administration key are behind `B`, a [`KeyBackend`]; an applet given none has
+/// [`NoKeys`]. What PUT DATA writes is kept by `S`, an [`ObjectStore`]; an applet given none has [`NoStore`].
 ///
 /// The retry counter lives in this value only: an applet built again starts with a full counter. It is
 /// deliberately not `Copy`, so that a snapshot of the counter is not taken by accident.
@@ -153,13 +158,16 @@ impl State<'_> {
 /// SP 800-73-5 Part 2 §2.4 (security architecture), §3 (the command interface), §3.1.1 (SELECT), §3.1.2
 /// (GET DATA), §3.2.1 (VERIFY), §3.2.4 (GENERAL AUTHENTICATE), §3.3.2 (GENERATE ASYMMETRIC KEY PAIR).
 #[derive(Clone)]
-pub struct PivApplet<'a, B = NoKeys> {
+pub struct PivApplet<'a, B = NoKeys, S = NoStore> {
     pub(crate) state: State<'a>,
     pub(crate) pin: Option<Pin>,
     chuid: Option<&'a [u8]>,
     objects: &'a [(DataObject, &'a [u8])],
     empty: &'a [DataObject],
     pub(crate) backend: B,
+    pub(crate) store: S,
+    /// Whether the store's buffer may hold command data.
+    pub(crate) staged: bool,
     /// The data of an unfinished chain.
     pub(crate) chain_data: [u8; MAX_CHAINED_DATA_LEN],
     /// A response computed on the card that GET RESPONSE has yet to fetch.
@@ -167,11 +175,12 @@ pub struct PivApplet<'a, B = NoKeys> {
 }
 
 /// Shows the state, not the PIN reference data, any object value, any key operation's data nor the backend.
-impl<B: KeyBackend> fmt::Debug for PivApplet<'_, B> {
+impl<B: KeyBackend, S: ObjectStore> fmt::Debug for PivApplet<'_, B, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PivApplet")
             .field("selected", &self.is_selected())
             .field("pin_verified", &self.is_pin_verified())
+            .field("admin_authenticated", &self.is_admin_authenticated())
             .field(
                 "open_channels",
                 &(0..=MAX_CHANNEL)
@@ -201,12 +210,15 @@ impl<'a> PivApplet<'a, NoKeys> {
                 retries_left: 0,
                 pending: None,
                 chain: None,
+                exchange: None,
             },
             pin: None,
             chuid: None,
             objects: &[],
             empty: &[],
             backend: NoKeys,
+            store: NoStore,
+            staged: false,
             chain_data: [0; MAX_CHAINED_DATA_LEN],
             computed: [0; MAX_COMPUTED_LEN],
         }
@@ -222,6 +234,8 @@ impl<'a> PivApplet<'a, NoKeys> {
             objects: self.objects,
             empty: self.empty,
             backend,
+            store: self.store,
+            staged: self.staged,
             chain_data: self.chain_data,
             computed: self.computed,
         }
@@ -246,6 +260,7 @@ impl<'a> PivApplet<'a, NoKeys> {
                 // As `reset`: nothing obtained under the old PIN is left to fetch or continue.
                 self.state.pending = None;
                 self.state.chain = None;
+                self.state.exchange = None;
                 self.computed = [0; MAX_COMPUTED_LEN];
                 self.chain_data = [0; MAX_CHAINED_DATA_LEN];
                 self.pin = Some(pin);
@@ -314,7 +329,50 @@ impl<'a> PivApplet<'a, NoKeys> {
     }
 }
 
-impl<'a, B: KeyBackend> PivApplet<'a, B> {
+impl<'a, B: KeyBackend> PivApplet<'a, B, NoStore> {
+    /// Gives the applet the store of the objects PUT DATA may replace. Call it last, after the other `with_`
+    /// methods.
+    #[must_use]
+    pub fn with_store<S: ObjectStore>(self, store: S) -> PivApplet<'a, B, S> {
+        PivApplet {
+            state: self.state,
+            pin: self.pin,
+            chuid: self.chuid,
+            objects: self.objects,
+            empty: self.empty,
+            backend: self.backend,
+            store,
+            staged: self.staged,
+            chain_data: self.chain_data,
+            computed: self.computed,
+        }
+    }
+}
+
+impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
+    /// The store of the objects PUT DATA replaces.
+    #[must_use]
+    pub const fn store(&self) -> &S {
+        &self.store
+    }
+
+    /// The security status of the administration key `9B` on the basic channel: whether the administrator
+    /// has authenticated.
+    ///
+    /// SP 800-73-5 Part 2 §2.4.2.
+    #[must_use]
+    pub const fn is_admin_authenticated(&self) -> bool {
+        self.is_admin_authenticated_on(0)
+    }
+
+    /// The security status of `9B` on `channel`; `false` if the channel is not open.
+    ///
+    /// ISO/IEC 7816-4:2005 §5.1.1.2 (each logical channel has its own security status).
+    #[must_use]
+    pub const fn is_admin_authenticated_on(&self, channel: u8) -> bool {
+        matches!(self.state.channels.get(channel), Some(c) if c.security.admin_authenticated)
+    }
+
     /// The backend that holds the keys.
     #[must_use]
     pub const fn backend(&self) -> &B {
@@ -370,15 +428,17 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
     }
 
     /// Returns to the state after a card reset: only the basic channel open, nothing selected, the PIN not
-    /// verified, no response pending, no chain begun. The retry counter is kept.
+    /// verified, the administrator not authenticated, no response pending, no chain or authentication begun. The retry counter is kept.
     pub fn reset(&mut self) {
         self.state.channels.reset(Context::NEW);
         self.state.channel = 0;
         self.state.fresh = None;
         self.state.pending = None;
         self.state.chain = None;
+        self.state.exchange = None;
         wipe(&mut self.computed);
         wipe(&mut self.chain_data);
+        self.wipe_staged();
     }
 
     /// Answers one command APDU. The response APDU, data then `SW1 SW2`, is written to the start of `out`
@@ -405,9 +465,16 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             }
             if self.state.chain.is_none() {
                 wipe(&mut self.chain_data);
+                self.wipe_staged();
             }
         }
         result
+    }
+
+    fn wipe_staged(&mut self) {
+        if core::mem::take(&mut self.staged) {
+            wipe(self.store.staging());
+        }
     }
 
     fn dispatch(&mut self, command: &[u8], out: &mut [u8]) -> Result<usize, Error> {
@@ -415,6 +482,8 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         // §3.2.4) and come between VERIFY and a "PIN Always" operation.
         let chain = self.state.chain.take();
         let fresh = self.state.fresh.take();
+        // An administrator authentication is answered by the next command or not at all.
+        let exchange = self.state.exchange.take();
         let Ok((cmd, _form)) = Command::parse(command) else {
             self.state.pending = None;
             return refuse(word::WRONG_LENGTH, out);
@@ -426,6 +495,7 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
         // bits of CLA are constant), and a VERIFY speaks for its own channel only.
         let chain = chain.filter(|c| c.channel() == channel);
         let pin_fresh = fresh == Some(channel);
+        let exchange = exchange.filter(|e| e.channel() == channel);
         // GET RESPONSE is not one of the eight PIV commands (Part 2 §3, Table 2).
         let is_get_response = cmd.ins == GET_RESPONSE_INS;
         if !is_get_response {
@@ -433,6 +503,8 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             self.state.pending = None;
         }
         if is_get_response {
+            // It only reads out what the last command left.
+            self.state.exchange = exchange;
             if indicates_secure_messaging(cmd.cla) {
                 return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
             }
@@ -471,11 +543,13 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             piv_model::Command::Select => self.select(&cmd, out),
             piv_model::Command::GetData => self.get_data(&cmd, out),
             piv_model::Command::Verify => self.verify(&cmd, out),
-            piv_model::Command::GeneralAuthenticate | piv_model::Command::GenerateKeyPair => {
-                self.chained(&cmd, known, chain, pin_fresh, out)
+            piv_model::Command::GeneralAuthenticate
+            | piv_model::Command::GenerateKeyPair
+            | piv_model::Command::PutData => {
+                self.chained(&cmd, known, chain, pin_fresh, exchange, out)
             }
-            // The other commands are not built. `6A 81` is in the response tables of §3.2.2, §3.2.3 and
-            // §3.3.1 and in Part 1 Table 7.
+            // The other commands are not built. `6A 81` is in the response tables of §3.2.2 and §3.2.3 and
+            // in Part 1 Table 7.
             _ => refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out),
         }
     }
@@ -545,16 +619,38 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
             return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
         };
         let object = DataObject::from_tag(tag);
-        let Some((object, value)) = object.and_then(|o| Some((o, self.value_of(o)?))) else {
+        let Some(object) = object else {
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         };
+        let stored = self.store.get(object).map(<[u8]>::len);
+        let value = self.value_of(object);
+        if stored.is_none() && value.is_none() {
+            return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
+        }
         if object.response_wrapper() != ResponseWrapper::Tag53 {
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         }
         if !self.may_read(object.read_access().contact) {
             return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
         }
-        self.answer_object(value, cmd.le, out)
+        let (len, pending) = match (stored, value) {
+            (Some(len), _) if len > MAX_OBJECT_VALUE_LEN => {
+                return refuse(word::NO_PRECISE_DIAGNOSIS, out);
+            }
+            (Some(len), _) => (len, None),
+            (None, value) => {
+                let value = value.unwrap_or(&[]);
+                (value.len(), Some(value))
+            }
+        };
+        let mut header = [0; MAX_HEADER_LEN];
+        let header_len = header_53(len, &mut header);
+        let header = &header[..header_len];
+        let pending = match pending {
+            Some(value) => Pending::new(header, value),
+            None => Pending::stored(header, object, len),
+        };
+        self.answer_object(pending, cmd.le, out)
     }
 
     fn value_of(&self, object: DataObject) -> Option<&'a [u8]> {
@@ -582,19 +678,17 @@ impl<'a, B: KeyBackend> PivApplet<'a, B> {
     /// Answers with `53 L value`: whole if it fits 256 data bytes, else the first part and `61 xx`.
     fn answer_object(
         &mut self,
-        value: &'a [u8],
+        mut pending: Pending<'a>,
         le: Option<u32>,
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        let mut header = [0; MAX_HEADER_LEN];
-        let header_len = header_53(value.len(), &mut header);
-        let mut pending = Pending::new(&header[..header_len], value);
         let total = pending.remaining();
         if total <= MAX_RESPONSE_DATA_LEN && le.is_some_and(|le| (le as usize) < total) {
             return refuse_le(total, out);
         }
         let ne = le.map_or(MAX_RESPONSE_DATA_LEN, |le| le as usize);
-        let len = pending.send(ne, &[], out)?;
+        let held = pending.object().and_then(|o| self.store.get(o));
+        let len = pending.send(ne, held.unwrap_or(&[]), out)?;
         self.state.pending = (pending.remaining() > 0).then_some((self.state.channel, pending));
         Ok(len)
     }
@@ -641,19 +735,28 @@ const fn indicates_secure_messaging(cla: u8) -> bool {
 /// for `7F61`, which is the short form); ISO/IEC 7816-4:2005 §5.2.2.2, Table 8 (`81` to `84` announce one to
 /// four length bytes; `80` and `85` to `FF` are invalid).
 fn tag_list_tag(data: &[u8]) -> Option<&[u8]> {
-    let [0x5C, first, rest @ ..] = data else {
+    let [0x5C, rest @ ..] = data else {
         return None;
     };
-    let (len, tag) = match *first {
+    let (len, tag) = ber_length(rest)?;
+    (len == tag.len() && (1..=3).contains(&tag.len())).then_some(tag)
+}
+
+/// A BER-TLV length field at the start of `data`, short form or long, and what follows it.
+///
+/// ISO/IEC 7816-4:2005 §5.2.2.2, Table 8.
+pub(crate) fn ber_length(data: &[u8]) -> Option<(usize, &[u8])> {
+    let (first, rest) = data.split_first()?;
+    let (len, rest) = match *first {
         0x00..=0x7F => (u32::from(*first), rest),
         0x81..=0x84 => {
-            let (bytes, tag) = rest.split_at_checked(usize::from(*first & 0x07))?;
+            let (bytes, rest) = rest.split_at_checked(usize::from(*first & 0x07))?;
             let len = bytes.iter().fold(0, |len, b| (len << 8) | u32::from(*b));
-            (len, tag)
+            (len, rest)
         }
         _ => return None,
     };
-    (usize::try_from(len) == Ok(tag.len()) && (1..=3).contains(&tag.len())).then_some(tag)
+    Some((usize::try_from(len).ok()?, rest))
 }
 
 /// Writes the header of `53 L value` for a value of `len` bytes and returns the header's length: `53 L` below

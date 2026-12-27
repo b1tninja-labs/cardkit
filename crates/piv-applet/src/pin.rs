@@ -5,6 +5,7 @@ use piv_model::{AuthRef, PIN_MAX_LEN, PinError, StatusWord as PivStatus, pad_pin
 
 use crate::applet::{PivApplet, refuse, word};
 use crate::backend::KeyBackend;
+use crate::store::ObjectStore;
 
 /// The largest retry value a PIN can be configured with, 10.
 ///
@@ -68,7 +69,7 @@ fn is_presented_form(data: &[u8]) -> bool {
     pad_pin(&data[..digits]).is_ok_and(|padded| padded.as_slice() == data)
 }
 
-impl<B: KeyBackend> PivApplet<'_, B> {
+impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
     /// Sets the status of the PIN on the channel of the command; the retry counter is the card's.
     fn set_pin_verified(&mut self, verified: bool) {
         if let Some(security) = self.state.security_mut() {

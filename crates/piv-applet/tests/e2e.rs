@@ -858,7 +858,7 @@ where
         assert_eq!(response_value(&answer), shared_secret(&peer));
     }
 
-    // GENERATE: no administrator can be authenticated (piv-applet ROADMAP).
+    // GENERATE: this flow authenticates no administrator (tests/put_data.rs does).
     let request = ControlReference {
         mechanism: MechanismId::EccP256,
         parameter: None,
@@ -871,8 +871,8 @@ where
 }
 
 /// The builders and parsers of `piv-model` and the applet could agree on a shared mistake, so each template is
-/// spelt out here once. CONSTRUCTED. The applet refuses GENERATE before it reads the `AC` template (there is
-/// no administrator), so that one is only compared; the `7F49` answer is in the applet's unit tests.
+/// spelt out here once. CONSTRUCTED. The applet refuses GENERATE before it reads the `AC` template (no
+/// administrator is authenticated here), so that one is only compared; the `7F49` answer is in the applet's unit tests.
 #[test]
 fn the_templates_are_these_bytes_on_the_wire() {
     let values = Values::new();
