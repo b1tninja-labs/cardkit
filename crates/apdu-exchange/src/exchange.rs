@@ -282,10 +282,11 @@ impl<T: Transmit> Link<'_, '_, T> {
     /// has answered, so the last ENVELOPE alone would be read as a new one.
     ///
     /// No segment ends exactly before the Le inside the string: where the cut would leave the two Le bytes
-    /// alone, the last segment takes one data byte with them. A card that receives a string cut there cannot
-    /// tell it from one sent without its Le, which [`T0Driver`](crate::t0_driver::T0Driver) does (ISO/IEC
-    /// 7816-3:2006 §12.2.8), and [`T0Card`](crate::t0_card::T0Card) would run the command too early. A
-    /// transport too small to take 3 bytes of the string in the last ENVELOPE is cut as it must be.
+    /// alone, the last segment takes one data byte with them, or, where the transport cannot take three there,
+    /// only the second Le byte. A card that receives a string cut there cannot tell it from one sent without its
+    /// Le, which [`T0Driver`](crate::t0_driver::T0Driver) does (ISO/IEC 7816-3:2006 §12.2.8), and
+    /// [`T0Card`](crate::t0_card::T0Card) would run the command too early. A transport that takes one byte of
+    /// the string at a time cannot avoid it: a command with an Le is refused on it (`CommandTooLarge`).
     ///
     /// Everything that can be refused is refused before the first byte is sent.
     fn envelope(
@@ -327,6 +328,13 @@ impl<T: Transmit> Link<'_, '_, T> {
                 max: self.caps.max_command,
             });
         }
+        // Segments of one byte end everywhere, so also before the Le.
+        if command.le.is_some() && piece_max == 1 {
+            return Err(Error::CommandTooLarge {
+                needed: MIN_SPLIT_COMMAND + 2,
+                max: self.caps.max_command,
+            });
+        }
         let mut piece = [0u8; MAX_CHUNK_LEN];
         let envelope = Command::new(command.cla, ENVELOPE_INS, 0, 0);
         // The last ENVELOPE carries the Le, which not every transport can take, and which may need the extended
@@ -344,7 +352,8 @@ impl<T: Transmit> Link<'_, '_, T> {
             single_form(&last, &self.caps)
         };
         let first = last_len;
-        while last_form(last_len, &piece).is_err() {
+        // Two bytes in the last ENVELOPE would be the Le alone, however the length was arrived at.
+        while (command.le.is_some() && last_len == 2) || last_form(last_len, &piece).is_err() {
             if last_len == 1 {
                 // Nothing fits: report the refusal of the segment the cut at `piece_max` makes.
                 last_form(first, &piece)?;
@@ -353,9 +362,14 @@ impl<T: Transmit> Link<'_, '_, T> {
         }
 
         let mut from = 0;
+        // Where the Le begins in the string: no segment may end there.
+        let le_at = command.le.map(|_| total - 2);
         // Segments of `piece_max`, then the rest minus the last segment, so the last is `last_len`.
         while total - from > last_len {
-            let len = (total - from - last_len).min(piece_max);
+            let mut len = (total - from - last_len).min(piece_max);
+            if le_at == Some(from + len) && len > 1 {
+                len -= 1;
+            }
             let part = &mut piece[..len];
             extended_segment(command, from, part);
             let (status, data_len) = self.send(&envelope.with_data(part), Form::Short)?;

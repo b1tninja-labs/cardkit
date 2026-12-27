@@ -42,11 +42,13 @@ fn fits(caps: Capabilities, data: usize, le: Option<u32>) -> bool {
 
 /// Whether some way of sending the command exists: one APDU; a chain, whose non-final commands
 /// carry at least one byte and no Le and whose last carries at least one byte and the Le; or
-/// ENVELOPE, whose segments carry at least one byte and whose last carries the Le.
+/// ENVELOPE, whose segments carry at least one byte and whose last carries the Le, and with an Le at least two
+/// bytes, so that none need end before it.
 fn sendable(caps: Capabilities, oversize: Oversize, data: usize, le: Option<u32>) -> bool {
     let split = match oversize {
         Oversize::Chain => data >= 2,
-        Oversize::Envelope => data >= 1,
+        // 8 bytes: header, Lc, two bytes of the string and the room kept for an Le.
+        Oversize::Envelope => data >= 1 && (le.is_none() || caps.max_command >= 8),
     };
     fits(caps, data, le) || (split && fits(caps, 1, None) && fits(caps, 1, le))
 }
