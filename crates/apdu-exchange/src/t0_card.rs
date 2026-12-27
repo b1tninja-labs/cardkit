@@ -46,6 +46,14 @@
 //!
 //! **What is answered otherwise.** An ENVELOPE that breaks the string off ends it: nothing of it is handed over.
 //!
+//! An empty ENVELOPE that follows a whole string, with its CLA and P1 P2 `0000` and no other header between, ends
+//! nothing: it is answered with the status the command's last segment got, and what is held stays.
+//!
+//! **A string has no start marker.** A host that begins a string again after a failed exchange, while the card
+//! still holds part of the first, is appended to it, and the command that results is not the one sent: the card
+//! cannot tell. Reset the card ([`T0Card::reset`]) after a failed exchange. Where the card is known to wait for a
+//! header, an empty ENVELOPE, or any other command, ends the string too.
+//!
 //! | The ENVELOPE TPDU | Status |
 //! |---|---|
 //! | P1 P2 not `0000` | `6A86` |
@@ -54,8 +62,8 @@
 //! | the string's 5th byte is not `00`, its Lc is `0000`, or it runs past `9 + Nc` | `6700` |
 //! | `command` cannot hold the segment, or `9 + Nc` bytes | `6700` |
 //!
-//! Any other header also ends the string and is a new command; a GET RESPONSE there gets `6985`, as after
-//! dropped response data (below).
+//! Any other header also ends the string and is a new command. After a string broken off by it or by one of the
+//! above, a GET RESPONSE gets `6985`, as after dropped response data (below).
 //!
 //! The response goes out as that of a case 3 or case 4 command: the CLA for GET RESPONSE is the ENVELOPE's.
 //!
@@ -92,7 +100,9 @@
 //! # Not built
 //!
 //! * An extended Le without command data beyond 256 (case 2E, §12.2.6), and an ENVELOPE string holding a
-//!   short or a case 2E command: no host of this crate sends one.
+//!   short or a case 2E command: no host of this crate sends one. A string that stops short of what its Lc asks
+//!   for, or before an Lc, is answered `9000` and never runs: a case 1 command (4 bytes), a case 2S one with Le
+//!   `00` and a case 2E one among them. One with another 5th byte gets `6700`.
 //! * A string with its Le from a host that cuts it exactly before the Le: it is whole without it.
 //! * The command chaining bit on the ENVELOPE TPDUs of the last command of a chain (§12.2.1, second rule): a CLA
 //!   that changes within a string is refused.
@@ -302,6 +312,8 @@ pub struct T0Card {
     /// Held bytes were dropped unfetched, or a string broken off, and the application has had no command since.
     dropped: bool,
     envelope: Option<Envelope>,
+    /// The CLA of the string whose command was answered last and the status sent for it, until another header.
+    ended: Option<(u8, StatusWord)>,
 }
 
 impl Default for T0Card {
@@ -320,6 +332,7 @@ impl T0Card {
             held: None,
             dropped: false,
             envelope: None,
+            ended: None,
         }
     }
 
@@ -376,13 +389,20 @@ impl T0Card {
                 if !matches!(self.phase, Phase::Classify | Phase::ClassifyString { .. }) {
                     return Err(CardError::NoHeader);
                 }
-                self.status(sw, tx)
+                let step = self.status(sw, tx)?;
+                self.note_string_answered(sw);
+                Ok(step)
             }
             CardEvent::Respond => {
                 let Phase::Executing { outgoing, case_4 } = self.phase else {
                     return Err(CardError::NoCommand);
                 };
-                self.respond(outgoing, case_4, response, tx)
+                let step = self.respond(outgoing, case_4, response, tx)?;
+                // A command from a string is answered with a status alone.
+                if let [sw1, sw2, ..] = *tx {
+                    self.note_string_answered(StatusWord::new(sw1, sw2));
+                }
+                Ok(step)
             }
             CardEvent::Null => {
                 if !matches!(
@@ -394,6 +414,15 @@ impl T0Card {
                 room(tx, 1)?[0] = NULL_BYTE;
                 Ok(CardStep::Send { len: 1 })
             }
+        }
+    }
+
+    /// After the status of a command: if it came by ENVELOPE, remembers it for the empty ENVELOPE that may say
+    /// the data string has ended (ISO/IEC 7816-3:2006 §12.2.7).
+    fn note_string_answered(&mut self, sw: StatusWord) {
+        let [cla, ins, ..] = self.header;
+        if ins == ENVELOPE_INS_APDU {
+            self.ended = Some((cla, sw));
         }
     }
 
@@ -414,6 +443,29 @@ impl T0Card {
             self.phase = Phase::Header(got + 1);
             return Ok(CardStep::Receive);
         }
+        // "The absence of data bytes means end of data string" (§12.2.7), after a string that is already whole
+        // and answered: the same status again, and nothing else changes.
+        if let Some((of, sw)) = self.ended {
+            if header == [of, ENVELOPE_INS_APDU, 0, 0, 0] {
+                let step = send_status(sw, tx)?;
+                self.header = header;
+                self.phase = Phase::Header(0);
+                return Ok(step);
+            }
+        }
+        let step = self.on_new_header(header, response, tx, command)?;
+        self.ended = None;
+        Ok(step)
+    }
+
+    /// Any header but the empty ENVELOPE after a whole string.
+    fn on_new_header(
+        &mut self,
+        header: [u8; HEADER_LEN],
+        response: &[u8],
+        tx: &mut [u8],
+        command: &mut [u8],
+    ) -> Result<CardStep, CardError> {
         let [cla, ins, p1, p2, p3] = header;
         if let Some(held) = self.held {
             let fetch = match held.by {
@@ -494,8 +546,9 @@ impl T0Card {
             None
         };
         if let Some(sw) = refused {
+            let begun = self.envelope.is_some();
             let step = self.status(sw, tx)?;
-            self.dropped = dropped;
+            self.dropped = dropped || begun;
             return Ok(step);
         }
         room(tx, 1)?[0] = ins;
@@ -534,7 +587,11 @@ impl T0Card {
             return Ok(CardStep::Receive);
         }
         match judge(string, available) {
-            Judged::Wrong => self.status(WRONG_LENGTH, tx),
+            Judged::Wrong => {
+                let step = self.status(WRONG_LENGTH, tx)?;
+                self.dropped = true;
+                Ok(step)
+            }
             Judged::More => {
                 let step = send_status(StatusWord::SUCCESS, tx)?;
                 self.envelope = Some(Envelope { cla, len: total });

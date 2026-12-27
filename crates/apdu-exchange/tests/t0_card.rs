@@ -1498,6 +1498,240 @@ fn the_driver_returns_a_6cxx_to_an_enveloped_command_unsent() {
     }
 }
 
+// ---- after review -----------------------------------------------------------------------------
+
+/// Every command limit from the smallest up: what `exchange` sends by ENVELOPE either reaches the application
+/// whole and once, or is refused before anything is sent. With Nc 3, Le 257 and a limit of 11 the last ENVELOPE
+/// was cut down to the two Le bytes, and the card ran the command with the Le `0000`.
+#[test]
+fn a_small_command_limit_sends_the_command_whole_or_not_at_all() {
+    let mut enveloped = 0;
+    for max_command in 6..=30_usize {
+        for nc in 1..=40_usize {
+            for le in [None, Some(1), Some(256), Some(257)] {
+                let data = pattern(nc);
+                let mut command = Command::new(0x00, 0xDB, 0x3F, 0xFF).with_data(&data);
+                command.le = le;
+                let extended_form = le.is_some_and(|le| le > 256);
+                let whole = if extended_form {
+                    7 + nc + 2
+                } else {
+                    5 + nc + usize::from(le.is_some())
+                };
+                if whole <= max_command {
+                    continue;
+                }
+                let mut string = vec![0x00, 0xDB, 0x3F, 0xFF, 0x00];
+                string.extend(u16::try_from(nc).unwrap().to_be_bytes());
+                string.extend(&data);
+                if let Some(le) = le {
+                    string.extend(u16::try_from(le).unwrap().to_be_bytes());
+                }
+                let mut rig = Rig::new();
+                rig.command = vec![0; 1024];
+                let mut seen = Vec::new();
+                let mut app = |c: &[u8]| {
+                    seen.push(c.to_vec());
+                    apdu(&[], 0x9000)
+                };
+                let mut wire = Wire {
+                    rig: &mut rig,
+                    caps: Capabilities::SHORT_APDU
+                        .with_extended(true)
+                        .with_max_command(max_command),
+                    app: &mut app,
+                };
+                let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 16]);
+                let buffers = Buffers {
+                    command: &mut tx,
+                    response: &mut rx,
+                };
+                let policy = Policy::DEFAULT.with_oversize(Oversize::Envelope);
+                let result =
+                    exchange(&mut wire, &command, &policy, buffers, &mut out).map(|r| r.status.0);
+                let case = format!("limit {max_command} Nc {nc} Le {le:?}");
+                match result {
+                    Ok(sw) => {
+                        assert_eq!(sw, 0x9000, "{case}");
+                        assert_eq!(seen, [string], "{case}");
+                        enveloped += 1;
+                    }
+                    Err(Error::CommandTooLarge { .. }) => assert!(seen.is_empty(), "{case}"),
+                    Err(other) => panic!("{case}: {other:?}"),
+                }
+            }
+        }
+    }
+    assert!(enveloped > 1000, "{enveloped}");
+}
+
+/// A limitation, pinned: a string has no start marker, so a host that begins again after a failed exchange is
+/// appended to what the card still holds, and the command that results is not the one sent. A reset, any other
+/// header or an empty ENVELOPE ends the string first.
+#[test]
+fn a_string_begun_again_is_appended_unless_something_ended_the_first() {
+    let string = extended(503, None);
+    let again = |rig: &mut LongRig| {
+        let step = rig.envelope(0x00, &string[..255]);
+        rig.sent(step) == [0x90, 0x00]
+    };
+    let mut rig = LongRig::new(1024);
+    assert!(again(&mut rig));
+    // 255 + 255 is 7 + Nc: the retry's first segment "completes" the command.
+    assert_eq!(
+        rig.envelope(0x00, &string[..255]),
+        CardStep::Header([0x00, 0xDB, 0x3F, 0xFF, 0])
+    );
+    rig.step(CardEvent::Transfer(Transfer::Incoming));
+    assert_eq!(rig.command[..255], string[..255]);
+    assert_eq!(rig.command[255..510], string[..255]);
+
+    for end in [
+        None,
+        Some([0x00, 0xC2, 0, 0, 0]),
+        Some([0x00, 0xA4, 4, 0, 0]),
+    ] {
+        let mut rig = LongRig::new(1024);
+        assert!(again(&mut rig));
+        match end {
+            None => rig.card.reset(),
+            Some(header) => match rig.feed(&header) {
+                CardStep::Header(_) => {
+                    rig.step(CardEvent::Refuse(StatusWord(0x6D00)));
+                }
+                step => assert_eq!(rig.status(step), 0x6700),
+            },
+        }
+        assert!(again(&mut rig), "{end:02X?}");
+        assert!(matches!(
+            rig.envelope(0x00, &string[255..]),
+            CardStep::Header(_)
+        ));
+        rig.step(CardEvent::Transfer(Transfer::Incoming));
+        assert_eq!(rig.command[..510], string[..], "{end:02X?}");
+    }
+}
+
+/// ISO/IEC 7816-3:2006 §12.2.7: "the absence of data bytes means end of data string". A host that says so after
+/// a whole string gets the status of the command again, and nothing held is lost.
+#[test]
+fn an_empty_envelope_after_a_whole_string_repeats_the_status_and_keeps_the_response() {
+    let terminator = [0x01, 0xC2, 0, 0, 0];
+    let cases: [(&[u8], u16, &[u8]); 3] = [
+        (&[1, 2, 3], 0x9000, &[0x61, 3]),
+        (&[], 0x9000, &[0x90, 0x00]),
+        (&[], 0x6A80, &[0x6A, 0x80]),
+    ];
+    for le in [None, Some([0x01, 0x00])] {
+        for (data, sw, status) in cases {
+            let string = extended(300, le);
+            let mut rig = LongRig::new(1024);
+            rig.envelope(0x01, &string[..255]);
+            let step = rig.envelope(0x01, &string[255..]);
+            if le.is_none() {
+                rig.step(CardEvent::Transfer(Transfer::IncomingThenOutgoing));
+            } else {
+                assert!(matches!(step, CardStep::Command { .. }));
+            }
+            let response = apdu(data, sw);
+            let step = rig
+                .card
+                .step(CardEvent::Respond, &response, &mut rig.tx, &mut rig.command)
+                .unwrap();
+            assert_eq!(rig.sent(step), status);
+            for _ in 0..2 {
+                let step = rig.feed(&terminator);
+                assert_eq!(rig.sent(step), status, "{le:?} {sw:04X}");
+                assert_eq!(rig.card.held_len(), data.len());
+            }
+            if sw == 0x9000 {
+                let mut step = CardStep::Receive;
+                for b in get_response(0x01, 3) {
+                    step = rig
+                        .card
+                        .step(CardEvent::Character(b), &response, &mut rig.tx, &mut [])
+                        .unwrap();
+                }
+                let want = if data.is_empty() {
+                    vec![0x90, 0x00]
+                } else {
+                    outgoing(0xC0, data, 0x9000)
+                };
+                assert_eq!(rig.sent(step), want);
+                // Another header has passed: an empty ENVELOPE ends nothing now.
+                let step = rig.feed(&terminator);
+                assert_eq!(rig.status(step), 0x6700);
+            }
+        }
+    }
+    // Refused, the status is repeated too. Another CLA or P1 P2 is no end of that string.
+    let string = extended(300, None);
+    for (header, sw) in [
+        ([0x00, 0xC2, 0, 0, 0], 0x6982),
+        ([0x01, 0xC2, 0, 0, 0], 0x6700),
+        ([0x00, 0xC2, 1, 0, 0], 0x6A86),
+    ] {
+        let mut rig = LongRig::new(1024);
+        rig.envelope(0x00, &string[..255]);
+        rig.envelope(0x00, &string[255..]);
+        rig.step(CardEvent::Refuse(StatusWord(0x6982)));
+        let step = rig.feed(&header);
+        assert_eq!(rig.status(step), sw, "{header:02X?}");
+    }
+    // A command that did not come by ENVELOPE leaves no string to end.
+    let mut rig = LongRig::new(1024);
+    assert!(matches!(
+        rig.feed(&[0x00, 0xA4, 4, 0, 0]),
+        CardStep::Header(_)
+    ));
+    rig.step(CardEvent::Refuse(StatusWord(0x6A82)));
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 0]);
+    assert_eq!(rig.status(step), 0x6700);
+    // A reset forgets it.
+    let mut rig = LongRig::new(1024);
+    rig.envelope(0x00, &string[..255]);
+    rig.envelope(0x00, &string[255..]);
+    rig.step(CardEvent::Refuse(StatusWord(0x6982)));
+    rig.card.reset();
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 0]);
+    assert_eq!(rig.status(step), 0x6700);
+}
+
+/// Every way a begun string is broken off leaves GET RESPONSE refused until a command has reached the
+/// application: what it would fetch is not the answer to the command in the string.
+#[test]
+fn a_string_broken_off_by_its_own_envelope_refuses_get_response() {
+    let string = extended(300, None);
+    let refused = |rig: &mut LongRig, sw: u16, step: CardStep| {
+        assert_eq!(rig.status(step), sw);
+        let step = rig.feed(&get_response(0x00, 0));
+        assert_eq!(rig.status(step), 0x6985, "after {sw:04X}");
+    };
+    // An empty ENVELOPE, a segment that overflows, one past 9 + Nc.
+    let mut rig = LongRig::new(1024);
+    rig.envelope(0x00, &string[..255]);
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 0]);
+    refused(&mut rig, 0x6700, step);
+    let mut rig = LongRig::new(300);
+    rig.envelope(0x00, &string[..4]);
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 255]);
+    rig.sent(step);
+    let step = rig.feed(&string[4..259]);
+    refused(&mut rig, 0x6700, step);
+    let mut rig = LongRig::new(100);
+    rig.envelope(0x00, &string[..4]);
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 200]);
+    refused(&mut rig, 0x6700, step);
+    let mut rig = LongRig::new(1024);
+    rig.envelope(0x00, &string[..255]);
+    let step = rig.envelope(0x00, &[0; 200]);
+    refused(&mut rig, 0x6700, step);
+    // A bad Lc in the first segment.
+    let mut rig = LongRig::new(1024);
+    let step = rig.envelope(0x00, &[0, 0xDB, 0, 0, 1]);
+    refused(&mut rig, 0x6700, step);
+}
+
 /// A card whose buffer cannot take the command answers the first ENVELOPE, and the driver returns that.
 #[test]
 fn a_card_without_room_ends_the_drivers_envelopes_at_the_first() {
