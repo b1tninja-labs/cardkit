@@ -409,3 +409,66 @@ fn a_reset_drops_a_chain_and_a_pending_response() {
     assert!(a.state.pending.is_none());
     assert!(a.computed.iter().all(|b| *b == 0));
 }
+
+/// A backend that can draw a challenge and do nothing else.
+struct Draws;
+
+impl KeyBackend for Draws {
+    fn generate(&mut self, _: KeyRef, _: MechanismId, _: &mut [u8]) -> Result<usize, KeyError> {
+        Err(KeyError::Failed)
+    }
+
+    fn sign(
+        &mut self,
+        _: KeyRef,
+        _: AlgorithmId,
+        _: &[u8],
+        _: &mut [u8],
+    ) -> Result<usize, KeyError> {
+        Err(KeyError::Failed)
+    }
+
+    fn agree(
+        &mut self,
+        _: KeyRef,
+        _: AlgorithmId,
+        _: &[u8],
+        _: &mut [u8],
+    ) -> Result<usize, KeyError> {
+        Err(KeyError::Failed)
+    }
+
+    fn random(&mut self, out: &mut [u8]) -> Result<(), KeyError> {
+        out.fill(1);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_reset_and_a_new_pin_discard_an_authentication_begun() {
+    let mut select = [0; 17];
+    select[..5].copy_from_slice(&[0x00, 0xA4, 0x04, 0x00, 0x0B]);
+    select[5..16].copy_from_slice(&PIV_AID);
+    let request = [0x00, 0x87, 0x08, 0x9B, 0x04, 0x7C, 0x02, 0x81, 0x00, 0x00];
+    let mut out = [0; MAX_RESPONSE_LEN];
+    for forget in [false, true] {
+        let mut applet = PivApplet::new();
+        if forget {
+            // `with_pin` is offered before a backend is given: the state is moved over afterwards.
+            let mut begun = PivApplet::new().with_backend(Draws);
+            begun.process(&select, &mut out).unwrap();
+            begun.process(&request, &mut out).unwrap();
+            applet.state = begun.state;
+            assert!(applet.state.exchange.is_some());
+            let applet = applet.with_pin(b"000000", 3).unwrap();
+            assert!(applet.state.exchange.is_none());
+        } else {
+            let mut applet = applet.with_backend(Draws);
+            applet.process(&select, &mut out).unwrap();
+            applet.process(&request, &mut out).unwrap();
+            assert!(applet.state.exchange.is_some());
+            applet.reset();
+            assert!(applet.state.exchange.is_none());
+        }
+    }
+}

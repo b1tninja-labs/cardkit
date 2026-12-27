@@ -1,14 +1,17 @@
-//! GENERAL AUTHENTICATE and GENERATE ASYMMETRIC KEY PAIR, with command chaining.
+//! GENERAL AUTHENTICATE with the asymmetric keys and GENERATE ASYMMETRIC KEY PAIR, and command chaining for
+//! them and PUT DATA.
 
 use apdu_core::{Command, Error, StatusWord, is_chaining};
 use piv_model::{
     Access, AlgorithmId, ControlReference, DynamicAuthentication, Era, Family, KeyKind, KeyRef,
-    MechanismId, PublicKey, StatusWord as PivStatus,
+    MechanismId, PublicKey, StatusWord as PivStatus, header,
 };
 
+use crate::admin::Exchange;
 use crate::applet::{PivApplet, refuse, word};
 use crate::backend::{KeyBackend, KeyError};
 use crate::pending::{MAX_RESPONSE_DATA_LEN, Pending};
+use crate::store::ObjectStore;
 use crate::wipe::wipe;
 
 /// The most command data a chain may carry, all links together. The longest this applet accepts is a
@@ -45,9 +48,14 @@ impl Chain {
     pub(crate) const fn channel(&self) -> u8 {
         self.channel
     }
+
+    /// Whether the data is in the store's buffer, not the applet's.
+    pub(crate) const fn is_put_data(&self) -> bool {
+        self.ins == header::INS_PUT_DATA
+    }
 }
 
-impl<B: KeyBackend> PivApplet<'_, B> {
+impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
     /// A command that may be chained: collects the links, and runs the command when the last one arrives.
     /// `chain` is what was collected before this command; every path that does not store it again has
     /// discarded it, which is the roll-back of SP 800-73-5 Part 2 §3.2.4.
@@ -57,14 +65,33 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         command: piv_model::Command,
         chain: Option<Chain>,
         pin_fresh: bool,
+        exchange: Option<Exchange>,
         out: &mut [u8],
     ) -> Result<usize, Error> {
         if !self.state.context().selected {
             // As VERIFY: no source read gives a word.
             return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
         }
+        // A run with `9B` is under way from its first link: one that is dropped, too long or out of step is
+        // aborted, and leaves the status FALSE (SP 800-73-5 Part 2 §2.4.2).
+        if command == piv_model::Command::GeneralAuthenticate && cmd.p2 == KeyRef::ADMIN.value() {
+            self.set_admin_authenticated(false);
+        }
         if chain.is_some_and(|c| (c.ins, c.p1, c.p2) != (cmd.ins, cmd.p1, cmd.p2)) {
             return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);
+        }
+        let put = command == piv_model::Command::PutData;
+        if put {
+            // Checked at every link, so that nothing is collected for one who may not write.
+            if !self.state.context().security.admin_authenticated {
+                return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
+            }
+            if self.store.staging().is_empty() {
+                return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
+            }
+            if (cmd.p1, cmd.p2) != (header::DATA_P1, header::DATA_P2) {
+                return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);
+            }
         }
         let held = chain.map_or(0, |c| c.len);
         let more = is_chaining(cmd.cla);
@@ -74,9 +101,16 @@ impl<B: KeyBackend> PivApplet<'_, B> {
             // one command and asks no card to take an empty link.
             return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
         }
-        let data = if more || chain.is_some() {
-            let Some(to) = self.chain_data.get_mut(held..held + cmd.data.len()) else {
-                return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
+        // PUT DATA is collected in the store's buffer, one command or many; the others only when chained.
+        let data = if put || more || chain.is_some() {
+            let (buffer, too_long) = if put {
+                self.staged = true;
+                (self.store.staging(), PivStatus::NOT_ENOUGH_MEMORY)
+            } else {
+                (&mut self.chain_data[..], PivStatus::INCORRECT_COMMAND_DATA)
+            };
+            let Some(to) = buffer.get_mut(held..held + cmd.data.len()) else {
+                return refuse(StatusWord(too_long.0), out);
             };
             to.copy_from_slice(cmd.data);
             let len = held + cmd.data.len();
@@ -90,12 +124,18 @@ impl<B: KeyBackend> PivApplet<'_, B> {
                 });
                 // A link of the chain does not come between VERIFY and the operation.
                 self.state.fresh = pin_fresh.then_some(self.state.channel);
+                // Nor is it another command to an authentication begun: only a chain that ends as GENERAL
+                // AUTHENTICATE with `9B` can answer it, and every other end discards it.
+                self.state.exchange = exchange;
                 return refuse(StatusWord::SUCCESS, out);
             }
             Some(len)
         } else {
             None
         };
+        if put {
+            return self.put_data(data.unwrap_or(0), out);
+        }
         // A copy, so that the data does not borrow the applet while the backend runs.
         let chained_data;
         let data = match data {
@@ -106,6 +146,9 @@ impl<B: KeyBackend> PivApplet<'_, B> {
             None => cmd.data,
         };
         if command == piv_model::Command::GeneralAuthenticate {
+            if cmd.p2 == KeyRef::ADMIN.value() {
+                return self.authenticate_administrator(cmd, data, exchange, out);
+            }
             self.general_authenticate(cmd, data, pin_fresh, out)
         } else {
             self.generate_key_pair(cmd, data, out)
@@ -143,17 +186,11 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         else {
             return refuse(incorrect_p1_p2, out);
         };
-        match key.kind() {
-            // The administrator protocols of Appendix A.1 and A.2 are symmetric, and the backend has no
-            // symmetric operation.
-            KeyKind::Administration => return refuse(not_built, out),
-            // §3.2.4: with key reference `04` any algorithm but `27` and `2E` SHALL be `6A 86`. The key
-            // establishment of §4 is not built.
-            KeyKind::SecureMessaging => {
-                let suite = algorithm.family() == Family::SecureMessagingSuite;
-                return refuse(if suite { not_built } else { incorrect_p1_p2 }, out);
-            }
-            _ => {}
+        // §3.2.4: with key reference `04` any algorithm but `27` and `2E` SHALL be `6A 86`. The key
+        // establishment of §4 is not built. (`9B` is taken before this, in `admin.rs`.)
+        if key.kind() == KeyKind::SecureMessaging {
+            let suite = algorithm.family() == Family::SecureMessagingSuite;
+            return refuse(if suite { not_built } else { incorrect_p1_p2 }, out);
         }
         if !self.may_use(key.security_condition().0, pin_fresh) {
             return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
@@ -232,8 +269,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
     }
 
     /// GENERATE ASYMMETRIC KEY PAIR, SP 800-73-5 Part 2 §3.3.2. Only the PIV Card Application Administrator
-    /// may (§3, Table 2), and this applet has no way to authenticate one: the command is always refused
-    /// with `69 82` outside this crate's unit tests.
+    /// may (§3, Table 2).
     fn generate_key_pair(
         &mut self,
         cmd: &Command<'_>,
@@ -290,7 +326,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
 
     /// Sends the first `total` bytes of the computed response, whole or with `61 xx`. A short Le is not
     /// answered `6C xx`: the operation is done and is not to be repeated.
-    fn send_computed(
+    pub(crate) fn send_computed(
         &mut self,
         total: usize,
         le: Option<u32>,
@@ -306,7 +342,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
 
 /// Refuses a buffer too small for the longest first response before the key is used, so that an operation is
 /// never done and then lost.
-fn check_room(le: Option<u32>, out: &[u8]) -> Result<(), Error> {
+pub(crate) fn check_room(le: Option<u32>, out: &[u8]) -> Result<(), Error> {
     let needed = le.map_or(MAX_RESPONSE_DATA_LEN, |le| {
         (le as usize).min(MAX_RESPONSE_DATA_LEN)
     }) + 2;
@@ -320,7 +356,7 @@ fn check_room(le: Option<u32>, out: &[u8]) -> Result<(), Error> {
 }
 
 /// SP 800-73-5 Part 2 §3.2.4 and §3.3.2 give no word for most of these; see the ROADMAP.
-fn key_error_word(error: KeyError) -> StatusWord {
+pub(crate) fn key_error_word(error: KeyError) -> StatusWord {
     match error {
         KeyError::NoKey | KeyError::Algorithm => StatusWord(PivStatus::INCORRECT_P1_P2.0),
         KeyError::Unsupported => StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0),

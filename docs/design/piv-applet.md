@@ -56,7 +56,7 @@ The table is the V1 design as V2 left it; section 4.1 is what V2 added.
 | GET DATA (`00 CB 3F FF`, `5C L tag`) | an object with a value: `53 L value`; an object declared empty: `53 00`; a read rule the security status does not satisfy: refused | `90 00`, or `61 xx` (section 4.1); not held: `6A 82`; rule not satisfied: `69 82` (Part 2 §3.1.2 table) |
 | GET DATA, tag list length in a long BER form | read like the short form | ISO/IEC 7816-4:2005 §5.2.2.2, Table 8; Part 2 footnote 6 gives Lc `05`, the short form |
 | GET DATA, malformed | wrong P1 P2 `6A 86`, bad tag list `6A 80` | Part 1 Table 7; **not in** the GET DATA table of Part 2 §3.1.2, so open |
-| CHANGE REFERENCE DATA, RESET RETRY COUNTER, PUT DATA | refused | `6A 81` (in the tables of §3.2.2, §3.2.3, §3.3.1) |
+| CHANGE REFERENCE DATA, RESET RETRY COUNTER | refused | `6A 81` (in the tables of §3.2.2, §3.2.3) |
 | an interindustry CLA that indicates secure messaging (`04`, `08`, `0C` and their variants) | refused | `68 82` (Part 2 §4.2.7; ISO/IEC 7816-4:2005 §5.1.1) |
 | any INS that is not one of the eight, nor GET RESPONSE `C0` | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
 | CLA the command does not allow (the channel number apart, section 4.3) | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading, and **open**: §5.1.1.1 gives `68 84` for chaining that is not supported) |
@@ -114,20 +114,14 @@ RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
 | the same with `85 point` | ECDH, `9D` and retired keys only | Part 2 §3.2.4, Appendix A.5.2 |
 | access | `9E` always; `9A`, `9D`, `82` to `95` after VERIFY; `9C` needs a VERIFY with no command between but chain links | Part 1 §3.2.1, §5.1 Table 5 |
 | CLA `10` links | collected (512 bytes at most); another INS, P1 or P2, any other command or a reset drops them; a link with no data is `6A 80` (crate choice: it could keep a chain and a VERIFY alive for ever) | Part 2 §3.2.4; ISO/IEC 7816-4:2005 §5.1.1.1 |
-| GENERATE `00 47 00 key`, `AC { 80 mechanism }` | `7F49` with `86`, or `81` and `82`; needs the administrator's status | Part 2 §3.3.2 |
+| GENERATE `00 47 00 key`, `AC { 80 mechanism }` | `7F49` with `86`, or `81` and `82`; needs the administrator's status (section 4.4) | Part 2 §3.3.2 |
 
 The `7C` and `AC` templates may be surrounded by padding bytes `00` or `FF` and may hold none (ISO/IEC 7816-4:2005
 §5.2.2.1). An ECDSA signature is at most 72 bytes (P-256) or 104 (P-384). Buffers that held a result are zeroed, best
 effort only: `core::hint::black_box` is a hint, and this crate has no `unsafe` and no dependency for more.
 
-**Administrator authentication is not built and nothing stands in for it.** This design gave none. Part 2 Appendix A.1
-and A.2 use symmetric challenge protocols with `9B`, which need a symmetric operation and random numbers that the seam
-below does not have. GENERATE is therefore always `69 82` to any caller of the crate; its success path is tested inside
-the crate by setting the status field. Adding it is an owner decision: a symmetric operation and a challenge source on
-the backend, or a personalisation entry point. Until then an applet's keys are whatever its backend was given.
-
-Also not built: `9B` in GENERAL AUTHENTICATE, secure messaging key establishment with `04`, the witness and
-challenge requests of Table 7, `public` (no command of this crate reads a public key without generating it). The words
+Also not built: secure messaging key establishment with `04`, the witness and
+challenge requests of Table 7 for any key but `9B`, `public` (no command of this crate reads a public key without generating it). The words
 chosen where the standard names none are the `[open]` rows of the ROADMAP.
 
 ### 4.3 Logical channels and MANAGE CHANNEL
@@ -147,6 +141,30 @@ has nothing selected, as this card has after a reset. A command other than SELEC
 whose class and instruction the card accepts, is `68 81`. A host is told of the channels by the third software function table (`CHANNEL_CAPABILITY_BITS`), which whoever
 writes the Answer-to-Reset puts in the historical bytes.
 
+### 4.4 Administrator authentication and PUT DATA
+
+The first V3 design left this out as an owner decision between a symmetric operation and a challenge source on the
+backend, or a personalisation entry point. The first is what is built here.
+
+`9B` has the two protocols of Part 2 Appendix A.1 (challenge, answer) and A.2 (mutual, with a witness). The applet
+draws bytes from `KeyBackend::random`, uses `encrypt_block` or `decrypt_block` for one block, compares without an
+early exit, and keeps the drawn value for one answer: the next command but GET RESPONSE and chain links. The status
+is FALSE from the request until a right answer (§2.4.2), per logical channel.
+
+PUT DATA writes to an `ObjectStore` the caller supplies (`with_store`, `NoStore` by default):
+
+```rust
+pub trait ObjectStore {
+    fn get(&self, object: DataObject) -> Option<&[u8]>;
+    fn staging(&mut self) -> &mut [u8];
+    fn commit(&mut self, object: DataObject, value: Range<usize>) -> Result<(), StoreError>;
+}
+```
+
+The applet allocates nothing and its own chain buffer is 512 bytes, so the store lends the room for the data field.
+Nothing changes until `commit`, so an interrupted chain has no effect. The words chosen where the text names none are
+`[open]` rows of the ROADMAP.
+
 ## 5. The `KeyBackend` seam
 
 The applet holds no key and does no cryptography; it decides who may use a key, and the backend uses it.
@@ -158,6 +176,9 @@ pub trait KeyBackend {
     fn agree(&mut self, key: KeyRef, algorithm: AlgorithmId, peer: &[u8], out: &mut [u8]) -> Result<usize, KeyError>;
 }
 ```
+
+Three more, for `9B`, have a default that answers `KeyError::Unsupported`, so a backend without an administration
+key need not name them: `random`, `encrypt_block`, `decrypt_block`.
 
 It departs from the sketch of the research note in four places: the outputs fill a caller's slice (the sketch left
 this undecided); `sign` and `agree` take the algorithm of P1, so the backend can refuse a key of another one; the error
@@ -194,6 +215,8 @@ with that date, on 2026-12-25:
   from `piv-model`), §5.1 and §5.6; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3 and §7.6.1; ISO/IEC 7816-3:2006 §12.2.1.
 * For V3, on 2026-12-25: SP 800-73-5 Part 2 §2.4, §3 (Table 2), §3.2.4, §3.3.2, Appendix A.1 to A.5; Part 1 §3.1.3,
   §3.1.4, §3.2.1, §3.2.2, §5.1 to §5.3; SP 800-78-5 §3.1; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3, §5.2.2.1.
+* For section 4.4: SP 800-73-5 Part 2 §2.4.1 to §2.4.3, §3 (Table 2), §3.2.4, §3.3.1, Appendix A.1 and A.2; SP 800-78-5
+  §3.1, §6.1 to §6.3 and Table 7; SP 800-38B Appendix B through a `nist_search` snippet.
 * Not read: SP 800-76 (the CHUID signature and the BIT group).
 * The response tables of Part 2 §3.1.2 and §3.2.4 were first extracted with their SW1 and SW2 cells shifted between
   rows; the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns (§3.2.4 read cleanly since).
@@ -216,6 +239,6 @@ None of them is needed by V1. The note's own list, recorded here so that the des
 
 ## 8. What this design does not settle
 
-Persistence of objects and of the retry counter across power cycles; PUT DATA and the object store; CHANGE REFERENCE
-DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; administrator authentication (§4.2); secure messaging; the contactless
+Persistence of objects and of the retry counter across power cycles (PUT DATA writes to the caller's store); CHANGE REFERENCE
+DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; secure messaging; the contactless
 interface; the Discovery Object; sharing a security status between logical channels. Each is a later row, not a gap in V1.
