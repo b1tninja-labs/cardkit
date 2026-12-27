@@ -196,6 +196,22 @@ fn a_wtx_request_is_answered_with_the_same_inf_and_a_longer_wait() {
 }
 
 #[test]
+fn a_wtx_multiplier_of_00_is_answered_with_00_and_a_wait_of_zero() {
+    // rule 3: "INF conveys one byte encoding an integer multiplier of the BWT value" and the response carries
+    // "the same INF"; the standard gives no range, so 00 is echoed unchecked and reported as a multiplier of 0
+    // (CRATE POLICY: the caller decides what a wait of zero BWT means). The exchange then goes on.
+    let mut l = Link::new();
+    l.block(&SELECT, Event::Start);
+    let (b, m) = l.sent(&SELECT, Event::Received(&blk(&[0x00, 0xC3, 0x01, 0x00])));
+    assert_eq!(b, [0x00, 0xE3, 0x01, 0x00, 0xE2]);
+    assert_eq!(m, 0);
+    assert_eq!(
+        l.done(&SELECT, Event::Received(&blk(&[0x00, 0x00, 2, 0x90, 0x00]))),
+        [0x90, 0x00]
+    );
+}
+
+#[test]
 fn a_wtx_during_a_chain_does_not_lose_the_chain() {
     let cmd = payload(40);
     let mut l = Link::new();
@@ -427,6 +443,26 @@ fn r_n_r_equal_to_our_ns_makes_us_send_the_i_block_again() {
     assert_eq!(
         l.done(&SELECT, Event::Received(&blk(&[0x00, 0x00, 1, 0x55]))),
         [0x55]
+    );
+}
+
+#[test]
+fn the_third_r_n_r_equal_to_our_ns_in_a_row_makes_s_resynch_request() {
+    // §11.6.2.1: R(N(R) = N(S)) is no acknowledgment, so it is a failed attempt like any other; rule 7.4.2: two
+    // further attempts, then S(RESYNCH request). The standard does not say that this R-block counts (CRATE
+    // POLICY, a guard against a card that answers R(N(R) = N(S)) for ever).
+    let mut l = Link::new();
+    let first = l.block(&SELECT, Event::Start);
+    let r = blk(&[0x00, 0x80, 0x00]); // R(0), N(S) of ours is 0
+    assert_eq!(l.block(&SELECT, Event::Received(&r)), first);
+    assert_eq!(l.block(&SELECT, Event::Received(&r)), first);
+    assert_eq!(
+        l.block(&SELECT, Event::Received(&r)),
+        [0x00, 0xC0, 0x00, 0xC0]
+    );
+    assert_eq!(
+        l.ev(&SELECT, Event::Received(&blk(&[0x00, 0xE0, 0x00]))),
+        Err(T1Error::Resynchronised)
     );
 }
 

@@ -322,3 +322,13 @@ repository and compared with `diff`.
 |---|---|---|
 | M123 | the engine encodes every block it sends with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
 | M124 | the engine parses every block it receives with the LRC | `t1_engine::the_engine_runs_with_the_crc_epilogue` |
+
+### T=1 failure counting and WTX 00
+
+Ids `M125` and `M126`, applied once each to `src/t1.rs` (the edit is printed first), `cargo clean -p apdu-exchange`, `cargo test -p apdu-exchange --test t1_engine` run, the file restored from a copy outside the
+repository and compared with `diff`.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M125 | an R(N(R) = N(S)) from the card does not count toward the limit of three (`self.failures += 1` removed in `on_r`) | `t1_engine::the_third_r_n_r_equal_to_our_ns_in_a_row_makes_s_resynch_request` |
+| M126 | a WTX multiplier of `00` is raised to 1 in the S(WTX) answer (`inf[0]` to `inf[0].max(1)`) | `t1_engine::a_wtx_multiplier_of_00_is_answered_with_00_and_a_wait_of_zero` |
