@@ -34,6 +34,8 @@
 //!   [`t1_card`].
 //! * [`pps`] is the sans-IO PPS exchange of the interface device (ISO/IEC 7816-3:2006 §9), and [`reset`] what
 //!   the standard says about a warm reset (§6.2.3).
+//! * [`pps_card`] is the card side of the PPS exchange: it judges a request against what the card's Answer-to-Reset
+//!   offered and produces the response (ISO/IEC 7816-3:2006 §9), sans-IO.
 //! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
 //!   bound.
 //!
@@ -79,6 +81,7 @@ mod error;
 mod exchange;
 mod policy;
 pub mod pps;
+pub mod pps_card;
 pub mod reset;
 pub mod t0;
 pub mod t0_card;
