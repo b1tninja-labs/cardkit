@@ -538,8 +538,9 @@ fn algorithm_and_key_reference_words() {
         // not built
         (0x27, 0x04, 0x6A81),
         (0x2E, 0x04, 0x6A81),
-        (0x08, 0x9B, 0x6A81),
-        (0x0C, 0x9B, 0x6A81),
+        // the administration key takes a symmetric algorithm only, and not this template (tests/admin.rs)
+        (0x11, 0x9B, 0x6A86),
+        (0x08, 0x9B, 0x6A80),
     ] {
         let mut c = verified();
         assert_eq!(

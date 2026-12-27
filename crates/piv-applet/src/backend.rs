@@ -20,7 +20,7 @@ pub enum KeyError {
     Failed,
 }
 
-/// The private-key operations the applet calls. A backend is trusted to do only what it is asked: whether the
+/// The key operations the applet calls. A backend is trusted to do only what it is asked: whether the
 /// cardholder or the administrator may use a key is decided by the applet before the call.
 ///
 /// Outputs are written to a slice the applet supplies, and the length written is returned. The applet refuses a
@@ -75,6 +75,62 @@ pub trait KeyBackend {
         peer: &[u8],
         out: &mut [u8],
     ) -> Result<usize, KeyError>;
+
+    /// Fills the whole of `out` with unpredictable bytes, for the challenge or witness of the PIV Card
+    /// Application Administrator's authentication. Replay protection rests on these bytes: a source that can
+    /// be predicted or that repeats defeats it, and the applet cannot tell.
+    ///
+    /// The default is [`KeyError::Unsupported`]: such a backend cannot authenticate the administrator.
+    ///
+    /// SP 800-73-5 Part 2 Appendix A.1 (the challenge) and A.2 ("generating 16 bytes of random data").
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`].
+    fn random(&mut self, out: &mut [u8]) -> Result<(), KeyError> {
+        let _ = out;
+        Err(KeyError::Unsupported)
+    }
+
+    /// Encrypts one block, `block`, with the symmetric key of `key` in ECB mode, and writes the result, of the
+    /// same length, to `out`. `algorithm` is that of P1: 8 bytes for Triple DES, 16 for AES. A key of another
+    /// algorithm is [`KeyError::Algorithm`]; the applet does not know what the reference holds.
+    ///
+    /// The default is [`KeyError::Unsupported`].
+    ///
+    /// SP 800-73-5 Part 2 Appendix A.2; SP 800-78-5 §6.2, Table 9 (ECB).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`].
+    fn encrypt_block(
+        &mut self,
+        key: KeyRef,
+        algorithm: AlgorithmId,
+        block: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, KeyError> {
+        let _ = (key, algorithm, block, out);
+        Err(KeyError::Unsupported)
+    }
+
+    /// The inverse of [`KeyBackend::encrypt_block`].
+    ///
+    /// SP 800-73-5 Part 2 Appendix A.1 (the card decrypts the response).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`].
+    fn decrypt_block(
+        &mut self,
+        key: KeyRef,
+        algorithm: AlgorithmId,
+        block: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, KeyError> {
+        let _ = (key, algorithm, block, out);
+        Err(KeyError::Unsupported)
+    }
 }
 
 /// The backend of an applet that was given none: every operation is [`KeyError::Unsupported`].
