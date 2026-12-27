@@ -94,6 +94,8 @@ impl Rng {
 }
 
 #[test]
+// `ta1`, `tc1` and `tc2` are the standard's names.
+#[allow(clippy::similar_names)]
 fn what_is_written_parses_back_to_what_was_said() {
     let mut rng = Rng(0x7816_0003);
     let mut written = 0;

@@ -228,7 +228,10 @@ fn an_empty_hold_followed_by_a_refused_header_is_no_drop() {
     assert_eq!(rig.case_4(&[], 0x9000), [0x90, 0x00]);
     let step = rig.chars(&[0xFF, 0x20, 0x00, 0x80, 0x00]);
     assert_eq!(rig.sent(step), [0x6E, 0x00]);
-    assert_ne!(rig.chars(&get_response(0x00, 16)), CardStep::Send { len: 2 });
+    assert_ne!(
+        rig.chars(&get_response(0x00, 16)),
+        CardStep::Send { len: 2 }
+    );
 }
 
 #[test]
