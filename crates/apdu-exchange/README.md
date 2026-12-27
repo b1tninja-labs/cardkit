@@ -120,7 +120,8 @@ assert_eq!(reply.data, [1, 2]);
   last ENVELOPE carries the command's Le, with `61xx` handled as for any command; after a `6Cxx` the whole string is
   sent again with Le = SW2. `Chaining::Never`
   forbids it too. What the standard leaves to this crate: CLA is the command's own on every ENVELOPE, P1-P2 are
-  `00`, no segment ends exactly before the Le in the string, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
+  `00`, no segment ends exactly before the Le in the string (a command with an Le is refused where the transport takes only
+  one byte of the string at a time), no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
   APDU (a card that wants the data fetched by GET RESPONSE after a `9000`, 7816-3 §12.2.8 case 4E.1 b, is not served).
   A BER-TLV object (INS `C3`) goes as one `apdu_core::envelope` command through `exchange`, chained when it is long.
   Not built: ENVELOPE for secure messaging (7816-4 Annex B.5).
@@ -149,6 +150,13 @@ assert_eq!(reply.data, [1, 2]);
 - **GET RESPONSE is not repeated.** The card holds its pending output until the next command; this crate sends each
   GET RESPONSE once and never again. A GET RESPONSE whose response was lost cannot be re-fetched safely
   (ISO/IEC 7816-4:2005 §7.6.1 does not say). A failed exchange must be restarted from the command.
+- **A failed exchange by ENVELOPE leaves part of a string in the card: reset the card before beginning again.** A
+  string has no start marker (ISO/IEC 7816-3:2006 §12.2.7), so `T0Card` appends the segments of a second attempt to
+  what it holds, and can run a command that was never sent and answer it `9000`: with Nc = 503, the second ENVELOPE
+  lost, the retry's first ENVELOPE makes up the 510 bytes. Nothing in `exchange`, `T0Driver` or the card detects
+  this, and neither host sends anything to clear the card first: what another card does with an empty ENVELOPE
+  outside a string is not stated. After any error from an exchange that sent an ENVELOPE, reset the card (and select
+  the application again) before retrying.
 - **The command is not idempotent in general.** A chain re-executes on restart; SP 800-73-5 Part 2 §3.2.4 says an
   interrupted GENERAL AUTHENTICATE chain has no effect on the card. After `6Cxx` the command is sent a SECOND time,
   with a different Le. `6Cxx` means the card aborted the process, and ISO/IEC 7816-4:2005 §5.1.3 says non-volatile
@@ -701,6 +709,24 @@ apdu-exchange` run, the original bytes written back; every mutation compiled.
 | M526 | a segment may end exactly before the Le | `traffic::no_envelope_segment_ends_exactly_before_the_le`, `t0_card::both_hosts_at_the_segment_boundary_run_the_command_once_and_whole` |
 | M527 | the last segment is lengthened without an Le too | `traffic::no_envelope_segment_ends_exactly_before_the_le` |
 | M528 | the last segment is lengthened when it holds 1 byte, not 2 | the two tests of `M526` |
+
+`M620` to `M630`, applied once each to `src/exchange.rs` (`M620` to `M622`) or `src/t0_card.rs` by a script that checked
+the edited text occurs once, `cargo test -p apdu-exchange -p piv-applet` run, the original bytes written back; every
+mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M620 | the shrink loop may leave the two Le bytes as the last segment | `t0_card::a_small_command_limit_sends_the_command_whole_or_not_at_all` |
+| M621 | a segment may end before the Le when it is short | the same |
+| M622 | an Le is not refused on a transport of one byte per segment | the same, `split::small_limits_refuse_nothing_a_split_could_send` |
+| M623 | the empty ENVELOPE after a whole string is any header | `t0_card::an_empty_envelope_after_a_whole_string_repeats_the_status_and_keeps_the_response` |
+| M624 | its CLA is not compared | the same |
+| M625 | another header does not end the wait for it | the same |
+| M626 | a refused string is not remembered | the same |
+| M627 | an answered string is not remembered | the same |
+| M628 | a command that did not come by ENVELOPE is remembered too | the same |
+| M629 | a string broken off by its own ENVELOPE is not recorded as a drop | `t0_card::a_string_broken_off_by_its_own_envelope_refuses_get_response` |
+| M630 | a string broken off by its bytes is not recorded as a drop | the same |
 
 `M529` to `M535`, applied once each to `src/exchange.rs` or (`M535`) `src/t0_driver.rs` by a script that checked the edited
 text occurs once, the tests of this crate and of `piv-applet` run, the original bytes written back; every mutation
