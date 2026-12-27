@@ -260,6 +260,12 @@ impl<T: Transmit> Link<'_, '_, T> {
     /// `9000`; the first that does not ends the exchange and its status is returned. The last
     /// carries the command's Le and goes through [`Self::complete`].
     ///
+    /// No segment ends exactly before the Le inside the string: where the cut would leave the two Le bytes
+    /// alone, the last segment takes one data byte with them. A card that receives a string cut there cannot
+    /// tell it from one sent without its Le, which [`T0Driver`](crate::t0_driver::T0Driver) does (ISO/IEC
+    /// 7816-3:2006 §12.2.8), and [`T0Card`](crate::t0_card::T0Card) would run the command too early. A
+    /// transport too small to take 3 bytes of the string in the last ENVELOPE is cut as it must be.
+    ///
     /// Everything that can be refused is refused before the first byte is sent.
     fn envelope(
         &mut self,
@@ -282,6 +288,9 @@ impl<T: Transmit> Link<'_, '_, T> {
         // form (an Le above 256), nine bytes longer than the short one: find the longest last segment the
         // transport takes, before the first byte is sent.
         let mut last_len = total - (total - 1) / piece_max * piece_max;
+        if command.le.is_some() && last_len == 2 && piece_max >= 3 {
+            last_len = 3;
+        }
         let last_form = |len: usize, piece: &[u8]| {
             let last = Command {
                 le: command.le,

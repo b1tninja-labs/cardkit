@@ -37,7 +37,8 @@
 //! saying whether that is a command to send, and `T0Driver` sends none. So the card goes by the extended Lc at
 //! the start of the string (§12.1.3): it is whole at `7 + Nc` bytes (case 3E, or a case 4E command cut off
 //! before its Le, as `T0Driver` sends it) or at `9 + Nc` (the two byte Le is in the string, as
-//! [`exchange`](crate::exchange) sends it under `Oversize::Envelope`). A string that has the Le is handed over
+//! [`exchange`](crate::exchange) sends it under `Oversize::Envelope`). A host that puts the Le in the string must
+//! not end a segment at `7 + Nc`, where the two cannot be told apart; `exchange` never does. A string that has the Le is handed over
 //! as it is. One that has none does not say whether a response is expected, so the card stops with
 //! [`CardStep::Header`] (`CLA INS P1 P2` of the command in the string, then `00`): [`Transfer::Incoming`] hands
 //! over the `7 + Nc` bytes, the other two append the Le `0000` (Ne 65 536) as case 4S gets `00`, and
@@ -92,7 +93,7 @@
 //!
 //! * An extended Le without command data beyond 256 (case 2E, §12.2.6), and an ENVELOPE string holding a
 //!   short or a case 2E command: no host of this crate sends one.
-//! * A string with its Le whose segments are cut exactly before the Le: it is whole without it.
+//! * A string with its Le from a host that cuts it exactly before the Le: it is whole without it.
 //! * The command chaining bit on the ENVELOPE TPDUs of the last command of a chain (§12.2.1, second rule): a CLA
 //!   that changes within a string is refused.
 //! * The one-byte ACK `INS xor FF` (§10.3.3): the card always acknowledges all the data with `INS`.

@@ -1183,6 +1183,48 @@ fn the_envelope_segments_are_the_extended_encoding_of_the_command() {
     }
 }
 
+/// A segment ending at `7 + Nc` would read as a string sent without its Le, so none does when there is one.
+#[test]
+fn no_envelope_segment_ends_exactly_before_the_le() {
+    // constructed: around Nc = 255k - 7, where `7 + Nc` is a multiple of 255.
+    for (nc, le, lengths) in [
+        (502, Some(256u32), &[255, 255, 1][..]),
+        (503, Some(256), &[255, 254, 3]),
+        (504, Some(256), &[255, 255, 3]),
+        (758, Some(256), &[255, 255, 254, 3]),
+        // Without an Le there is nothing to keep together.
+        (503, None, &[255, 255]),
+        (505, None, &[255, 255, 2]),
+    ] {
+        let data = payload(nc);
+        let mut cmd = put(&data);
+        cmd.le = le;
+        let apdu = extended_bytes(&cmd);
+        assert_eq!(apdu.len(), lengths.iter().sum::<usize>(), "{nc}");
+        let mut rest = &apdu[..];
+        let steps = lengths
+            .iter()
+            .enumerate()
+            .map(|(i, &len)| {
+                let (segment, after) = rest.split_at(len);
+                rest = after;
+                let p3 = [u8::try_from(len).unwrap()];
+                let mut bytes = cat(&[&h("00 C2 00 00"), &p3, segment]);
+                if i + 1 == lengths.len() && le.is_some() {
+                    bytes.push(0x00);
+                }
+                (bytes, ok(h("90 00")))
+            })
+            .collect();
+        let mut m = Mock::new(SHORT, steps);
+        assert_eq!(
+            run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
+            (vec![], 0x9000),
+            "{nc} {le:?}"
+        );
+    }
+}
+
 #[test]
 fn a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit() {
     // constructed: a transport of 261 bytes that takes extended APDUs, 500 data bytes and Le 300. The

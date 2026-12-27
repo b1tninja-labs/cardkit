@@ -118,7 +118,7 @@ assert_eq!(reply.data, [1, 2]);
   must answer `9000`, a first `6D00` (not supported) and any other status stops the exchange and is returned, and the
   last ENVELOPE carries the command's Le, with `61xx` and `6Cxx` handled as for any command. `Chaining::Never`
   forbids it too. What the standard leaves to this crate: CLA is the command's own on every ENVELOPE, P1-P2 are
-  `00`, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
+  `00`, no segment ends exactly before the Le in the string, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
   APDU (a card that wants the data fetched by GET RESPONSE after a `9000`, 7816-3 §12.2.8 case 4E.1 b, is not served).
   A BER-TLV object (INS `C3`) goes as one `apdu_core::envelope` command through `exchange`, chained when it is long.
   Not built: ENVELOPE for secure messaging (7816-4 Annex B.5).
@@ -658,3 +658,12 @@ every mutation compiled.
 | M523 | the header of the string says `P3 = 01` | the collecting test and another |
 | M524 | no NULL while a string waits for its direction | `t0_card::an_enveloped_command_takes_null_and_refuse_and_errors_change_nothing` |
 | M525 | `C3` is collected too | `t0_card::an_envelope_c3_reaches_the_application_as_any_command` and another |
+
+`M526` to `M528`, applied once each to `src/exchange.rs` by a script that checked the edited text occurs once, `cargo test -p
+apdu-exchange` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M526 | a segment may end exactly before the Le | `traffic::no_envelope_segment_ends_exactly_before_the_le`, `t0_card::both_hosts_at_the_segment_boundary_run_the_command_once_and_whole` |
+| M527 | the last segment is lengthened without an Le too | `traffic::no_envelope_segment_ends_exactly_before_the_le` |
+| M528 | the last segment is lengthened when it holds 1 byte, not 2 | the two tests of `M526` |

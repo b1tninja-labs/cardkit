@@ -11,7 +11,7 @@ use apdu_exchange::t0_card::{
     CardError, CardEvent, CardStep, MAX_COMMAND_LEN, T0Card, TX_LEN, Transfer,
 };
 use apdu_exchange::t0_driver::{GetResponseLe, T0Driver, T0Options};
-use apdu_exchange::{GetResponseCla, Policy};
+use apdu_exchange::{Buffers, Capabilities, GetResponseCla, Oversize, Policy, Transmit, exchange};
 
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
@@ -1287,6 +1287,103 @@ fn an_envelope_apdu_with_the_le_in_its_string_goes_through_the_driver() {
     );
     assert_eq!(got, (vec![7, 8], 0x9000));
     assert_eq!(seen, string);
+}
+
+/// `exchange` over a transport that is `T0Driver` against the card.
+struct Wire<'r> {
+    rig: &'r mut Rig,
+    caps: Capabilities,
+    app: &'r mut dyn FnMut(&[u8]) -> Vec<u8>,
+}
+
+impl Transmit for Wire<'_> {
+    type Error = core::convert::Infallible;
+
+    fn capabilities(&self) -> Capabilities {
+        self.caps
+    }
+
+    fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
+        let (apdu, _) = Command::parse(command).unwrap();
+        let (mut data, sw) = through_the_driver(
+            self.rig,
+            apdu,
+            T0Options::DEFAULT,
+            Transfer::Incoming,
+            self.app,
+        );
+        data.extend(sw.to_be_bytes());
+        response[..data.len()].copy_from_slice(&data);
+        Ok(data.len())
+    }
+}
+
+/// Both hosts of this crate around Nc = 255k - 7, where `7 + Nc` ends a full segment: `T0Driver`, which leaves
+/// the Le out of the string, and `exchange` under `Oversize::Envelope`, which puts it in. The application gets the
+/// whole command, once.
+#[test]
+fn both_hosts_at_the_segment_boundary_run_the_command_once_and_whole() {
+    for nc in [502, 503, 504, 757, 758, 759] {
+        let data = pattern(nc);
+        let mut string = vec![0x00, 0xDB, 0x3F, 0xFF, 0x00];
+        string.extend(u16::try_from(nc).unwrap().to_be_bytes());
+        string.extend(&data);
+        let base = Command::new(0x00, 0xDB, 0x3F, 0xFF).with_data(&data);
+
+        // The driver.
+        let mut rig = Rig::new();
+        rig.command = vec![0; 1024];
+        let mut seen = Vec::new();
+        let got = through_the_driver(
+            &mut rig,
+            base,
+            T0Options::DEFAULT,
+            Transfer::Incoming,
+            &mut |c| {
+                seen.push(c.to_vec());
+                apdu(&[], 0x9000)
+            },
+        );
+        assert_eq!(got, (vec![], 0x9000), "{nc}");
+        assert_eq!(seen, [string.clone()], "{nc}");
+
+        // `exchange`, with no Le, a short one and one that needs the extended form.
+        let short = Capabilities::SHORT_APDU;
+        for (le, caps) in [
+            (None, short),
+            (Some(256), short),
+            (Some(512), short.with_extended(true)),
+        ] {
+            let mut command = base;
+            command.le = le;
+            let mut want = string.clone();
+            if let Some(le) = le {
+                want.extend(u16::try_from(le).unwrap().to_be_bytes());
+            }
+            let value: &[u8] = if le.is_some() { &[7, 8] } else { &[] };
+            let mut rig = Rig::new();
+            rig.command = vec![0; 1024];
+            let mut seen = Vec::new();
+            let mut app = |c: &[u8]| {
+                seen.push(c.to_vec());
+                apdu(value, 0x9000)
+            };
+            let mut wire = Wire {
+                rig: &mut rig,
+                caps,
+                app: &mut app,
+            };
+            let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 16]);
+            let buffers = Buffers {
+                command: &mut tx,
+                response: &mut rx,
+            };
+            let policy = Policy::DEFAULT.with_oversize(Oversize::Envelope);
+            let r = exchange(&mut wire, &command, &policy, buffers, &mut out).unwrap();
+            assert_eq!((r.data, r.status.0), (value, 0x9000), "{nc} {le:?}");
+            assert_eq!(seen, [want], "{nc} {le:?}");
+        }
+    }
 }
 
 /// A card whose buffer cannot take the command answers the first ENVELOPE, and the driver returns that.
