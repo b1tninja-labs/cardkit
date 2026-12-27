@@ -14,7 +14,8 @@ workspace = true
 [dependencies]
 # The command parser and the response encoder (`Command::parse`, `Response::encode_into`).
 apdu-core = { path = "../apdu-core" }
-# The AID, the data-object table, the status words and the per-command CLA and INS values.
+# The AID, the data-object table, the status words, the per-command CLA and INS values and the `7C`, `AC` and
+# `7F49` templates.
 piv-model = { path = "../piv-model" }
 
 [dev-dependencies]

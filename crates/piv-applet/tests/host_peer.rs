@@ -365,10 +365,10 @@ fn every_secure_messaging_class_is_6882() {
             );
         }
     }
-    // A proprietary class and a logical channel say nothing about secure messaging.
-    for cla in [0x84, 0x01, 0x40] {
+    // A proprietary class and a logical channel (here not open) say nothing about secure messaging.
+    for (cla, want) in [(0x84, 0x6E00), (0x01, 0x6881), (0x40, 0x6881)] {
         let cmd = Command::new(cla, 0xCB, 0x3F, 0xFF).with_data(&CHUID_TAG_LIST);
-        assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6E00), "CLA {cla:02X}");
+        assert_eq!(send(&mut c, &cmd).1, StatusWord(want), "CLA {cla:02X}");
     }
 }
 

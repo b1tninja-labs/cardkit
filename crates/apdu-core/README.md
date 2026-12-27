@@ -24,6 +24,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - GET RESPONSE and re-issue after `6Cxx`: `GET_RESPONSE_INS`, `get_response`, `get_response_for`, `reissue_with_exact_le`.
 - EF.DIR: `EfDir`, `DirEntry`, `ApplicationTemplate`, `AppSelection`, `SelectionError`, `DirError`, `select_by_df_name`, `select_path` (`PathSelects`, `PathTarget`, `PathError`), `read_dir_atr`, the `TAG_APPLICATION_*`, `TAG_FILE_REFERENCE`, `TAG_COMMAND_APDU` and `TAG_URL` constants.
 - ENVELOPE: `ENVELOPE_INS_APDU`, `ENVELOPE_INS_BER_TLV`, `EnvelopeKind`, `envelope`, `EnvelopeSplitter`, `MAX_SEGMENT_LEN`.
+- The card side of logical channels (`channel_card.rs`): `CardChannels` (`new`, `check`, `is_open`, `get`, `get_mut`, `open_by_select`, `manage`, `reset`), `ChannelAnswer`, `channel_capability_bits`, `on_basic_channel`.
 - MANAGE CHANNEL (`channel.rs`): `ManageChannel` (`from_p1_p2`, `command`), `assigned_channel`, `is_completed`,
   `ChannelError`, `MANAGE_CHANNEL_INS`, `MAX_CHANNEL`.
 - Class byte and INS: `Class` (`decode`, `encode`, `chaining`, `channel`, `is_interindustry`), `SecureMessaging`,

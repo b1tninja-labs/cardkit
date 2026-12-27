@@ -70,7 +70,7 @@ fn admin() -> PivApplet<'static, Mock> {
     select[5..16].copy_from_slice(&PIV_AID);
     let mut out = [0; MAX_RESPONSE_LEN];
     applet.process(&select, &mut out).unwrap();
-    applet.state.security.admin_authenticated = true;
+    applet.state.security_mut().unwrap().admin_authenticated = true;
     applet
 }
 
@@ -193,7 +193,7 @@ fn a_host_using_piv_model_generates_every_mechanism() {
 #[test]
 fn without_the_administrator_status_nothing_is_generated() {
     let mut a = admin();
-    a.state.security.admin_authenticated = false;
+    a.state.security_mut().unwrap().admin_authenticated = false;
     let mut out = [0; MAX_RESPONSE_LEN];
     assert_eq!(run(&mut a, &generate(0x9A, 0x11), &mut out), [0x69, 0x82]);
     assert_eq!(a.backend.calls, 0);
@@ -203,7 +203,7 @@ fn without_the_administrator_status_nothing_is_generated() {
 fn a_reset_clears_the_administrator_status() {
     let mut a = admin();
     a.reset();
-    assert!(!a.state.security.admin_authenticated);
+    assert!(!a.state.context().security.admin_authenticated);
 }
 
 #[test]
@@ -258,6 +258,66 @@ fn a_bad_control_reference_template_is_6a80() {
             "{data:02X?}"
         );
         assert_eq!(a.backend.calls, 0);
+    }
+}
+
+/// Sends GENERATE for `9A` with the data field `data` and no Le.
+fn generate_with<'o>(
+    applet: &mut PivApplet<'_, Mock>,
+    data: &[u8],
+    out: &'o mut [u8; MAX_RESPONSE_LEN],
+) -> &'o [u8] {
+    let mut command = [0u8; 40];
+    command[..4].copy_from_slice(&[0x00, 0x47, 0x00, 0x9A]);
+    command[4] = low(data.len());
+    command[5..5 + data.len()].copy_from_slice(data);
+    run(applet, &command[..5 + data.len()], out)
+}
+
+/// SP 800-73-5 Part 2 §3.3.2, Table 11. CONSTRUCTED.
+#[test]
+fn an_empty_repeated_or_missized_object_of_the_template_is_6a80() {
+    let bad: [&[u8]; 6] = [
+        &[0xAC, 0x00],
+        &[0xAC, 0x02, 0x80, 0x00],
+        &[0xAC, 0x04, 0x80, 0x02, 0x07, 0x07],
+        &[0xAC, 0x05, 0x80, 0x01, 0x07, 0x81, 0x00],
+        &[
+            0xAC, 0x0D, 0x80, 0x01, 0x07, 0x81, 0x03, 0x01, 0x00, 0x01, 0x81, 0x03, 0x01, 0x00,
+            0x01,
+        ],
+        // two templates
+        &[0xAC, 0x03, 0x80, 0x01, 0x11, 0xAC, 0x03, 0x80, 0x01, 0x11],
+    ];
+    for data in bad {
+        let mut a = admin();
+        let mut out = [0; MAX_RESPONSE_LEN];
+        assert_eq!(
+            generate_with(&mut a, data, &mut out),
+            [0x6A, 0x80],
+            "{data:02X?}"
+        );
+        assert_eq!(a.backend.calls, 0);
+    }
+}
+
+/// SP 800-73-5 Part 2 §3.3.2, Table 11 states no order; ISO/IEC 7816-4:2005 §5.2.2.1 (padding).
+/// CONSTRUCTED.
+#[test]
+fn the_template_is_read_in_either_order_and_between_padding() {
+    let good: [&[u8]; 2] = [
+        &[0xAC, 0x08, 0x81, 0x03, 0x01, 0x00, 0x01, 0x80, 0x01, 0x07],
+        &[0x00, 0xFF, 0xAC, 0x03, 0x80, 0x01, 0x07, 0xFF, 0x00],
+    ];
+    for data in good {
+        let mut a = admin();
+        let mut out = [0; MAX_RESPONSE_LEN];
+        assert_eq!(
+            generate_with(&mut a, data, &mut out)[..2],
+            [0x7F, 0x49],
+            "{data:02X?}"
+        );
+        assert_eq!(a.backend.calls, 1);
     }
 }
 

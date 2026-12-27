@@ -1,8 +1,9 @@
 //! GENERAL AUTHENTICATE and GENERATE ASYMMETRIC KEY PAIR, with command chaining.
 
-use apdu_core::{Command, Error, StatusWord, is_chaining, tlv_objects};
+use apdu_core::{Command, Error, StatusWord, is_chaining};
 use piv_model::{
-    Access, AlgorithmId, Era, Family, KeyKind, KeyRef, MechanismId, StatusWord as PivStatus,
+    Access, AlgorithmId, ControlReference, DynamicAuthentication, Era, Family, KeyKind, KeyRef,
+    MechanismId, PublicKey, StatusWord as PivStatus,
 };
 
 use crate::applet::{PivApplet, refuse, word};
@@ -32,10 +33,18 @@ const EXPONENT_65537: [u8; 3] = [0x01, 0x00, 0x01];
 /// ISO/IEC 7816-4:2005 §5.1.1.1.
 #[derive(Clone, Copy)]
 pub(crate) struct Chain {
+    channel: u8,
     ins: u8,
     p1: u8,
     p2: u8,
     len: usize,
+}
+
+impl Chain {
+    /// The logical channel the chain is on.
+    pub(crate) const fn channel(&self) -> u8 {
+        self.channel
+    }
 }
 
 impl<B: KeyBackend> PivApplet<'_, B> {
@@ -50,7 +59,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         pin_fresh: bool,
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        if !self.state.selected {
+        if !self.state.context().selected {
             // As VERIFY: no source read gives a word.
             return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
         }
@@ -73,13 +82,14 @@ impl<B: KeyBackend> PivApplet<'_, B> {
             let len = held + cmd.data.len();
             if more {
                 self.state.chain = Some(Chain {
+                    channel: self.state.channel,
                     ins: cmd.ins,
                     p1: cmd.p1,
                     p2: cmd.p2,
                     len,
                 });
                 // A link of the chain does not come between VERIFY and the operation.
-                self.state.security.pin_fresh = pin_fresh;
+                self.state.fresh = pin_fresh.then_some(self.state.channel);
                 return refuse(StatusWord::SUCCESS, out);
             }
             Some(len)
@@ -107,11 +117,12 @@ impl<B: KeyBackend> PivApplet<'_, B> {
     ///
     /// SP 800-73-5 Part 1 §5.1, Table 5 and §3.2.1 ("every time immediately before a digital signature key
     /// operation").
-    const fn may_use(&self, rule: Access, pin_fresh: bool) -> bool {
+    fn may_use(&self, rule: Access, pin_fresh: bool) -> bool {
+        let pin_verified = self.state.context().security.pin_verified;
         match rule {
             Access::Always => true,
-            Access::PinOrOcc => self.state.security.pin_verified,
-            Access::PinAlwaysOrOccAlways => self.state.security.pin_verified && pin_fresh,
+            Access::PinOrOcc => pin_verified,
+            Access::PinAlwaysOrOccAlways => pin_verified && pin_fresh,
             _ => false,
         }
     }
@@ -153,14 +164,13 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         {
             return refuse(incorrect_p1_p2, out);
         }
-        let Some((tag, value)) = authentication_request(data) else {
+        let Some((exchange, value)) = authentication_request(data) else {
             return refuse(incorrect_data, out);
         };
         let establishment = matches!(
             key.kind(),
             KeyKind::KeyManagement | KeyKind::RetiredKeyManagement
         );
-        let exchange = tag == 0x85;
         let (expected, is_signature) = match (algorithm.rsa_modulus_len(), exchange) {
             // The RSA private-key operation: authentication, signature or key transport.
             (Some(modulus), false) if value.len() == modulus => (Some(modulus), true),
@@ -202,11 +212,15 @@ impl<B: KeyBackend> PivApplet<'_, B> {
                 Err(word::NO_PRECISE_DIAGNOSIS)
             }
             Ok(len) => {
-                let mut response = Writer::new(&mut self.computed);
-                response.header(&[0x7C], tlv_len(1, len));
-                response.header(&[0x82], len);
-                response.put(&result[..len]);
-                Ok(response.len)
+                // SP 800-73-5 Part 2 §3.2.4, Table 7: `7C` holding the response `82`. The computed buffer is
+                // large enough, so the error cannot happen.
+                let response = DynamicAuthentication {
+                    response: Some(&result[..len]),
+                    ..DynamicAuthentication::default()
+                };
+                response
+                    .write(&mut self.computed)
+                    .map_err(|_| word::NO_PRECISE_DIAGNOSIS)
             }
         };
         // Here for every outcome: a backend may have written and then failed.
@@ -226,7 +240,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         data: &[u8],
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        if !self.state.security.admin_authenticated {
+        if !self.state.context().security.admin_authenticated {
             return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
         }
         let key = KeyRef::new(cmd.p2).filter(|k| k.generatable());
@@ -257,21 +271,20 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         if len != expected {
             return refuse(word::NO_PRECISE_DIAGNOSIS, out);
         }
-        // Table 12: `7F49` around `81` and `82` (RSA) or `86` (ECC).
-        let mut response = Writer::new(&mut self.computed);
-        if algorithm.rsa_modulus_len().is_some() {
-            let inner = tlv_len(1, len) + tlv_len(1, EXPONENT_65537.len());
-            response.header(&[0x7F, 0x49], inner);
-            response.header(&[0x81], len);
-            response.put(&public[..len]);
-            response.header(&[0x82], EXPONENT_65537.len());
-            response.put(&EXPONENT_65537);
+        // SP 800-73-5 Part 2 §3.3.2, Tables 12 and 13. The backend's length was checked above and the computed
+        // buffer is large enough, so the error cannot happen.
+        let public = &public[..len];
+        let response = if algorithm.rsa_modulus_len().is_some() {
+            PublicKey::Rsa {
+                modulus: public,
+                exponent: &EXPONENT_65537,
+            }
         } else {
-            response.header(&[0x7F, 0x49], tlv_len(1, len));
-            response.header(&[0x86], len);
-            response.put(&public[..len]);
-        }
-        let total = response.len;
+            PublicKey::Ecc { point: public }
+        };
+        let Ok(total) = response.write(&mut self.computed) else {
+            return refuse(word::NO_PRECISE_DIAGNOSIS, out);
+        };
         self.send_computed(total, cmd.le, out)
     }
 
@@ -286,7 +299,7 @@ impl<B: KeyBackend> PivApplet<'_, B> {
         let mut pending = Pending::computed(total);
         let ne = le.map_or(MAX_RESPONSE_DATA_LEN, |le| le as usize);
         let len = pending.send(ne, &self.computed, out)?;
-        self.state.pending = (pending.remaining() > 0).then_some(pending);
+        self.state.pending = (pending.remaining() > 0).then_some((self.state.channel, pending));
         Ok(len)
     }
 }
@@ -326,119 +339,40 @@ const fn max_ecdsa_signature_len(n: usize) -> usize {
 }
 
 /// The request in a data field that is one `7C` holding an empty `82` and one non-empty `81` or `85`,
-/// in either order: the tag and value of the latter. Witness (`80`), requests for a challenge and anything
-/// else are not built.
+/// in either order: whether it is the exponentiation `85`, and its value. Witness (`80`), requests for a
+/// challenge and anything else are not built.
+///
+/// The template is read by [`DynamicAuthentication::parse`]; which objects it may hold is decided here.
 ///
 /// SP 800-73-5 Part 2 §3.2.4, Table 7 and Appendix A.4 and A.5.
-fn authentication_request(data: &[u8]) -> Option<(u32, &[u8])> {
-    let template = only_object(data, 0x7C)?;
-    let mut response_asked = false;
-    let mut request = None;
-    for object in tlv_objects(template) {
-        let object = object.ok()?;
-        match object.tag {
-            0x82 if object.value.is_empty() && !response_asked => response_asked = true,
-            0x81 | 0x85 if !object.value.is_empty() && request.is_none() => {
-                request = Some((object.tag, object.value));
-            }
-            _ => return None,
-        }
+fn authentication_request(data: &[u8]) -> Option<(bool, &[u8])> {
+    let DynamicAuthentication {
+        witness: None,
+        challenge,
+        response: Some([]),
+        exponentiation,
+    } = DynamicAuthentication::parse(data).ok()?
+    else {
+        return None;
+    };
+    match (challenge, exponentiation) {
+        (Some(value), None) if !value.is_empty() => Some((false, value)),
+        (None, Some(value)) if !value.is_empty() => Some((true, value)),
+        _ => None,
     }
-    request.filter(|_| response_asked)
 }
 
 /// The mechanism in a data field that is one `AC` holding `80` with one byte and, for RSA only, an
-/// optional `81` that must be 65537.
+/// optional `81` that must be 65537. The template is read by [`ControlReference::parse`], which does not check
+/// the exponent's value.
 ///
 /// SP 800-73-5 Part 2 §3.3.2, Table 11; Part 1 §5.3, Table 6; SP 800-78-5 §3.1 (the exponent).
 fn generation_mechanism(data: &[u8]) -> Option<MechanismId> {
-    let template = only_object(data, 0xAC)?;
-    let mut mechanism = None;
-    let mut exponent = None;
-    for object in tlv_objects(template) {
-        let object = object.ok()?;
-        match (object.tag, object.value) {
-            (0x80, &[id]) if mechanism.is_none() => mechanism = Some(MechanismId::from_byte(id)?),
-            (0x81, value) if exponent.is_none() => exponent = Some(value),
-            _ => return None,
-        }
-    }
-    let mechanism = mechanism?;
-    match exponent {
-        Some(e) if !mechanism.takes_exponent() || e != EXPONENT_65537 => None,
-        _ => Some(mechanism),
-    }
-}
-
-/// The value of the single template `tag` that `data` holds. Padding bytes `00` and `FF` may surround the
-/// template but not lie inside it.
-///
-/// ISO/IEC 7816-4:2005 §5.2.2.1: `00` "may be present before, between or after data objects" and "is prohibited
-/// within value fields of constructed data objects"; `FF` likewise unless the card declares otherwise, which
-/// this one does not.
-fn only_object(data: &[u8], tag: u32) -> Option<&[u8]> {
-    let mut objects = tlv_objects(data);
-    let first = objects.next()?.ok()?;
-    (first.tag == tag && objects.next().is_none() && is_unpadded(first.value))
-        .then_some(first.value)
-}
-
-/// Whether `value` is data objects back to back: none fails to parse and no byte lies before, between or
-/// after them. The reader skips padding, so where each object ends is compared with where the next starts.
-fn is_unpadded(value: &[u8]) -> bool {
-    let mut next = 0;
-    for object in tlv_objects(value) {
-        let Ok(object) = object else {
-            return false;
-        };
-        if matches!(value.get(next), Some(0x00 | 0xFF)) {
-            return false;
-        }
-        next = object.value.as_ptr_range().end as usize - value.as_ptr() as usize;
-    }
-    next == value.len()
-}
-
-/// The length of a data object with a tag of `tag_len` bytes and a value of `len` bytes.
-const fn tlv_len(tag_len: usize, len: usize) -> usize {
-    tag_len + length_field_len(len) + len
-}
-
-/// ITU-T X.690 (02/2021) §8.1.3.3 to §8.1.3.5.
-const fn length_field_len(len: usize) -> usize {
-    match len {
-        0..=0x7F => 1,
-        0x80..=0xFF => 2,
-        _ => 3,
-    }
-}
-
-/// Builds a BER-TLV response in the computed buffer, which [`MAX_COMPUTED_LEN`] makes large enough for every
-/// template of this module.
-struct Writer<'b> {
-    to: &'b mut [u8; MAX_COMPUTED_LEN],
-    len: usize,
-}
-
-impl<'b> Writer<'b> {
-    fn new(to: &'b mut [u8; MAX_COMPUTED_LEN]) -> Self {
-        Self { to, len: 0 }
-    }
-
-    fn put(&mut self, bytes: &[u8]) {
-        self.to[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
-    }
-
-    fn header(&mut self, tag: &[u8], len: usize) {
-        self.put(tag);
-        let [.., high, low] = len.to_be_bytes();
-        match length_field_len(len) {
-            1 => self.put(&[low]),
-            2 => self.put(&[0x81, low]),
-            _ => self.put(&[0x82, high, low]),
-        }
-    }
+    let template = ControlReference::parse(data).ok()?;
+    template
+        .parameter
+        .is_none_or(|exponent| exponent == EXPONENT_65537)
+        .then_some(template.mechanism)
 }
 
 #[cfg(test)]
