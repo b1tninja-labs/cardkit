@@ -17,7 +17,8 @@ RESET RETRY COUNTER and PUT DATA are refused with `6A 81`, secure messaging with
 `6D 00`. No CCID side.
 
 The retry counter lives in the applet value: keep the value for as long as the card is meant to remember it.
-`reset` is a card reset; it clears the security status and keeps the counter.
+`reset` is a card reset; it clears the security status and keeps the counter. To remember it longer, store
+`pin_retries_left` yourself and give it back with `with_pin_retries_left`; 0 is a blocked PIN.
 
 ## Dependencies
 
