@@ -205,6 +205,21 @@ vector is `constructed`. Mutations `M240` to `M255` are listed in `README.md`.
 | [ok] | `PpsExchange::for_atr` refuses a `PPS1` with `F` above `Fi` or `D` above `Di` ("from Fd to Fi and from Dd to Di"), compared as values, not codes; without `TA1` the defaults 372 and 1; a reserved `PPS1`, or a reserved `TA1` when there is a `PPS1`, is refused too | ISO/IEC 7816-3:2006 §9.2, §8.3 (Tables 7, 8); constructed | pps::pps1_lies_within_the_values_of_ta1 [M272, M273]; pps::the_pps1_range_is_over_values_not_codes [M274]; pps::without_ta1_only_fd_and_dd_can_be_proposed [M272, M273]; pps::a_reserved_pps1_or_ta1_is_not_proposed [M275, M276] |
 | [open] | `PpsExchange::new` checks nothing; `PPS2` is not checked against the card's SPU byte; nothing has been measured against a real card (`ccid-usb`'s `Reader::negotiate_pps` runs the exchange over a scripted mock) | ISO/IEC 7816-3:2006 §9.2 | none |
 
+## PPS, card side (`src/pps_card.rs`, public as `apdu_exchange::pps_card`)
+
+Source: ISO/IEC 7816-3:2006 §6.3.1, §8.3 and §9, read through the `primarysource` ISO collection on 2026-12-27. Every vector is `constructed`; the peer in
+the tests is `PpsExchange` and, in `piv-applet`'s `e2e`, `ccid-usb`'s `Reader::negotiate_pps`. Mutations `M560` to `M577` are listed in `README.md`.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | A first character `FF` opens a PPS request; any other starts the first offered protocol, and a card in specific mode has no PPS and starts the protocol of `TA2` | ISO/IEC 7816-3:2006 §6.3.1, §8.2.3, §8.3 | pps_card::a_first_character_that_is_not_ppss_starts_the_protocol, pps_card::a_card_in_specific_mode_has_no_pps_exchange [M560, M561] |
+| [ok] | An erroneous request (`PCK`, bit 8 of `PPS0`, a character in error, one that stalls past `WT`) gets no response, then or later | ISO/IEC 7816-3:2006 §9.1, §9.2 | pps_card::an_erroneous_request_is_not_answered_and_the_card_stays_silent, pps_card::a_broken_character_or_a_stalled_request_is_not_answered [M562, M572, M573, M574] |
+| [ok] | The request's length follows bits 5 to 7 of `PPS0`; every response sent is a frame the interface device accepts | ISO/IEC 7816-3:2006 §9.2, §9.3 | pps_card::arbitrary_characters_get_a_valid_response_or_none, pps_card::pps2_is_echoed_only_when_it_is_the_cards_spu_byte_and_pps3_never [M563] |
+| [ok] | `PPS1` is echoed when `F` lies from `Fd` to `Fi` and `D` from `Dd` to `Di` of the card's `TA1`, compared as values; over every `PPS1` byte and type the host side and the card agree on the outcome | ISO/IEC 7816-3:2006 §9.2, §9.3 | pps_card::the_host_and_the_card_agree_on_every_request, pps_card::pps1_in_range_is_echoed_and_one_beyond_is_left_out, pps_card::a_reserved_ta1_acknowledges_no_pps1 [M566, M567, M575], e2e::a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow [M577] |
+| [unread] | Where the standard is silent the crate decides: a type not offered (T=15 included) gets no response; a `PPS1` beyond the range or reserved is left out, not refused with silence; `PPS2` is echoed only when it is the card's first `TB` for T=15 and not `00`; `PPS3` is never echoed | ISO/IEC 7816-3:2006 §9.1 to §9.3 | pps_card::t15_is_not_a_protocol_to_accept, pps_card::pps2_is_echoed_only_when_it_is_the_cards_spu_byte_and_pps3_never [M564, M565, M568, M569, M570] |
+| [ok] | A short buffer is refused and the character can be given again; after a response or `NotPps` further events are refused | the crate's own contract | pps_card::a_short_transmit_buffer_is_refused_and_the_last_character_can_be_given_again [M571, M576] |
+| [open] | The character frame, guard time, error signal and the change of speed after the response are the caller's; `PpsCard` is not wired to `T0Card` or `T1Card`; no real interface device has driven it | ISO/IEC 7816-3:2006 §7, §9.1 | none |
+
 ## T=0 engine, interface-device side (`src/t0.rs`, public as `apdu_exchange::t0`)
 
 Source: ISO/IEC 7816-3:2006 §10 (§10.2 to §10.3.4, Table 11) and §12.2.1 to §12.2.5, read through the `primarysource` ISO collection on 2026-12-15;

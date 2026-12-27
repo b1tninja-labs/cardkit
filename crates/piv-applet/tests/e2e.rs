@@ -14,7 +14,11 @@ mod ccid_common;
 use std::collections::VecDeque;
 
 use apdu_core::t1::{Edc, Params};
-use apdu_core::{Atr, Command, StatusWord, tlv_objects};
+use apdu_core::{
+    Atr, AtrGroup, AtrSpec, Command, FiDi, MAX_ATR_LEN, MAX_PPS_LEN, Negotiated, StatusWord,
+    tlv_objects,
+};
+use apdu_exchange::pps_card::{PpsCard, PpsCardEvent, PpsCardStep};
 use apdu_exchange::t0::{Event, Step, T0Engine, Tpdu};
 use apdu_exchange::t0_card::{self, CardEvent as T0Event, CardStep as T0Step, T0Card, Transfer};
 use apdu_exchange::t0_driver::T0Options;
@@ -22,7 +26,7 @@ use apdu_exchange::t1_card::{CardEvent, CardStep, T1Card};
 use apdu_exchange::{
     Buffers, Capabilities, LogicalChannels, Oversize, Policy, Transmit, exchange, exchange_tracked,
 };
-use ccid_usb::{FiDiChoice, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
+use ccid_usb::{FiDiChoice, PpsOutcome, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
 use piv_applet::{KeyBackend, KeyError, PivApplet};
 use piv_model::{AlgorithmId, DataObject, KeyRef, MechanismId, PIV_AID};
 
@@ -336,6 +340,10 @@ struct Bench<'a> {
     applet: PivApplet<'a, MockKeys>,
     contacts: Contacts,
     atr: Vec<u8>,
+    /// The card's PPS exchange, while the characters after the Answer-to-Reset may still be one.
+    pps: Option<PpsCard>,
+    /// What the card agreed to by PPS.
+    negotiated: Option<Negotiated>,
     queue: VecDeque<Vec<u8>>,
     /// Command APDUs or TPDUs the applet processed.
     processed: Vec<Vec<u8>>,
@@ -347,6 +355,8 @@ impl<'a> Bench<'a> {
             applet,
             contacts,
             atr,
+            pps: None,
+            negotiated: None,
             queue: VecDeque::new(),
             processed: Vec::new(),
         }
@@ -367,6 +377,22 @@ fn answer(
 impl Bench<'_> {
     /// The answer to one `XfrBlock`: `bChainParameter` and `abData`.
     fn xfr(&mut self, bwi: u8, level: u16, data: &[u8]) -> (u8, Vec<u8>) {
+        if let Some(mut card) = self.pps.take() {
+            let mut tx = [0; MAX_PPS_LEN];
+            for (i, &b) in data.iter().enumerate() {
+                match card.step(PpsCardEvent::Character(b), &mut tx).unwrap() {
+                    PpsCardStep::Receive => {}
+                    PpsCardStep::Send { len, negotiated } => {
+                        assert_eq!(i + 1, data.len(), "characters after PCK");
+                        self.negotiated = Some(negotiated);
+                        return (0, tx[..len].to_vec());
+                    }
+                    // Not a PPS: the characters are the protocol's.
+                    PpsCardStep::NotPps { .. } => break,
+                    PpsCardStep::Mute(why) => panic!("the card is silent: {why:?}"),
+                }
+            }
+        }
         match &mut self.contacts {
             Contacts::Apdu {
                 extended,
@@ -500,35 +526,70 @@ impl UsbBulk for Bench<'_> {
 const SHORT: u32 = 0x0002_00BE;
 const EXTENDED: u32 = 0x0004_00BE;
 const TPDU: u32 = 0x0001_00BE;
+/// TPDU level with neither automatic PPS bit (`00000040`, `00000080`): the host makes the PPS exchange.
+const TPDU_HOST_PPS: u32 = 0x0001_003E;
 
 fn info(features: u32) -> ReaderInfo {
     let blob = ccid_common::blob_features_max(features, 271);
-    if features == TPDU {
+    if features == TPDU || features == TPDU_HOST_PPS {
         ReaderInfo::from_tpdu_configuration(&blob).unwrap()
     } else {
         ReaderInfo::from_configuration(&blob).unwrap()
     }
 }
 
-/// A CONSTRUCTED T=1 ATR with no `TA3`: IFSC 32.
-fn atr_t1_ifsc_32() -> Vec<u8> {
-    vec![0x3B, 0x80, 0x01, 0x81]
+/// The bytes of `spec`, written by the card side's writer.
+fn encode(spec: &AtrSpec<'_>) -> Vec<u8> {
+    let mut atr = [0; MAX_ATR_LEN];
+    let n = spec.encode_into(&mut atr).unwrap();
+    atr[..n].to_vec()
 }
 
-/// A CONSTRUCTED T=1 ATR with `TA3` `FE` (IFSC 254), `TB3` `45`, and with `crc` a `TC3` `01`.
-fn atr_t1_ifsc_254(crc: bool) -> Vec<u8> {
-    let mut atr = vec![0x3B, 0x80, 0x81, if crc { 0x71 } else { 0x31 }, 0xFE, 0x45];
-    if crc {
-        atr.push(0x01);
+/// A CONSTRUCTED T=1 ATR with no `TA3`: IFSC 32.
+fn atr_t1_ifsc_32() -> Vec<u8> {
+    encode(&AtrSpec {
+        first_protocol: Some(1),
+        ..AtrSpec::DEFAULT
+    })
+}
+
+/// The specific bytes of T=1: `TA3` `FE` (IFSC 254), `TB3` `45`, and with `crc` a `TC3` `01`.
+fn t1_group(crc: bool) -> AtrGroup {
+    AtrGroup {
+        t: 1,
+        ta: Some(0xFE),
+        tb: Some(0x45),
+        tc: crc.then_some(0x01),
     }
-    let tck = atr[1..].iter().fold(0, |a, b| a ^ b);
-    atr.push(tck);
-    atr
+}
+
+/// A CONSTRUCTED T=1 ATR with the bytes of [`t1_group`].
+fn atr_t1_ifsc_254(crc: bool) -> Vec<u8> {
+    encode(&AtrSpec {
+        first_protocol: Some(1),
+        groups: &[t1_group(crc)],
+        ..AtrSpec::DEFAULT
+    })
 }
 
 /// A CONSTRUCTED T=0 ATR.
 fn atr_t0() -> Vec<u8> {
-    vec![0x3B, 0x00]
+    encode(&AtrSpec::DEFAULT)
+}
+
+/// The ATRs of these flows, byte for byte (CONSTRUCTED, worked by hand).
+#[test]
+fn the_atrs_of_the_flows_are_the_bytes_worked_by_hand() {
+    assert_eq!(atr_t0(), [0x3B, 0x00]);
+    assert_eq!(atr_t1_ifsc_32(), [0x3B, 0x80, 0x01, 0x81]);
+    assert_eq!(
+        atr_t1_ifsc_254(false),
+        [0x3B, 0x80, 0x81, 0x31, 0xFE, 0x45, 0x8B]
+    );
+    assert_eq!(
+        atr_t1_ifsc_254(true),
+        [0x3B, 0x80, 0x81, 0x71, 0xFE, 0x45, 0x01, 0xCA]
+    );
 }
 
 // ---- the host ---------------------------------------------------------------------------------
@@ -1140,5 +1201,69 @@ fn a_dropped_part_of_an_object_is_never_replaced_by_the_next_one() {
             after.len()
         );
         assert_eq!(processed.len(), seen, "after {between:02X?}");
+    }
+}
+
+// ---- (d) PPS ----------------------------------------------------------------------------------
+
+/// A TPDU level reader that leaves the PPS to the host: the card offers T=0 and T=1 and `D` = 4 (CONSTRUCTED),
+/// the host negotiates with `Reader::negotiate_pps`, the card answers with `PpsCard`, and the whole flow runs
+/// over the protocol agreed.
+#[test]
+fn a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow() {
+    let atr = encode(&AtrSpec {
+        ta1: Some(0x13),
+        first_protocol: Some(0),
+        groups: &[t1_group(false)],
+        ..AtrSpec::DEFAULT
+    });
+    let parsed = Atr::parse(&atr).unwrap();
+    for protocol in [0, 1] {
+        let values = Values::new();
+        let objects = values.objects();
+        let params = Params::from_atr(&parsed).unwrap().unwrap();
+        let contacts = if protocol == 0 {
+            Contacts::T0(Box::new(T0Line::new(false)))
+        } else {
+            Contacts::T1 {
+                card: Box::new(T1Card::new(params).unwrap()),
+                command: vec![0; 1024],
+                response: Vec::new(),
+                wtx: false,
+                noise: None,
+                blocks: 0,
+                bwi_seen: Vec::new(),
+            }
+        };
+        let mut bench = Bench::new(applet(&values, &objects), contacts, atr.clone());
+        bench.pps = Some(PpsCard::new(&parsed));
+        let mut scratch = [0; 271];
+        let mut reader = Reader::new(bench, info(TPDU_HOST_PPS), &mut scratch);
+        let mut buf = [0; MAX_ATR_LEN];
+        let seen = reader
+            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .unwrap();
+        let outcome = reader
+            .negotiate_pps(&seen, Some(protocol), FiDiChoice::Indicated)
+            .unwrap();
+        assert!(
+            matches!(outcome, PpsOutcome::Negotiated { protocol: p, .. } if p == protocol),
+            "{outcome:?}"
+        );
+        let bench = if protocol == 0 {
+            let mut t0 = T0Reader::new(reader, T0Options::DEFAULT).unwrap();
+            whole_flow(&mut t0, &values);
+            t0.into_reader().into_usb()
+        } else {
+            let mut t1 = T1Reader::new(reader, params).unwrap();
+            whole_flow(&mut t1, &values);
+            t1.into_reader().into_usb()
+        };
+        assert_every_operation_reached_the_keys(&bench.applet);
+        let agreed = bench.negotiated.unwrap();
+        assert_eq!(
+            (agreed.protocol, agreed.fi_di),
+            (protocol, FiDi::from_byte(0x13).unwrap())
+        );
     }
 }

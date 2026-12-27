@@ -38,6 +38,7 @@ and PIV meaning belongs to `piv-model` and `piv-applet`. It does not depend on e
   data goes; the card then hands over a command APDU and maps the response APDU onto `61xx`, GET RESPONSE and `6Cxx`. Short cases
   only. Sans-IO, no allocation.
 - PPS, in the module `pps`: `PpsExchange` (`new`, `for_atr`, `step`), `PpsEvent`, `PpsStep` (`Send`, `Receive`, `Proceed`, `Deactivate`), `PpsFailure`, `PpsExchangeError`, `pps_waiting_time`, `PPS_WAITING_TIME_ETU`. The frame type is `apdu_core::Pps`.
+- PPS, card side, in the module `pps_card`: `PpsCard` (`new`, `step`), `PpsCardEvent`, `PpsCardStep` (`Receive`, `Send`, `NotPps`, `Mute`), `PpsRefusal`, `PpsCardError`.
 - Warm reset, in the module `reset`: `warm_reset_allowed`, `judge_reset_answer`, `ResetAnswer`, `RESET_LOW_CYCLES`, `RESET_IO_HIGH_CYCLES`, `RESET_ANSWER_MAX_CYCLES`, `WARM_RESET_MIN_CYCLES_AFTER_T0`.
 - T=0 engine, in the module `t0` (`apdu_exchange::t0`): `T0Engine` (`new`, `step`), `Tpdu` (`incoming`, `outgoing`, `from_command`, `header`, `direction`, `p3`, `ne`, `outgoing_len`), `Event` (`Start`, `Character`, `Timeout`), `Step` (`Send`, `Receive`, `Done`), `T0Error`, `Direction`, `Procedure`, `classify`. One command TPDU, short cases 1 to 4 only; `61xx`/`6Cxx` stay with `exchange`; parity repetition and timing are the driver's. Sans-IO, below `Transmit`.
 - T=0 APDU driver, in the module `t0_driver` (`apdu_exchange::t0_driver`): `T0Driver` (`new(command, options, scratch)`, `step`), `T0Options` (`policy`, `get_response_le`; `DEFAULT`, `with_*`), `GetResponseLe` (`Sw2`, `MinNeNx`), `DriverError`. Sans-IO, below `Transmit` (`ccid-usb`'s `T0Reader` wires it to a reader); it reads `Policy::chaining`, `wrong_le`, `max_get_response` and `get_response_cla` and ignores `chain_chunk_len` and `oversize`.
@@ -624,3 +625,30 @@ every mutation compiled.
 | M434 | a command that reaches the application does not end the refusal | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has` |
 | M435 | a drop by a header the application classifies is forgotten | `t0_card::after_a_drop_get_response_does_not_reach_the_application_until_a_command_has` |
 | M436 | `61xx` announces at most 128 bytes, so the reader sends more GET RESPONSE TPDUs | `e2e::a_tpdu_t0_reader_completes_the_flow` and others |
+
+### PPS card side
+
+Ids `M560` to `M577`, each applied once to `src/pps_card.rs` by a script that checked the replaced text occurs once, run with
+`cargo test -p apdu-exchange --test pps_card --no-fail-fast` (`M577` with `-p piv-applet --test e2e`), and the original bytes written back; every
+mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M560 | specific mode ignored | `pps_card::a_card_in_specific_mode_has_no_pps_exchange` |
+| M561 | specific mode starts the first offered protocol, not that of `TA2` | the same test |
+| M562 | bit 8 of `PPS0` not judged on arrival | `pps_card::an_erroneous_request_is_not_answered_and_the_card_stays_silent` |
+| M563 | `PPS3` not counted in the request's length | `pps_card::pps2_is_echoed_only_when_it_is_the_cards_spu_byte_and_pps3_never` |
+| M564 | T=15 accepted when the Answer-to-Reset indicates it | `pps_card::t15_is_not_a_protocol_to_accept` |
+| M565 | a type not offered accepted | `pps_card::the_host_and_the_card_agree_on_every_request` and the erroneous-request test |
+| M566 | `F` not bounded | `pps_card::the_host_and_the_card_agree_on_every_request` |
+| M567 | `D` not bounded | the same test and `pps1_in_range_is_echoed_and_one_beyond_is_left_out` |
+| M568 | any non-zero `PPS2` echoed | `pps_card::pps2_is_echoed_only_when_it_is_the_cards_spu_byte_and_pps3_never` |
+| M569 | a `00` `PPS2` echoed | the same test |
+| M570 | `PPS3` echoed | the same test |
+| M571 | a short buffer consumes the character | `pps_card::a_short_transmit_buffer_is_refused_and_the_last_character_can_be_given_again` |
+| M572 | a character in error is ignored | `pps_card::a_broken_character_or_a_stalled_request_is_not_answered` |
+| M573 | a time-out before any character mutes the card | the same test |
+| M574 | silence does not persist | `pps_card::an_erroneous_request_is_not_answered_and_the_card_stays_silent` |
+| M575 | a reserved `TA1` read as the defaults | `pps_card::a_reserved_ta1_acknowledges_no_pps1` |
+| M576 | the exchange stays open after the response | `pps_card::a_short_transmit_buffer_is_refused_and_the_last_character_can_be_given_again` |
+| M577 | `PPS1` never echoed | `e2e::a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow` |

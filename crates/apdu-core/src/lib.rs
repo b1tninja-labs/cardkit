@@ -35,7 +35,7 @@
 //! * [`EfDir`] reads the application templates of EF.DIR, [`read_dir_atr`], [`select_by_df_name`] and [`select_path`]
 //!   build the commands that read it and select an application.
 //! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
-//!   protocols, historical bytes and the check byte.
+//!   protocols, historical bytes and the check byte; [`AtrSpec`] writes one for a card.
 //!
 //! ```
 //! use apdu_core::{Command, Form, Fragmenter};
@@ -57,6 +57,7 @@
 #![no_std]
 
 mod atr;
+mod atr_write;
 mod chain;
 mod channel;
 mod class;
@@ -82,6 +83,7 @@ pub use atr::{
     ClockPhase, ClockStop, Di, Fi, FiDi, FiDiError, Group, MAX_ATR_LEN, ProtocolSet, SpecificMode,
     SpuUse, StartingParameters, TS_DIRECT, TS_INVERSE, TimingError,
 };
+pub use atr_write::{AtrGroup, AtrSpec, AtrWriteError};
 pub use chain::{
     CHAINING_BIT, DEFAULT_CHUNK_LEN, Fragmenter, MAX_CHUNK_LEN, clear_chaining, is_chaining,
     set_chaining,
