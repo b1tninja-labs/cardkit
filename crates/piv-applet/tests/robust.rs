@@ -10,6 +10,9 @@
 //! * the security status and the retry counter after every command are what SP 800-73-5 Part 2 §3.2.1 says:
 //!   only the right PIN verifies; a wrong one, verified before or not, costs exactly one retry and ends the
 //!   status; a blocked PIN stays blocked; no other command moves either;
+//! * which logical channels are open, and whether PIV is selected and the PIN verified on each, are after every
+//!   command what SELECT, VERIFY and MANAGE CHANNEL make of them (ISO/IEC 7816-4:2005 §5.1.1.2, §7.1.2), and
+//!   MANAGE CHANNEL answers the status the model predicts;
 //! * a response fetched with GET RESPONSE is the whole response of the operation that made it.
 
 // Narrowing a generated number to an index or a byte is the point of a generator.
@@ -23,6 +26,53 @@ use piv_model::{AlgorithmId, DataObject, KeyRef, MechanismId, PIV_AID, PIV_AID_T
 
 const RETRIES: u8 = 4;
 const PIN: [u8; 8] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0xFF, 0xFF];
+/// The channels the generator works on: both class byte forms, and their ends.
+const CHANNELS: [u8; 5] = [0, 1, 3, 4, 19];
+
+/// The channel of a class byte and the class it would have on the basic channel; `None` outside the two
+/// interindustry ranges. ISO/IEC 7816-4:2005 §5.1.1, Tables 2 and 3, written apart from the code under test.
+fn split(cla: u8) -> Option<(u8, u8)> {
+    match cla {
+        0x00..=0x1F => Some((cla % 4, cla - cla % 4)),
+        0x40..=0x7F => {
+            let sm = if cla & 0x20 != 0 { 0x08 } else { 0 };
+            Some((4 + cla % 16, (cla & 0x10) | sm))
+        }
+        _ => None,
+    }
+}
+
+/// `command`, written for the basic channel, sent on `channel`. Secure messaging classes are left alone.
+fn on_channel(mut command: Vec<u8>, channel: u8) -> Vec<u8> {
+    if let Some(cla @ (0x00 | 0x10)) = command.first().copied() {
+        command[0] = if channel < 4 {
+            cla | channel
+        } else {
+            0x40 | cla | (channel - 4)
+        };
+    }
+    command
+}
+
+/// One of the forms of MANAGE CHANNEL, on the basic channel's class byte.
+fn manage(r: &mut Rng) -> Vec<u8> {
+    let number = r.pick(&CHANNELS[1..]);
+    match r.below(8) {
+        0 | 1 => apdu(0, 0x70, 0, 0, &[], Some(1)),
+        2 | 3 => apdu(0, 0x70, 0, number, &[], None),
+        4 => apdu(0, 0x70, 0x80, 0, &[], None),
+        5 | 6 => apdu(0, 0x70, 0x80, number, &[], None),
+        // Ill formed: a reserved P1-P2, a wrong or missing Le, a chaining class.
+        _ => apdu(
+            r.pick(&[0x00, 0x10]),
+            0x70,
+            r.pick(&[0x00, 0x01, 0x80]),
+            r.pick(&[0, 1, 20]),
+            &[],
+            (r.below(2) == 0).then(|| r.pick(&[0, 1, 2])),
+        ),
+    }
+}
 
 /// xorshift64*.
 struct Rng(u64);
@@ -270,29 +320,54 @@ fn damage(r: &mut Rng, command: &mut Vec<u8>) {
     }
 }
 
-/// The security status as the test sees it.
+/// The channels and security status as the test sees them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Model {
-    verified: bool,
-    /// The last thing that happened, chain links apart, was a successful VERIFY.
-    fresh: bool,
+    open: [bool; 20],
+    selected: [bool; 20],
+    verified: [bool; 20],
+    /// The channel on which the last thing that happened, chain links apart, was a successful VERIFY.
+    fresh: Option<u8>,
     retries: u8,
 }
 
-/// What `command` must leave behind: the security status, the retry counter and, where VERIFY answers it, the
-/// status word. SP 800-73-5 Part 2 §3.2.1 and §3.2.1.1; of the two words they allow a badly formed PIN, the
-/// applet's `6A 80`, which changes nothing.
-fn verify_rule(command: &[u8], selected: bool, model: Model) -> (bool, u8, Option<[u8; 2]>) {
-    let unchanged = |sw| (model.verified, model.retries, sw);
+impl Model {
+    const fn reset(&mut self) {
+        self.open = [false; 20];
+        self.open[0] = true;
+        self.selected = [false; 20];
+        self.verified = [false; 20];
+        self.fresh = None;
+    }
+
+    fn close(&mut self, channel: usize) {
+        (
+            self.open[channel],
+            self.selected[channel],
+            self.verified[channel],
+        ) = (false, false, false);
+    }
+}
+
+/// What `command` on `channel` must leave of the PIN's status and the retry counter and, where VERIFY answers
+/// it, the status word. SP 800-73-5 Part 2 §3.2.1 and §3.2.1.1; of the two words they allow a badly formed
+/// PIN, the applet's `6A 80`, which changes nothing.
+fn verify_rule(command: &[u8], channel: u8, model: Model) -> (bool, u8, Option<[u8; 2]>) {
+    let ch = usize::from(channel);
+    let unchanged = |sw| (model.verified[ch], model.retries, sw);
     let Ok((cmd, _)) = apdu_core::Command::parse(command) else {
         return unchanged(None);
     };
-    if cmd.cla != 0x00 || cmd.ins != 0x20 || cmd.p2 != 0x80 || !selected {
+    if split(cmd.cla) != Some((channel, 0x00))
+        || cmd.ins != 0x20
+        || cmd.p2 != 0x80
+        || !model.selected[ch]
+    {
         return unchanged(None);
     }
     match cmd.p1 {
         0xFF if cmd.data.is_empty() => (false, model.retries, Some([0x90, 0x00])),
-        0x00 if cmd.data.is_empty() => unchanged(Some(if model.verified {
+        0x00 if cmd.data.is_empty() => unchanged(Some(if model.verified[ch] {
             [0x90, 0x00]
         } else {
             [0x63, 0xC0 | model.retries]
@@ -315,6 +390,104 @@ fn verify_rule(command: &[u8], selected: bool, model: Model) -> (bool, u8, Optio
     }
 }
 
+/// Carries out SELECT and MANAGE CHANNEL in the model and, for MANAGE CHANNEL, says what must be answered:
+/// the response data and the status. ISO/IEC 7816-4:2005 §7.1.1, §7.1.2; the words for what the standard
+/// leaves open are the ROADMAP's.
+fn channel_rule(command: &[u8], sw: [u8; 2], model: &mut Model) -> Option<(Vec<u8>, [u8; 2])> {
+    let (cmd, _) = apdu_core::Command::parse(command).ok()?;
+    let split = split(cmd.cla);
+    let done = Some((Vec::new(), [0x90, 0x00]));
+    let refused = |a, b| Some((Vec::new(), [a, b]));
+    if cmd.ins == 0xA4 {
+        let piv = cmd.data == PIV_AID || cmd.data == PIV_AID_TRUNCATED;
+        let selected = (cmd.p1, cmd.p2) == (0x04, 0x00) && piv && sw == [0x90, 0x00];
+        if let Some((ch, 0x00)) = split.filter(|_| selected) {
+            model.open[usize::from(ch)] = true;
+            model.selected[usize::from(ch)] = true;
+        }
+        return None;
+    }
+    if cmd.ins != 0x70 {
+        return None;
+    }
+    let Some((channel, base)) = split else {
+        return refused(0x6E, 0x00);
+    };
+    let issuer = usize::from(channel);
+    if base & 0x0C != 0 {
+        return refused(0x68, 0x82);
+    }
+    if !model.open[issuer] {
+        return refused(0x68, 0x81);
+    }
+    if base == 0x10 {
+        return refused(0x68, 0x84);
+    }
+    let n = usize::from(cmd.p2);
+    if !matches!(cmd.p1, 0x00 | 0x80) || n > 19 {
+        return refused(0x6A, 0x86);
+    }
+    if !cmd.data.is_empty() {
+        return refused(0x67, 0x00);
+    }
+    if (cmd.p1, n) == (0x00, 0) {
+        match cmd.le {
+            Some(1) => {}
+            Some(_) => return refused(0x6C, 0x01),
+            None => return refused(0x67, 0x00),
+        }
+    } else if cmd.le.is_some() {
+        return refused(0x67, 0x00);
+    }
+    let open = |model: &mut Model, n: usize| {
+        model.open[n] = true;
+        model.selected[n] = issuer != 0 && model.selected[issuer];
+    };
+    match (cmd.p1, n) {
+        (0x00, 0) => {
+            let Some(free) = (1..20).find(|&n| !model.open[n]) else {
+                return refused(0x6A, 0x81);
+            };
+            open(model, free);
+            Some((vec![free as u8], [0x90, 0x00]))
+        }
+        (0x00, _) if model.open[n] => refused(0x6A, 0x86),
+        (0x00, _) => {
+            open(model, n);
+            done
+        }
+        (_, 0) if issuer == 0 => refused(0x6A, 0x86),
+        (_, 0) => {
+            model.close(issuer);
+            done
+        }
+        _ if issuer != 0 && issuer != n => refused(0x69, 0x85),
+        _ if !model.open[n] => refused(0x62, 0x00),
+        _ => {
+            model.close(n);
+            done
+        }
+    }
+}
+
+/// The applet's channels are the model's.
+fn assert_channels(applet: &PivApplet<'_, Mock>, model: &Model, ctx: &str) {
+    for n in 0..20u8 {
+        let at = usize::from(n);
+        assert_eq!(applet.is_channel_open(n), model.open[at], "{ctx}: open {n}");
+        assert_eq!(
+            applet.is_selected_on(n),
+            model.selected[at],
+            "{ctx}: selected {n}"
+        );
+        assert_eq!(
+            applet.is_pin_verified_on(n),
+            model.verified[at],
+            "{ctx}: verified {n}"
+        );
+    }
+}
+
 #[derive(Default)]
 struct Reached {
     calls: [usize; 4],
@@ -323,6 +496,9 @@ struct Reached {
     refused_unverified: usize,
     too_small: usize,
     wrong_while_verified: usize,
+    opened: usize,
+    closed: usize,
+    keys_off_the_basic_channel: usize,
 }
 
 #[test]
@@ -347,13 +523,17 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                 last: Vec::new(),
             });
         let mut model = Model {
-            verified: false,
-            fresh: false,
+            open: [false; 20],
+            selected: [false; 20],
+            verified: [false; 20],
+            fresh: None,
             retries: RETRIES,
         };
+        model.reset();
+        let mut channel = 0;
         let mut queue: VecDeque<Vec<u8>> = VecDeque::new();
         // The response being read out: what has arrived, and what it must come to.
-        let mut reading: Option<(Vec<u8>, Vec<u8>)> = None;
+        let mut reading: Option<(u8, Vec<u8>, Vec<u8>)> = None;
         // Most runs start where the deep paths are.
         if r.below(4) != 0 {
             queue.push_back(apdu(0, 0xA4, 0x04, 0, &PIV_AID, Some(0)));
@@ -362,16 +542,41 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
         for step in 0..120 {
             if r.below(200) == 0 {
                 applet.reset();
-                (model.verified, model.fresh, reading) = (false, false, None);
-                assert!(!applet.is_selected() && !applet.is_pin_verified());
+                model.reset();
+                (channel, reading) = (0, None);
+                assert_channels(&applet, &model, "after a reset");
             }
             if queue.is_empty() {
-                queue.extend(generate_commands(&mut r));
+                // Now and then, move to another channel and, mostly, make it usable.
+                if r.below(12) == 0 {
+                    channel = r.pick(&CHANNELS);
+                    if r.below(4) != 0 {
+                        queue.push_back(on_channel(
+                            apdu(0, 0xA4, 0x04, 0, &PIV_AID, Some(0)),
+                            channel,
+                        ));
+                        queue.push_back(on_channel(apdu(0, 0x20, 0, 0x80, &PIN, None), channel));
+                    }
+                }
+                if r.below(8) == 0 {
+                    let from = if r.below(3) == 0 { channel } else { 0 };
+                    queue.push_back(on_channel(manage(&mut r), from));
+                }
+                queue.extend(
+                    generate_commands(&mut r)
+                        .into_iter()
+                        .map(|c| on_channel(c, channel)),
+                );
             }
             // Something else sometimes comes between the links of a chain.
             if queue.len() > 1 && r.below(10) == 0 {
+                let other = if r.below(3) == 0 {
+                    r.pick(&CHANNELS)
+                } else {
+                    channel
+                };
                 for c in generate_commands(&mut r).into_iter().rev() {
-                    queue.push_front(c);
+                    queue.push_front(on_channel(c, other));
                 }
             }
             let mut command = queue.pop_front().unwrap();
@@ -380,7 +585,9 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             }
             let size = if r.below(30) == 0 { r.below(258) } else { 258 };
             let mut out = vec![0xEE; size];
-            let selected = applet.is_selected();
+            let on = command.first().and_then(|&c| split(c)).map_or(0, |s| s.0);
+            let on = if on < 20 { on } else { 0 };
+            let at = usize::from(on);
             let calls = applet.backend().calls.len();
             let ctx = format!("seed {seed} step {step} {command:02X?}");
 
@@ -390,8 +597,7 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                 Ok(n) => n,
                 Err(e) => {
                     assert!(matches!(e, Error::BufferTooSmall { .. }), "{ctx}: {e:?}");
-                    assert_eq!(applet.is_selected(), selected, "{ctx}");
-                    assert_eq!(applet.is_pin_verified(), model.verified, "{ctx}");
+                    assert_channels(&applet, &model, &ctx);
                     assert_eq!(applet.pin_retries_left(), Some(model.retries), "{ctx}");
                     assert_eq!(applet.backend().calls.len(), calls, "{ctx}");
                     assert!(out.iter().all(|&b| b == 0xEE), "{ctx}: written on error");
@@ -412,19 +618,26 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             let new = &applet.backend().calls[calls..];
             assert!(new.len() <= 1, "{ctx}");
             if let Some(&key) = new.first() {
-                assert!(selected, "{ctx}: a key used with nothing selected");
+                assert!(
+                    model.selected[at],
+                    "{ctx}: a key used with nothing selected"
+                );
+                reached.keys_off_the_basic_channel += usize::from(on != 0);
                 let kind = match key.value() {
                     0x9E => 0,
                     0x9C => {
-                        assert!(model.verified && model.fresh, "{ctx}: 9C without VERIFY");
+                        assert!(
+                            model.verified[at] && model.fresh == Some(on),
+                            "{ctx}: 9C without VERIFY"
+                        );
                         1
                     }
                     0x9A => {
-                        assert!(model.verified, "{ctx}: 9A without the PIN");
+                        assert!(model.verified[at], "{ctx}: 9A without the PIN");
                         2
                     }
                     0x9D | 0x82..=0x95 => {
-                        assert!(model.verified, "{ctx}: key management without the PIN");
+                        assert!(model.verified[at], "{ctx}: key management without the PIN");
                         3
                     }
                     other => panic!("{ctx}: the backend was asked for key {other:02X}"),
@@ -436,20 +649,31 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             }
 
             // VERIFY, the only thing that changes the counter or sets the status.
-            let (verified, retries, word) = verify_rule(&command, selected, model);
-            assert_eq!(applet.is_pin_verified(), verified, "{ctx}: security status");
-            assert_eq!(applet.pin_retries_left(), Some(retries), "{ctx}: retries");
+            let (verified, retries, word) = verify_rule(&command, on, model);
             if let Some(word) = word {
                 assert_eq!(sw, word, "{ctx}");
             }
-            reached.wrong_while_verified += usize::from(model.verified && retries < model.retries);
+            reached.wrong_while_verified +=
+                usize::from(model.verified[at] && retries < model.retries);
             reached.blocked += usize::from(model.retries == 0);
             let presented = apdu_core::Command::parse(&command)
                 .is_ok_and(|(c, _)| c.ins == 0x20 && c.data == PIN);
-            let link = command.first() == Some(&0x10) && command.get(1) == Some(&0x87) && ok;
-            model.fresh = (ok && presented) || (link && model.fresh);
-            model.verified = applet.is_pin_verified();
+            let link = command.first().and_then(|&c| split(c)) == Some((on, 0x10))
+                && command.get(1) == Some(&0x87)
+                && ok;
+            model.fresh = (ok && presented || link && model.fresh == Some(on)).then_some(on);
+            model.verified[at] = verified;
             model.retries = retries;
+
+            // SELECT and MANAGE CHANNEL, the only things that open, close and select.
+            let before = model.open;
+            if let Some((answer, status)) = channel_rule(&command, sw, &mut model) {
+                assert_eq!((data, sw), (answer.as_slice(), status), "{ctx}");
+            }
+            reached.opened += (0..20).filter(|&n| !before[n] && model.open[n]).count();
+            reached.closed += (0..20).filter(|&n| before[n] && !model.open[n]).count();
+            assert_channels(&applet, &model, &ctx);
+            assert_eq!(applet.pin_retries_left(), Some(retries), "{ctx}: retries");
 
             // The response, whole or in parts.
             let get_response = command.get(1) == Some(&0xC0);
@@ -457,12 +681,16 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                 reading = None;
                 if ok || sw[0] == 0x61 {
                     let expected = tlv(0x7C, &tlv(0x82, &applet.backend().last));
-                    reading = Some((Vec::new(), expected));
+                    reading = Some((on, Vec::new(), expected));
                 }
             }
-            if let Some((mut got, expected)) = reading.take() {
+            if let Some((of, mut got, expected)) = reading.take() {
                 // Any other command drops what was not fetched.
                 if !new.is_empty() || get_response && (ok || sw[0] == 0x61) {
+                    assert!(
+                        !new.is_empty() || on == of,
+                        "{ctx}: fetched on another channel"
+                    );
                     got.extend_from_slice(data);
                     if ok {
                         assert_eq!(got, expected, "{ctx}");
@@ -472,13 +700,13 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                         assert!(expected.starts_with(&got), "{ctx}");
                         // Go on reading, most of the time.
                         if r.below(8) != 0 {
-                            queue.push_front(apdu(0, 0xC0, 0, 0, &[], Some(sw[1])));
+                            queue.push_front(on_channel(apdu(0, 0xC0, 0, 0, &[], Some(sw[1])), of));
                         }
-                        reading = Some((got, expected));
+                        reading = Some((of, got, expected));
                     }
                 } else if get_response {
                     // Refused: what is pending stays.
-                    reading = Some((got, expected));
+                    reading = Some((of, got, expected));
                 }
             }
         }
@@ -490,13 +718,20 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             && reached.blocked > 300
             && reached.refused_unverified > 300
             && reached.too_small > 100
-            && reached.wrong_while_verified > 100,
-        "calls {:?} long {} blocked {} unverified {} small {} wrong while verified {}",
+            && reached.wrong_while_verified > 100
+            && reached.opened > 1000
+            && reached.closed > 300
+            && reached.keys_off_the_basic_channel > 300,
+        "calls {:?} long {} blocked {} unverified {} small {} wrong while verified {} \
+         opened {} closed {} keys off channel 0 {}",
         reached.calls,
         reached.long_responses,
         reached.blocked,
         reached.refused_unverified,
         reached.too_small,
-        reached.wrong_while_verified
+        reached.wrong_while_verified,
+        reached.opened,
+        reached.closed,
+        reached.keys_off_the_basic_channel
     );
 }

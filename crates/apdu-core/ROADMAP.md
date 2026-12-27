@@ -278,6 +278,23 @@ Code: `src/atr.rs` (`Fi`, `Di`, `FiDi`, `ClockCycles`) and `src/pps.rs`.
 | [ok] | Completed is normal (`9000`, `61xx`) or warning (`62xx`, `63xx`) processing; `64` to `6F` are aborted | ISO/IEC 7816-4:2005 §5.1.3 (Figure 1) | channels::completed_is_normal_or_warning_processing [M367] |
 | [open] | A proprietary status (`9xxx` other than `9000`) is not taken for completion: what it means is not the standard's | ISO/IEC 7816-4:2005 §5.1.3 | none |
 
+## The card side of logical channels (`src/channel_card.rs`)
+
+`CardChannels<T, N>`: the open channels of a card with `N` of them, what each keeps (`T`, the application's) and MANAGE
+CHANNEL. §5.1.1.2 and §7.1.2 re-read through the `primarysource` ISO collection on 2026-12-27. The commands of
+`tests/channel_card.rs` are constructed from Table 41.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | The basic channel is always open; a reset closes every other | ISO/IEC 7816-4:2005 §5.1.1.2 (that a reset closes them is not stated by the clauses read) | channel_card::only_the_basic_channel_is_open_at_first_and_after_a_reset [M700] |
+| [ok] | A command on a channel that is not open is refused unless it is a SELECT, which opens the channel once completed and leaves an open one as it is | ISO/IEC 7816-4:2005 §5.1.1.2, §7.1.1 | channel_card::a_command_on_a_channel_not_open_is_refused_except_select [M701, M702, M703] |
+| [ok] | MANAGE CHANNEL: no command data, Le `01` for a card-assigned open and no Le otherwise; a chaining class is `68 84` | ISO/IEC 7816-4:2005 §7.1.2 (Table 41), §5.1.1.1 | channel_card::a_wrong_length_or_class_is_refused_and_changes_nothing [M704, M705, M706, M707] |
+| [ok] | A new channel is made from the card's default when opened from the basic channel, and from the issuing channel otherwise | ISO/IEC 7816-4:2005 §7.1.2 | channel_card::a_channel_opened_from_another_is_made_from_it [M715, M716] |
+| [ok] | `8000` closes the channel in CLA, `80nn` channel `nn` | ISO/IEC 7816-4:2005 §7.1.2 (Table 41) | channel_card::closing_follows_table_41_and_the_warning_about_the_issuing_channel [M711, M714] |
+| [open] | Words the clauses read do not give: a closed channel, and a number the card does not have, `68 81`; opening an open channel `6A 86`; `8000` from the basic channel `6A 86`; a close issued on a third channel is aborted (the standard says it may be) with `69 85`; closing a channel that is not open `62 00`; no free channel `6A 81`; an Le above 1 `6C 01`; the card assigns the lowest free number | ISO/IEC 7816-4:2005 §5.1.3 (Tables 5 and 6), §7.1.2 | channel_card::the_card_assigns_the_lowest_free_channel_and_6a81_when_none_is_left [M708]; channel_card::closing_follows_table_41_and_the_warning_about_the_issuing_channel [M709, M710, M712, M713]; channel_card::numbers_the_card_does_not_have_are_6881_or_reserved pin the choices |
+| [ok] | `on_basic_channel` takes the channel number out of a class byte and keeps the chaining and secure-messaging indications | ISO/IEC 7816-4:2005 §5.1.1 (Tables 2 and 3) | channel_card::the_class_on_the_basic_channel_keeps_everything_but_the_channel [M717] |
+| [open] | `channel_capability_bits` states the maximum number of channels and sets both assignment bits, as the table takes a number from either side. Table 88 does not say what both bits set means | ISO/IEC 7816-4:2005 §8.1.1.2.7, Table 88; §5.1.1.2 | channel_card::the_capability_bits_read_back_as_the_channels_of_the_card [M718] pins the choice |
+
 ## Not done
 
 | Status | Obligation | Anchor | Test |

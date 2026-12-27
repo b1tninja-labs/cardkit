@@ -70,7 +70,7 @@ fn admin() -> PivApplet<'static, Mock> {
     select[5..16].copy_from_slice(&PIV_AID);
     let mut out = [0; MAX_RESPONSE_LEN];
     applet.process(&select, &mut out).unwrap();
-    applet.state.security.admin_authenticated = true;
+    applet.state.security_mut().unwrap().admin_authenticated = true;
     applet
 }
 
@@ -193,7 +193,7 @@ fn a_host_using_piv_model_generates_every_mechanism() {
 #[test]
 fn without_the_administrator_status_nothing_is_generated() {
     let mut a = admin();
-    a.state.security.admin_authenticated = false;
+    a.state.security_mut().unwrap().admin_authenticated = false;
     let mut out = [0; MAX_RESPONSE_LEN];
     assert_eq!(run(&mut a, &generate(0x9A, 0x11), &mut out), [0x69, 0x82]);
     assert_eq!(a.backend.calls, 0);
@@ -203,7 +203,7 @@ fn without_the_administrator_status_nothing_is_generated() {
 fn a_reset_clears_the_administrator_status() {
     let mut a = admin();
     a.reset();
-    assert!(!a.state.security.admin_authenticated);
+    assert!(!a.state.context().security.admin_authenticated);
 }
 
 #[test]

@@ -16,7 +16,8 @@ use std::collections::VecDeque;
 
 use apdu_core::t1::{Edc, Params};
 use apdu_core::{
-    Atr, AtrGroup, AtrSpec, Command, FiDi, MAX_ATR_LEN, MAX_PPS_LEN, Negotiated, StatusWord,
+    Atr, AtrGroup, AtrSpec, ChannelSupport, Command, FiDi, Historical, MAX_ATR_LEN, MAX_PPS_LEN,
+    ManageChannel, Negotiated, StatedCapabilities,
 };
 use apdu_exchange::pps_card::{PpsCard, PpsCardEvent, PpsCardStep};
 use apdu_exchange::t0::{Event, Step, T0Engine, Tpdu};
@@ -27,7 +28,7 @@ use apdu_exchange::{
     Buffers, Capabilities, LogicalChannels, Oversize, Policy, Transmit, exchange, exchange_tracked,
 };
 use ccid_usb::{FiDiChoice, PpsOutcome, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
-use piv_applet::{KeyBackend, KeyError, PivApplet};
+use piv_applet::{CHANNEL_CAPABILITY_BITS, KeyBackend, KeyError, PivApplet};
 use piv_model::{
     AlgorithmId, ApplicationProperties, BuildError, ControlReference, DataObject,
     DynamicAuthentication, KeyRef, MechanismId, PIV_AID, PIV_RID,
@@ -266,7 +267,7 @@ impl T0Line {
                     self.nulls += 1;
                     T0Event::Respond
                 }
-                T0Step::Header(header) => T0Event::Transfer(piv_transfer(header[1])),
+                T0Step::Header(header) => T0Event::Transfer(piv_transfer(header)),
                 T0Step::Command { len } => {
                     self.response = answer(applet, processed, &self.command[..len]);
                     if self.null {
@@ -329,12 +330,14 @@ impl T0Line {
     }
 }
 
-/// Which way the data of a PIV command goes: the card's application knows it from INS (ISO/IEC 7816-3:2006
+/// Which way the data of a command goes: the card's application knows it from the header (ISO/IEC 7816-3:2006
 /// §10.3.1). VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER and PUT DATA return no data (SP 800-73-5
-/// Part 2 §3.2, §3.3.1).
-fn piv_transfer(ins: u8) -> Transfer {
+/// Part 2 §3.2, §3.3.1); MANAGE CHANNEL has no
+/// command data, and returns data only with P1-P2 `0000` (ISO/IEC 7816-4:2005 §7.1.2).
+fn piv_transfer([_, ins, p1, p2, _]: [u8; 5]) -> Transfer {
     match ins {
-        0x20 | 0x24 | 0x2C | 0xDB => Transfer::Incoming,
+        0x70 if (p1, p2) == (0, 0) => Transfer::Outgoing,
+        0x20 | 0x24 | 0x2C | 0xDB | 0x70 => Transfer::Incoming,
         _ => Transfer::IncomingThenOutgoing,
     }
 }
@@ -579,6 +582,20 @@ fn atr_t1_ifsc_254(crc: bool) -> Vec<u8> {
 /// A CONSTRUCTED T=0 ATR.
 fn atr_t0() -> Vec<u8> {
     encode(&AtrSpec::DEFAULT)
+}
+
+/// `atr` offering what `apdu_core::AtrSpec` of `spec` offers, with historical bytes that state the applet's
+/// logical channels: category `80`, then the capabilities object `73` (ISO/IEC 7816-4:2005 §8.1.1, Table 88).
+/// CONSTRUCTED: the other two table bytes are zero, the third states chaining and the channels.
+fn with_channel_capabilities(spec: AtrSpec<'_>) -> Vec<u8> {
+    let historical = [0x80, 0x73, 0x00, 0x00, 0x80 | CHANNEL_CAPABILITY_BITS];
+    let mut atr = [0; MAX_ATR_LEN];
+    let spec = AtrSpec {
+        historical: &historical,
+        ..spec
+    };
+    let n = spec.encode_into(&mut atr).unwrap();
+    atr[..n].to_vec()
 }
 
 /// The ATRs of these flows, byte for byte (CONSTRUCTED, worked by hand).
@@ -979,37 +996,154 @@ fn what_the_card_does_not_build_is_refused_to_the_host_that_tries_it() {
     let mut card = Direct::new(applet(&values, &objects), Capabilities::SHORT_APDU);
     send(&mut card, &select());
 
-    // MANAGE CHANNEL and a SELECT on channel 1.
-    let mut channels = LogicalChannels::new();
-    let open = Command::new(0x00, 0x70, 0x00, 0x00).with_le(1);
-    let on_one = Command::new(0x01, 0xA4, 0x04, 0x00)
-        .with_data(&PIV_AID)
-        .with_le(256);
-    for (command, want) in [(open, 0x6D00), (on_one, 0x6E00)] {
-        let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 64]);
-        let buffers = Buffers {
-            command: &mut tx,
-            response: &mut rx,
-        };
-        let r = exchange_tracked(
-            &mut channels,
-            &mut card,
-            &command,
-            &Policy::DEFAULT,
-            buffers,
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(r.status, StatusWord(want));
-        assert!(!channels.is_open(1));
-    }
-
     // ENVELOPE in place of chaining.
     send(&mut card, &verify(&padded(PIN)));
     let data = challenge(&pattern(256, 0x11));
     let policy = Policy::DEFAULT.with_oversize(Oversize::Envelope);
     let sign = authenticate(RSA_2048, 0x9A, &data);
     assert_eq!(send_with(&mut card, &sign, &policy).1, 0x6D00);
+}
+
+// ---- logical channels -------------------------------------------------------------------------
+
+/// The class byte of channel `n` (ISO/IEC 7816-4:2005 §5.1.1, Tables 2 and 3).
+fn channel_cla(n: u8) -> u8 {
+    if n < 4 { n } else { 0x40 | (n - 4) }
+}
+
+fn on(n: u8, command: Command<'_>) -> Command<'_> {
+    Command {
+        cla: command.cla | channel_cla(n),
+        ..command
+    }
+}
+
+/// Opens two channels, one assigned by the card and one numbered by the host above 3, and on them selects,
+/// verifies, reads a long object and signs through a command chain or an extended command, while the basic
+/// channel stays unverified. The host is told what the card offers by `atr`, and every command goes through
+/// `exchange_tracked`, which sends nothing on a channel it does not know to be open.
+fn channel_flow<T: Transmit>(t: &mut T, atr: &[u8], values: &Values)
+where
+    T::Error: core::fmt::Debug,
+{
+    let atr = Atr::parse(atr).unwrap();
+    let stated = Historical::parse(atr.historical_bytes())
+        .unwrap()
+        .card_capabilities()
+        .unwrap();
+    let policy = Policy::DEFAULT.for_stated(StatedCapabilities::from_sources(Some(stated), None));
+    assert_eq!(policy.channels, ChannelSupport::FurtherInterindustry);
+
+    let mut channels = LogicalChannels::new();
+    let mut send = |command: &Command<'_>| {
+        let (mut tx, mut rx, mut out) = ([0; 1024], [0; 4096], [0; 4096]);
+        let buffers = Buffers {
+            command: &mut tx,
+            response: &mut rx,
+        };
+        let r = exchange_tracked(&mut channels, t, command, &policy, buffers, &mut out).unwrap();
+        (r.data.to_vec(), r.status.0)
+    };
+
+    assert_eq!(send(&select()).1, 0x9000);
+    let (number, sw) = send(&ManageChannel::OpenAssigned.command(0x00).unwrap());
+    assert_eq!((number.as_slice(), sw), (&[1][..], 0x9000));
+    let five = ManageChannel::Open(5).command(0x00).unwrap();
+    assert_eq!(send(&five).1, 0x9000);
+
+    // The certificate is long and read without the PIN; the fingerprints need it.
+    let cert = tag_list(DataObject::PivAuthCert);
+    let protected = tag_list(DataObject::Fingerprints);
+    let block = pattern(256, 0x11);
+    let data = challenge(&block);
+    for n in [1, 5] {
+        assert_eq!(send(&on(n, select())).1, 0x9000);
+        assert_eq!(send(&on(n, get_data(&protected))).1, 0x6982);
+        assert_eq!(send(&on(n, verify(&padded(PIN)))).1, 0x9000);
+        assert_eq!(send(&on(n, get_data(&protected))).1, 0x9000);
+        let (object, sw) = send(&on(n, get_data(&cert)));
+        assert_eq!((object, sw), (ber(0x53, &values.cert), 0x9000));
+        let (answer, sw) = send(&on(n, authenticate(RSA_2048, 0x9A, &data)));
+        assert_eq!(sw, 0x9000);
+        assert_eq!(response_value(&answer), rsa_result(&block));
+    }
+    // The basic channel was never verified.
+    assert_eq!(send(&get_data(&protected)).1, 0x6982);
+    for n in [1, 5] {
+        let close = ManageChannel::CloseClaChannel
+            .command(channel_cla(n))
+            .unwrap();
+        assert_eq!(send(&close).1, 0x9000);
+    }
+    assert!((1..20).all(|n| !channels.is_open(n)));
+}
+
+fn assert_channels_closed(applet: &PivApplet<'_, MockKeys>) {
+    assert!(applet.is_selected() && !applet.is_pin_verified());
+    assert!((1..20).all(|n| !applet.is_channel_open(n)));
+}
+
+#[test]
+fn channels_direct_over_short_and_extended_apdus() {
+    let atr = with_channel_capabilities(AtrSpec::DEFAULT);
+    for caps in [Capabilities::SHORT_APDU, Capabilities::EXTENDED_APDU] {
+        let values = Values::new();
+        let objects = values.objects();
+        let mut card = Direct::new(applet(&values, &objects), caps);
+        channel_flow(&mut card, &atr, &values);
+        assert_channels_closed(&card.applet);
+    }
+}
+
+#[test]
+fn channels_over_a_t1_and_a_t0_reader() {
+    for t1 in [true, false] {
+        let values = Values::new();
+        let objects = values.objects();
+        let atr = with_channel_capabilities(AtrSpec {
+            first_protocol: t1.then_some(1),
+            ..AtrSpec::DEFAULT
+        });
+        let contacts = if t1 {
+            let params = Params::from_atr(&Atr::parse(&atr).unwrap())
+                .unwrap()
+                .unwrap();
+            Contacts::T1 {
+                card: Box::new(T1Card::new(params).unwrap()),
+                command: vec![0; 1024],
+                response: Vec::new(),
+                wtx: false,
+                noise: None,
+                blocks: 0,
+                bwi_seen: Vec::new(),
+            }
+        } else {
+            Contacts::T0(Box::new(T0Line::new(false)))
+        };
+        let bench = Bench::new(applet(&values, &objects), contacts, atr.clone());
+        let mut scratch = [0; 271];
+        let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
+        let mut buf = [0; 33];
+        let parsed = reader
+            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .unwrap();
+        reader
+            .set_parameters_from_atr(&parsed, FiDiChoice::Default)
+            .unwrap();
+        let bench = if t1 {
+            let params = Params::from_atr(&Atr::parse(&atr).unwrap())
+                .unwrap()
+                .unwrap();
+            let mut t = T1Reader::new(reader, params).unwrap();
+            channel_flow(&mut t, &atr, &values);
+            t.into_reader().into_usb()
+        } else {
+            let mut t = T0Reader::new(reader, T0Options::DEFAULT).unwrap();
+            channel_flow(&mut t, &atr, &values);
+            t.into_reader().into_usb()
+        };
+        assert_channels_closed(&bench.applet);
+    }
 }
 
 // ---- (b) ccid-usb -----------------------------------------------------------------------------
