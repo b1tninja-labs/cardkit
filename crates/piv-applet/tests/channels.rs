@@ -476,3 +476,35 @@ fn a_new_pin_closes_every_channel_and_ends_every_status() {
     let applet = card.applet.with_pin(b"000000", 3).unwrap();
     assert!(!applet.is_channel_open(1) && !applet.is_pin_verified());
 }
+
+/// Response data still pending under the old PIN cannot be fetched under the new one.
+#[test]
+fn a_new_pin_leaves_nothing_to_fetch() {
+    let chuid = [0x5A; 600];
+    let mut applet = PivApplet::new()
+        .with_pin(&PIN[..6], 3)
+        .unwrap()
+        .with_chuid(&chuid)
+        .unwrap();
+    let mut out = [0; 600];
+    applet
+        .process(
+            &[&[0x00, 0xA4, 0x04, 0x00, 0x0B][..], &PIV_AID].concat(),
+            &mut out,
+        )
+        .unwrap();
+    let len = applet
+        .process(
+            &[
+                0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02, 0x00,
+            ],
+            &mut out,
+        )
+        .unwrap();
+    assert_eq!(out[len - 2], 0x61);
+    let mut applet = applet.with_pin(b"000000", 3).unwrap();
+    let len = applet
+        .process(&[0x00, 0xC0, 0x00, 0x00, 0x00], &mut out)
+        .unwrap();
+    assert_eq!(out[..len], [0x69, 0x85]);
+}

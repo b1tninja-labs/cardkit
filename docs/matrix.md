@@ -14,11 +14,11 @@ Rows read: 962. Placed under a clause: 874. Not placed (listed under Unanchored)
 | apdu-exchange | 179 | 28 | 31 | 238 | 401 | 219 | 19 |
 | ccid-proto | 83 | 1 | 12 | 96 | 89 | 88 | 8 |
 | ccid-usb | 148 | 14 | 11 | 173 | 256 | 158 | 15 |
-| piv-applet | 84 | 0 | 52 | 136 | 147 | 123 | 13 |
+| piv-applet | 84 | 0 | 52 | 136 | 148 | 123 | 13 |
 | piv-model | 67 | 1 | 2 | 70 | 90 | 64 | 6 |
 | usb-descriptors | 68 | 4 | 1 | 73 | 116 | 59 | 14 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 776 | 56 | 130 | 962 | 1369 | 874 | 88 |
+| **Total** | 776 | 56 | 130 | 962 | 1370 | 874 | 88 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -32,7 +32,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | apdu-exchange | 179 / 179 | 28 / 28 | 31 / 31 | 425 / 401 **differs** |
 | ccid-proto | 83 / 83 | 1 / 1 | 12 / 12 | 97 / 89 **differs** |
 | ccid-usb | 148 / 148 | 14 / 14 | 11 / 11 | 266 / 256 **differs** |
-| piv-applet | 84 / 84 | 0 / 0 | 52 / 52 | 147 / 147 |
+| piv-applet | 84 / 84 | 0 / 0 | 52 / 52 | 148 / 148 |
 | piv-model | 67 / 67 | 1 / 1 | 2 / 2 | 119 / 90 **differs** |
 | usb-descriptors | 68 / 68 | 4 / 4 | 1 / 1 | 121 / 116 **differs** |
 
@@ -1917,7 +1917,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | piv-applet | `[ok]` | A response that does not fit the caller's buffer is an error, not a panic or a truncated write | design: `piv-applet.md` §4 | host_peer::a_buffer_too_small_for_the_response_is_an_error_not_a_panic [broke: the size check in `Response::encode_into` removed; the test panicked] | refers to the repository's own notes |
 | piv-applet | `[open]` | The applet is checked against a real card trace or a real PIV client | none | none: every vector is constructed from the syntax tables | no anchor |
 | piv-applet | `[open]` | The bytes of the standard were read from a rendered page | none | none: read through the `nist_*` text tools only; the GET DATA table came out with cells shifted between rows and was reassembled by row order (re-read 2026-12-15: the VERIFY and GENERAL AUTHENTICATE tables extracted cleanly); no page image was viewed | no anchor |
-| piv-applet | `[ok]` | `with_pin` on an applet already in use closes every channel and ends every security status | crate rule | channels::a_new_pin_closes_every_channel_and_ends_every_status [M737] | refers to the repository's own notes |
+| piv-applet | `[ok]` | `with_pin` on an applet already in use closes every channel, ends every security status and drops the pending response and the unfinished chain | crate rule | channels::a_new_pin_closes_every_channel_and_ends_every_status, channels::a_new_pin_leaves_nothing_to_fetch [M737, M797] | refers to the repository's own notes |
 | piv-model | `[ok]` | Part 3 entry points (11, in Table 1 order, with their group) and the return codes of each, by name; the standard gives no numeric codes | P3 §3, Table 1; §3.1.1 to §3.4.2 | `client::table_1_entry_points_and_groups`, `client::return_code_lists_of_every_entry_point`, `client::every_code_is_listed_somewhere_and_ok_is_first` | clause with no document named: §3, Table 1, §3.1.1, §3.4.2 |
 | piv-model | `[ok]` | `PIV_INSUFFICIENT_BUFFER` is on exactly the four entry points with an output buffer that say so (select, get data, crypt, generate key pair) | P3 §3.2.1, §3.2.3.1, §3.3.1, §3.4.2 | `client::insufficient_buffer_belongs_to_the_four_entry_points_with_an_output_buffer` | clause with no document named: §3.2.1, §3.2.3.1, §3.3.1, §3.4.2 |
 | piv-model | `[ok]` | Stated SHALLs: `pivCrypt` with key reference `04` returns `PIV_INVALID_KEYREF_OR_ALGORITHM`; a zero-length object from `pivGetData` is `PIV_DATA_OBJECT_NOT_FOUND`; login without SM is `PIV_SECURITY_CONDITIONS_NOT_SATISFIED`; only `pivPutData` and `pivGenerateKeyPair` are contact-only (`PIV_FUNCTION_NOT_SUPPORTED`); only `pivEstablishSecureMessaging` is optional without SM; buffer 2048; version strings | P3 §3.1.1, §3.1.2, §3.2.3, §3.2.3.1, §3.3.1, §3.4 | `client::stated_rules_of_the_client_api` | clause with no document named: §3.1.1, §3.1.2, §3.2.3, §3.2.3.1, §3.3.1, §3.4 |

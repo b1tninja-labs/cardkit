@@ -142,8 +142,8 @@ The table of open channels, MANAGE CHANNEL and the capability bits are not PIV's
 
 A channel is opened by a completed SELECT that names it or by MANAGE CHANNEL. A new channel starts with no security
 status; one opened from a non-basic channel takes that channel's selection (§7.1.2), one opened from the basic channel
-has nothing selected, as this card has after a reset. A command other than SELECT on a channel that is not open is
-`68 81`. A host is told of the channels by the third software function table (`CHANNEL_CAPABILITY_BITS`), which whoever
+has nothing selected, as this card has after a reset. A command other than SELECT on a channel that is not open, and
+whose class and instruction the card accepts, is `68 81`. A host is told of the channels by the third software function table (`CHANNEL_CAPABILITY_BITS`), which whoever
 writes the Answer-to-Reset puts in the historical bytes.
 
 ## 5. The `KeyBackend` seam

@@ -243,6 +243,11 @@ impl<'a> PivApplet<'a, NoKeys> {
                 self.state.retries_left = pin.retries;
                 self.state.channels = CardChannels::new(Context::NEW);
                 self.state.fresh = None;
+                // As `reset`: nothing obtained under the old PIN is left to fetch or continue.
+                self.state.pending = None;
+                self.state.chain = None;
+                self.computed = [0; MAX_COMPUTED_LEN];
+                self.chain_data = [0; MAX_CHAINED_DATA_LEN];
                 self.pin = Some(pin);
                 Ok(self)
             }
