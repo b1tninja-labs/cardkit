@@ -287,6 +287,19 @@ fn parse_refuses_each_broken_frame_with_its_own_error() {
 }
 
 #[test]
+fn a_pps0_with_type_15_is_accepted_like_any_other_type() {
+    // §9.2: bits 4 to 1 "encode a type T" and the clause restricts nothing (T=15 is invalid only in TD1, §8.2.3);
+    // constructed: PPS0 0F, PCK FF ^ 0F = F0; with PPS1 96: PPS0 1F, PCK FF ^ 1F ^ 96 = 76
+    let bare = Pps::parse(&[0xFF, 0x0F, 0xF0]).unwrap();
+    assert_eq!((bare.pps0(), bare.len()), (0x0F, 3));
+    let with_pps1 = Pps::parse(&[0xFF, 0x1F, 0x96, 0x76]).unwrap();
+    assert_eq!(with_pps1.pps0(), 0x1F);
+    assert_eq!(Pps::new(15, Some(0x96), None, None), Ok(with_pps1));
+    // an identical response of type 15 is a successful exchange
+    assert_eq!(with_pps1.accepts(&with_pps1).unwrap().protocol, 15);
+}
+
+#[test]
 fn pps1_decodes_as_ta1_and_absent_means_fd_dd() {
     let p = Pps::parse(&[0xFF, 0x11, 0x96, 0x78]).unwrap();
     let v = p.fi_di().unwrap();

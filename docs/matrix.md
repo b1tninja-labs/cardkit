@@ -10,14 +10,14 @@ Rows read: 588. Placed under a clause: 527. Not placed (listed under Unanchored)
 
 | Module | `[ok]` | `[unread]` | `[open]` | Rows | Test names cited | Rows with a clause | Unanchored |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| apdu-core | 115 | 4 | 14 | 133 | 218 | 125 | 8 |
+| apdu-core | 116 | 3 | 14 | 133 | 219 | 125 | 8 |
 | apdu-exchange | 100 | 5 | 21 | 126 | 179 | 116 | 10 |
 | ccid-proto | 75 | 0 | 13 | 88 | 72 | 80 | 8 |
 | ccid-usb | 86 | 6 | 11 | 103 | 152 | 93 | 10 |
 | piv-model | 55 | 1 | 1 | 57 | 67 | 51 | 6 |
 | usb-descriptors | 66 | 4 | 1 | 71 | 115 | 57 | 14 |
 | (across the modules) | 4 | 1 | 5 | 10 | 2 | 5 | 5 |
-| **Total** | 501 | 21 | 66 | 588 | 805 | 527 | 61 |
+| **Total** | 502 | 20 | 66 | 588 | 806 | 527 | 61 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -27,7 +27,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 
 | Module | `[ok]` stated / rows | `[unread]` stated / rows | `[open]` stated / rows | Tests stated / names cited |
 |---|---:|---:|---:|---:|
-| apdu-core | 111 / 115 **differs** | 9 / 4 **differs** | 13 / 14 **differs** | 233 / 218 **differs** |
+| apdu-core | 111 / 116 **differs** | 9 / 3 **differs** | 13 / 14 **differs** | 233 / 219 **differs** |
 | apdu-exchange | 100 / 100 | 5 / 5 | 21 / 21 | 194 / 179 **differs** |
 | ccid-proto | 75 / 75 | 0 / 0 | 13 / 13 | 75 / 72 **differs** |
 | ccid-usb | 86 / 86 | 6 / 6 | 11 / 11 | 157 / 152 **differs** |
@@ -41,7 +41,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | CCID 1.1 | 66 | 217 | 190 | 5 | 22 |
 | ICCD 1.0 | 8 | 10 | 9 | 1 | 0 |
 | ISO/IEC 13239:2002 | 4 | 2 | 1 | 1 | 0 |
-| ISO/IEC 7816-3:2006 | 73 | 153 | 126 | 11 | 16 |
+| ISO/IEC 7816-3:2006 | 73 | 153 | 127 | 10 | 16 |
 | ISO/IEC 7816-4:2005 | 52 | 92 | 75 | 2 | 15 |
 | SP 800-73-5 Part 1 | 22 | 32 | 32 | 0 | 0 |
 | SP 800-73-5 Part 2 | 39 | 61 | 55 | 1 | 5 |
@@ -453,7 +453,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §9.2 | A PPS frame is `PPSS` (`FF`), `PPS0`, up to three bytes `PPS1` to `PPS3` announced by bits 5 to 7 of `PPS0`, and `PCK`; bits 4 to 1 of `PPS0` are a type; bit 8 is reserved and set to 0 (a set bit is refused); the exclusive-or of the whole frame, `PPSS` included, is `00` | apdu-core | `[ok]` | fidi_pps::the_presence_bits_are_5_6_7_for_pps1_pps2_pps3 [MF10, MF16]; fidi_pps::a_request_with_pps1_encodes_ppss_pps0_pps1_pck [MF10]; fidi_pps::parse_inverts_encode [MF11]; fidi_pps::parse_refuses_each_broken_frame_with_its_own_error [MF11, MF12]; pps::tests::a_frame_without_options_is_three_bytes [MF10] |
 | §9.2 | `PPS1` is encoded as `TA1` and its absence proposes `Fd` and `Dd`; `PPS2` is carried raw (encoded as the first `TB` for T=15, which is not decoded); `PPS3` is reserved and carried raw | apdu-core | `[ok]` | fidi_pps::pps1_decodes_as_ta1_and_absent_means_fd_dd; fidi_pps::a_response_that_drops_pps2_means_no_spu_and_one_that_echoes_it_keeps_it |
 | §9.2 | `PPS1` "shall be from Fd to Fi and from Dd to Di": not enforced. The words give a range but the `Fi` values are not monotone in their codes (code 0110 is 1860, code 1001 is 512), so "from Fd to Fi" has no single reading from the text (re-read 2026-12-25, Table 7 taken from positioned text runs: the codes and values are as listed in the Fi row above). Settled by: a second reading of §9.2 or a card that rejects an out-of-range proposal | apdu-core | `[unread]` | none |
-| §9.2 | A response with a reserved bit 8 or a protocol type 15 in `PPS0` is treated as any other (bit 8 refused, any type 0 to 15 accepted): §9.2 says bits 4 to 1 "encode a type T" and does not restrict it (re-read 2026-12-25). Only the refusal of bit 8 is pinned by a test that failed under a break (M143); no test pins that type 15 is accepted, so the row stays unread. Settled by: nothing, keep as a convention | apdu-core | `[unread]` | fidi_pps::parse_refuses_each_broken_frame_with_its_own_error [M143] |
+| §9.2 | A response with a reserved bit 8 or a protocol type 15 in `PPS0` is treated as any other (bit 8 refused, any type 0 to 15 accepted): §9.2 says bits 4 to 1 "encode a type T" and does not restrict it; the only T=15 rule is §8.2.3's "T=15 is invalid in TD1", which is about the ATR and not the PPS (re-read 2026-12-27). Bit 8 is pinned by a test that failed under a break (M143), type 15 by one that failed when `parse` refused it (MF20) | apdu-core | `[ok]` | fidi_pps::parse_refuses_each_broken_frame_with_its_own_error [M143]; fidi_pps::a_pps0_with_type_15_is_accepted_like_any_other_type [MF20] |
 | §9.3 | A PPS exchange is successful iff the response has the request's type, and each of bits 5 to 7 is the request's or 0 with the byte echoed unchanged when it stays 1; a dropped `PPS1` means `Fd` and `Dd`, a dropped `PPS2` no SPU | apdu-core | `[ok]` | fidi_pps::an_identical_response_is_a_successful_exchange; fidi_pps::a_response_without_pps1_continues_with_fd_and_dd; fidi_pps::a_response_that_changes_or_adds_something_is_refused [MF13, MF14, MF15]; fidi_pps::an_echoed_pps1_that_does_not_decode_is_refused |
 | §10 | T=0 procedure bytes and the T=0 APDU mapping | apdu-core | `[open]` | none: not built |
 | §10 | Not built for T=0: driver timing and wiring to a reader (the `t0` engine and the `t0_driver` APDU driver are the two sections above); the TPDU marking of the last command of a chain (§12.2.1, second rule, see the driver section). The crate drives whole APDUs only; the T=1 engine is the `t1` module, below `Transmit`, not wired to a reader | apdu-exchange | `[open]` | none |

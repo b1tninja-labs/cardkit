@@ -182,7 +182,7 @@ Each was applied, the changed line printed, the tests run and the file restored 
 
 ### Fi, Di, waiting times and PPS
 
-Ids `MF1` to `MF19` (not numbered from `M51`, to stay clear of the work that edits the other modules at the same time). Applied once each, the changed line
+Ids `MF1` to `MF20` (not numbered from `M51`, to stay clear of the work that edits the other modules at the same time). Applied once each, the changed line
 printed, `cargo test --no-fail-fast -p apdu-core --lib --test fidi_pps` run, the file restored from a copy outside the repository.
 
 | Id | Mutation | Caught by |
@@ -206,6 +206,7 @@ printed, `cargo test --no-fail-fast -p apdu-core --lib --test fidi_pps` run, the
 | MF17 | `nanos_ceil` rounds down | `fidi_pps::bwt_in_time_at_a_clock` |
 | MF18 | `ClockCycles::ceil` rounds down | `fidi_pps::the_etu_is_f_over_d_and_the_bit_rate_its_inverse` |
 | MF19 | `bit_rate` is `f F / D` | the same test |
+| MF20 | `parse` refuses a `PPS0` of type 15 (`ReservedBit`) | `fidi_pps::a_pps0_with_type_15_is_accepted_like_any_other_type`, `parse_inverts_encode` |
 
 One mutation was dropped: an edit that left the line unchanged (it matched nothing), so it is not counted.
 
