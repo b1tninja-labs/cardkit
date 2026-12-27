@@ -1,8 +1,8 @@
 //! The PIV data model: constants, enums and lookup functions for NIST SP 800-73-5 Parts 1 and 2 and
 //! SP 800-78-5.
 //!
-//! No I/O, no allocation, no general TLV codec (only the three templates a host reads and writes:
-//! [`ApplicationProperties`], [`DynamicAuthentication`] and [`PublicKey`]), and of secure messaging (`secure_messaging`) only the constants, not the protocol; from Part 3 only the names of the client API (`client`). Sources are cited
+//! No I/O, no allocation, no general TLV codec (only the four templates a host reads and writes:
+//! [`ApplicationProperties`], [`DynamicAuthentication`], [`ControlReference`] and [`PublicKey`]), and of secure messaging (`secure_messaging`) only the constants, not the protocol; from Part 3 only the names of the client API (`client`). Sources are cited
 //! in the form `SP 800-73-5 Part 1 §4.2, Table 3`; "Part 1" and "Part 2" are the July 2024 final texts and
 //! "SP 800-78-5" is the July 2024 final text of that document.
 //!
@@ -38,6 +38,7 @@ mod certinfo;
 mod client;
 mod command;
 mod container;
+mod control_reference;
 mod ident;
 mod keyref;
 mod object;
@@ -63,6 +64,7 @@ pub use client::{
 };
 pub use command::{Command, ContactlessUse};
 pub use container::{Element, ElementType, MaxBytesNote};
+pub use control_reference::ControlReference;
 pub use ident::{
     DATA_MODEL_NUMBER, DATA_MODEL_VERSION, DISCOVERY_AID_LEN, EMPTY_DATA_OBJECT, PIV_AID,
     PIV_AID_TRUNCATED, PIV_RID,

@@ -4,9 +4,10 @@
 //! [`Bench`] below); the card is `piv-applet`, behind `apdu_exchange::t1_card::T1Card` or
 //! `apdu_exchange::t0_card::T0Card` where the reader is at TPDU level. No real reader, card or key is involved.
 //!
-//! Every byte here is CONSTRUCTED: the PIN, the ATRs, the object values, the APDU templates (from the command
-//! syntax of SP 800-73-5 Part 2 §3.2.1 and §3.2.4), the CCID messages and descriptors, and the key results,
-//! which are the arithmetic patterns of [`MockKeys`] and no cryptography.
+//! Every byte here is CONSTRUCTED: the PIN, the ATRs, the object values, the APDUs (from the command syntax of
+//! SP 800-73-5 Part 2 §3.1 to §3.3), the CCID messages and descriptors, and the key results, which are the
+//! arithmetic patterns of [`MockKeys`] and no cryptography. The `61`, `7C` and `AC` templates are read and
+//! written by `piv-model`; [`the_templates_are_these_bytes_on_the_wire`] spells each out.
 
 #[path = "../../ccid-usb/tests/common/mod.rs"]
 mod ccid_common;
@@ -14,7 +15,7 @@ mod ccid_common;
 use std::collections::VecDeque;
 
 use apdu_core::t1::{Edc, Params};
-use apdu_core::{Atr, Command, StatusWord, tlv_objects};
+use apdu_core::{Atr, Command, StatusWord};
 use apdu_exchange::t0::{Event, Step, T0Engine, Tpdu};
 use apdu_exchange::t0_card::{self, CardEvent as T0Event, CardStep as T0Step, T0Card, Transfer};
 use apdu_exchange::t0_driver::T0Options;
@@ -24,7 +25,10 @@ use apdu_exchange::{
 };
 use ccid_usb::{FiDiChoice, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
 use piv_applet::{KeyBackend, KeyError, PivApplet};
-use piv_model::{AlgorithmId, DataObject, KeyRef, MechanismId, PIV_AID};
+use piv_model::{
+    AlgorithmId, ApplicationProperties, BuildError, ControlReference, DataObject,
+    DynamicAuthentication, KeyRef, MechanismId, PIV_AID, PIV_RID,
+};
 
 // ---- the card ---------------------------------------------------------------------------------
 
@@ -608,11 +612,35 @@ fn ber(tag: u8, value: &[u8]) -> Vec<u8> {
     v
 }
 
-/// `7C { 82 00, tag value }`, SP 800-73-5 Part 2 §3.2.4, Table 7.
-fn template(tag: u8, value: &[u8]) -> Vec<u8> {
-    let mut inner = vec![0x82, 0x00];
-    inner.extend(ber(tag, value));
-    ber(0x7C, &inner)
+/// The data a builder of `piv-model` writes.
+fn built(write: impl Fn(&mut [u8]) -> Result<usize, BuildError>) -> Vec<u8> {
+    let mut out = [0; 1024];
+    let len = write(&mut out).unwrap();
+    out[..len].to_vec()
+}
+
+/// A request for the response to a challenge, `7C { 82 00, 81 challenge }`.
+///
+/// SP 800-73-5 Part 2 §3.2.4, Table 7.
+fn challenge(value: &[u8]) -> Vec<u8> {
+    let request = DynamicAuthentication {
+        response: Some(&[]),
+        challenge: Some(value),
+        ..DynamicAuthentication::default()
+    };
+    built(|o| request.write(o))
+}
+
+/// A request for a shared secret, `7C { 82 00, 85 point }`.
+///
+/// SP 800-73-5 Part 2 §3.2.4, Table 7.
+fn exponentiation(point: &[u8]) -> Vec<u8> {
+    let request = DynamicAuthentication {
+        response: Some(&[]),
+        exponentiation: Some(point),
+        ..DynamicAuthentication::default()
+    };
+    built(|o| request.write(o))
 }
 
 fn authenticate(algorithm: u8, key: u8, data: &[u8]) -> Command<'_> {
@@ -621,13 +649,15 @@ fn authenticate(algorithm: u8, key: u8, data: &[u8]) -> Command<'_> {
         .with_le(256)
 }
 
-/// The value of `82` in the `7C` of a GENERAL AUTHENTICATE response.
+/// The value of `82` in the `7C` of a GENERAL AUTHENTICATE response, which holds nothing else.
 fn response_value(data: &[u8]) -> Vec<u8> {
-    let outer = tlv_objects(data).next().unwrap().unwrap();
-    assert_eq!(outer.tag, 0x7C);
-    let inner = tlv_objects(outer.value).next().unwrap().unwrap();
-    assert_eq!(inner.tag, 0x82);
-    inner.value.to_vec()
+    let read = DynamicAuthentication::parse(data).unwrap();
+    let only = DynamicAuthentication {
+        response: read.response,
+        ..DynamicAuthentication::default()
+    };
+    assert_eq!(read, only);
+    read.response.unwrap().to_vec()
 }
 
 fn point(len: usize) -> Vec<u8> {
@@ -649,7 +679,9 @@ where
     use piv_model::Command as C;
 
     let (apt, sw) = piv(t, &select(), C::Select);
-    assert_eq!((apt[0], sw), (0x61, 0x9000));
+    assert_eq!(sw, 0x9000);
+    let apt = ApplicationProperties::parse(&apt).unwrap();
+    assert_eq!((apt.aid, apt.authority_aid), (&PIV_AID[..], &PIV_RID[..]));
 
     let (chuid, sw) = piv(t, &get_data(&tag_list(DataObject::Chuid)), C::GetData);
     assert_eq!(sw, 0x9000);
@@ -674,7 +706,7 @@ where
     // Signature with 9A, RSA 2048 and 3072: the command needs two links, the response GET RESPONSE.
     for (algorithm, key, modulus) in [(RSA_2048, 0x9A, 256), (RSA_3072, 0x9A, 384)] {
         let block = pattern(modulus, 0x11);
-        let data = template(0x81, &block);
+        let data = challenge(&block);
         let (answer, sw) = piv(
             t,
             &authenticate(algorithm, key, &data),
@@ -686,7 +718,7 @@ where
 
     // RSA key transport with the key management key.
     let block = pattern(256, 0x77);
-    let data = template(0x81, &block);
+    let data = challenge(&block);
     let (answer, sw) = piv(
         t,
         &authenticate(RSA_2048, 0x9D, &data),
@@ -698,7 +730,7 @@ where
     // 9C needs a VERIFY immediately before it: for RSA the links of the chain stand between the two.
     assert_eq!(piv(t, &verify(&right), C::Verify).1, 0x9000);
     let block = pattern(256, 0x2C);
-    let data = template(0x81, &block);
+    let data = challenge(&block);
     let (answer, sw) = piv(
         t,
         &authenticate(RSA_2048, 0x9C, &data),
@@ -708,7 +740,7 @@ where
     assert_eq!(response_value(&answer), rsa_result(&block));
 
     let hash = pattern(48, 0x55);
-    let data = template(0x81, &hash);
+    let data = challenge(&hash);
     let sign = authenticate(ECC_P384, 0x9C, &data);
     assert_eq!(piv(t, &sign, C::GeneralAuthenticate).1, 0x6982);
     assert_eq!(piv(t, &verify(&right), C::Verify).1, 0x9000);
@@ -718,7 +750,7 @@ where
 
     for (algorithm, len) in [(ECC_P256, 65), (ECC_P384, 97)] {
         let peer = point(len);
-        let data = template(0x85, &peer);
+        let data = exponentiation(&peer);
         let (answer, sw) = piv(
             t,
             &authenticate(algorithm, 0x9D, &data),
@@ -729,10 +761,52 @@ where
     }
 
     // GENERATE: no administrator can be authenticated (piv-applet ROADMAP).
+    let request = ControlReference {
+        mechanism: MechanismId::EccP256,
+        parameter: None,
+    };
+    let data = built(|o| request.write(o));
     let generate = Command::new(0x00, 0x47, 0x00, 0x9A)
-        .with_data(&[0xAC, 0x03, 0x80, 0x01, ECC_P256])
+        .with_data(&data)
         .with_le(256);
     assert_eq!(piv(t, &generate, C::GenerateKeyPair).1, 0x6982);
+}
+
+/// The builders and parsers of `piv-model` and the applet could agree on a shared mistake, so each template is
+/// spelt out here once. CONSTRUCTED. The applet refuses GENERATE before it reads the `AC` template (there is
+/// no administrator), so that one is only compared; the `7F49` answer is in the applet's unit tests.
+#[test]
+fn the_templates_are_these_bytes_on_the_wire() {
+    let values = Values::new();
+    let objects = values.objects();
+    let mut card = Direct::new(applet(&values, &objects), Capabilities::SHORT_APDU);
+
+    let mut apt = vec![0x61, 0x16, 0x4F, 0x0B];
+    apt.extend_from_slice(&PIV_AID);
+    apt.extend_from_slice(&[0x79, 0x07, 0x4F, 0x05]);
+    apt.extend_from_slice(&PIV_RID);
+    assert_eq!(send(&mut card, &select()), (apt, 0x9000));
+
+    let request = [0x7C, 0x06, 0x82, 0x00, 0x81, 0x02, 0xAB, 0xCD];
+    assert_eq!(challenge(&[0xAB, 0xCD]), request);
+    let request = [0x7C, 0x05, 0x82, 0x00, 0x85, 0x01, 0x04];
+    assert_eq!(exponentiation(&[0x04]), request);
+
+    let hash = [0x5A; 32];
+    let mut request = vec![0x7C, 0x24, 0x82, 0x00, 0x81, 0x20];
+    request.extend_from_slice(&hash);
+    assert_eq!(send(&mut card, &verify(&padded(PIN))).1, 0x9000);
+    let (answer, sw) = send(&mut card, &authenticate(ECC_P256, 0x9A, &request));
+    let mut expected = vec![0x7C, 0x24, 0x82, 0x22, 0x30, 0x20];
+    expected.extend_from_slice(&hash);
+    assert_eq!((&answer, sw), (&expected, 0x9000));
+    assert_eq!(response_value(&answer), expected[4..]);
+
+    let generate = ControlReference {
+        mechanism: MechanismId::EccP256,
+        parameter: None,
+    };
+    assert_eq!(built(|o| generate.write(o)), [0xAC, 0x03, 0x80, 0x01, 0x11]);
 }
 
 /// The key, algorithm and input length of every operation of [`whole_flow`], in order.
@@ -802,7 +876,7 @@ fn a_key_agreement_is_chained_in_small_pieces() {
     send(&mut card, &select());
     send(&mut card, &verify(&padded(PIN)));
     let peer = point(97);
-    let data = template(0x85, &peer);
+    let data = exponentiation(&peer);
     let (answer, sw) = send(&mut card, &authenticate(ECC_P384, 0x9D, &data));
     assert_eq!(sw, 0x9000);
     assert_eq!(response_value(&answer), shared_secret(&peer));
@@ -820,7 +894,7 @@ fn a_chain_retried_at_once_after_a_line_failure_fails_once_more() {
     send(&mut card, &verify(&padded(PIN)));
     card.fail_at = Some(card.sent.len() + 1);
     let block = pattern(256, 0x11);
-    let data = template(0x81, &block);
+    let data = challenge(&block);
     let sign = authenticate(RSA_2048, 0x9A, &data);
     let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 600]);
     let buffers = Buffers {
@@ -871,7 +945,7 @@ fn what_the_card_does_not_build_is_refused_to_the_host_that_tries_it() {
 
     // ENVELOPE in place of chaining.
     send(&mut card, &verify(&padded(PIN)));
-    let data = template(0x81, &pattern(256, 0x11));
+    let data = challenge(&pattern(256, 0x11));
     let policy = Policy::DEFAULT.with_oversize(Oversize::Envelope);
     let sign = authenticate(RSA_2048, 0x9A, &data);
     assert_eq!(send_with(&mut card, &sign, &policy).1, 0x6D00);
