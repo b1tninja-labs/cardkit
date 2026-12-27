@@ -1183,6 +1183,48 @@ fn the_envelope_segments_are_the_extended_encoding_of_the_command() {
     }
 }
 
+/// A segment ending at `7 + Nc` would read as a string sent without its Le, so none does when there is one.
+#[test]
+fn no_envelope_segment_ends_exactly_before_the_le() {
+    // constructed: around Nc = 255k - 7, where `7 + Nc` is a multiple of 255.
+    for (nc, le, lengths) in [
+        (502, Some(256u32), &[255, 255, 1][..]),
+        (503, Some(256), &[255, 254, 3]),
+        (504, Some(256), &[255, 255, 3]),
+        (758, Some(256), &[255, 255, 254, 3]),
+        // Without an Le there is nothing to keep together.
+        (503, None, &[255, 255]),
+        (505, None, &[255, 255, 2]),
+    ] {
+        let data = payload(nc);
+        let mut cmd = put(&data);
+        cmd.le = le;
+        let apdu = extended_bytes(&cmd);
+        assert_eq!(apdu.len(), lengths.iter().sum::<usize>(), "{nc}");
+        let mut rest = &apdu[..];
+        let steps = lengths
+            .iter()
+            .enumerate()
+            .map(|(i, &len)| {
+                let (segment, after) = rest.split_at(len);
+                rest = after;
+                let p3 = [u8::try_from(len).unwrap()];
+                let mut bytes = cat(&[&h("00 C2 00 00"), &p3, segment]);
+                if i + 1 == lengths.len() && le.is_some() {
+                    bytes.push(0x00);
+                }
+                (bytes, ok(h("90 00")))
+            })
+            .collect();
+        let mut m = Mock::new(SHORT, steps);
+        assert_eq!(
+            run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
+            (vec![], 0x9000),
+            "{nc} {le:?}"
+        );
+    }
+}
+
 #[test]
 fn a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit() {
     // constructed: a transport of 261 bytes that takes extended APDUs, 500 data bytes and Le 300. The
@@ -1360,19 +1402,42 @@ fn an_envelope_exchange_follows_61xx_with_get_response_of_the_same_cla() {
 }
 
 #[test]
-fn a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le() {
-    // constructed: the re-issued command is the last ENVELOPE, with Le = SW2.
+fn a_6cxx_after_the_last_envelope_sends_the_whole_string_again_with_le_sw2() {
+    // constructed: the re-issued command is the enveloped one, so every ENVELOPE goes again, with Le = SW2 inside
+    // the string and on the last ENVELOPE.
     let data = payload(300);
     let cmd = put(&data).with_le(256);
-    let apdu = extended_bytes(&cmd);
-    let mut steps = envelope_steps(&apdu, Some(0x00), "6C 04");
-    let again = cat(&[&h("00 C2 00 00 36"), &apdu[255..], &h("04")]);
-    steps.push((again, ok(h("01 02 03 04 90 00"))));
-    let mut m = Mock::new(SHORT, steps);
+    let first = envelope_steps(&extended_bytes(&cmd), Some(0x00), "6C 04");
+    let again = envelope_steps(
+        &extended_bytes(&put(&data).with_le(4)),
+        Some(0x04),
+        "01 02 03 04 90 00",
+    );
+    let mut m = Mock::new(SHORT, first.into_iter().chain(again).collect());
     assert_eq!(
         run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
         (h("01 02 03 04"), 0x9000)
     );
+}
+
+#[test]
+fn a_second_6cxx_after_an_envelope_string_is_an_error_and_a_middle_one_is_not_resent() {
+    // constructed.
+    let data = payload(300);
+    let cmd = put(&data).with_le(256);
+    let first = envelope_steps(&extended_bytes(&cmd), Some(0x00), "6C 04");
+    let again = envelope_steps(&extended_bytes(&put(&data).with_le(4)), Some(0x04), "6C 02");
+    let mut m = Mock::new(SHORT, first.into_iter().chain(again).collect());
+    assert_eq!(
+        run(&mut m, &cmd, &ENVELOPE, 16),
+        Err(Error::RepeatedWrongLe { sw2: 2 })
+    );
+    // A `6Cxx` to a segment that is not the last is a status like any other.
+    let mut steps = envelope_steps(&extended_bytes(&cmd), Some(0x00), "90 00");
+    steps.truncate(1);
+    steps[0].1 = ok(h("6C 04"));
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(run(&mut m, &cmd, &ENVELOPE, 16).unwrap(), (vec![], 0x6C04));
 }
 
 #[test]

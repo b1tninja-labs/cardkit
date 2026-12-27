@@ -11,7 +11,9 @@ use apdu_exchange::t0_card::{
     CardError, CardEvent, CardStep, MAX_COMMAND_LEN, T0Card, TX_LEN, Transfer,
 };
 use apdu_exchange::t0_driver::{GetResponseLe, T0Driver, T0Options};
-use apdu_exchange::{GetResponseCla, Policy};
+use apdu_exchange::{
+    Buffers, Capabilities, Error, GetResponseCla, Oversize, Policy, Transmit, WrongLe, exchange,
+};
 
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
@@ -27,7 +29,7 @@ fn apdu(data: &[u8], sw: u16) -> Vec<u8> {
 struct Rig {
     card: T0Card,
     tx: [u8; TX_LEN],
-    command: [u8; MAX_COMMAND_LEN],
+    command: Vec<u8>,
     response: Vec<u8>,
 }
 
@@ -36,7 +38,7 @@ impl Rig {
         Self {
             card: T0Card::new(),
             tx: [0; TX_LEN],
-            command: [0; MAX_COMMAND_LEN],
+            command: vec![0; MAX_COMMAND_LEN],
             response: Vec::new(),
         }
     }
@@ -641,7 +643,7 @@ fn through_the_driver(
     transfer: Transfer,
     app: &mut dyn FnMut(&[u8]) -> Vec<u8>,
 ) -> (Vec<u8>, u16) {
-    let mut scratch = [0; 1024];
+    let mut scratch = [0; 2048];
     let mut driver = T0Driver::new(command, options, &mut scratch).unwrap();
     let mut tx = [0; 261];
     let mut out = [0; 2048];
@@ -810,9 +812,682 @@ fn an_applications_own_chain_goes_through_the_driver() {
     assert_eq!((got, calls), ((value, 0x9000), 3));
 }
 
-/// Lengths above 255 go by ENVELOPE, which this card does not build: the application sees `C2` and says so.
+// ---- ENVELOPE ---------------------------------------------------------------------------------
+
+/// The extended form of `00 DB 3F FF` with `nc` data bytes and, if asked, an Le. CONSTRUCTED.
+fn extended(nc: usize, le: Option<[u8; 2]>) -> Vec<u8> {
+    let mut v = vec![0x00, 0xDB, 0x3F, 0xFF, 0x00];
+    v.extend(u16::try_from(nc).unwrap().to_be_bytes());
+    v.extend(pattern(nc));
+    v.extend(le.iter().flatten());
+    v
+}
+
+/// A card with room for long commands.
+struct LongRig {
+    card: T0Card,
+    tx: [u8; TX_LEN],
+    command: Vec<u8>,
+}
+
+impl LongRig {
+    fn new(room: usize) -> Self {
+        Self {
+            card: T0Card::new(),
+            tx: [0; TX_LEN],
+            command: vec![0xEE; room],
+        }
+    }
+
+    fn step(&mut self, event: CardEvent) -> CardStep {
+        self.card
+            .step(event, &[0x90, 0x00], &mut self.tx, &mut self.command)
+            .unwrap()
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> CardStep {
+        let (last, first) = bytes.split_last().unwrap();
+        for &b in first {
+            assert_eq!(self.step(CardEvent::Character(b)), CardStep::Receive);
+        }
+        self.step(CardEvent::Character(*last))
+    }
+
+    fn sent(&self, step: CardStep) -> Vec<u8> {
+        let CardStep::Send { len } = step else {
+            panic!("{step:?}");
+        };
+        self.tx[..len].to_vec()
+    }
+
+    /// One ENVELOPE TPDU: the header, the ACK, the data; the step after the last byte.
+    fn envelope(&mut self, cla: u8, data: &[u8]) -> CardStep {
+        let p3 = u8::try_from(data.len()).unwrap();
+        let ack = self.feed(&[cla, 0xC2, 0, 0, p3]);
+        assert_eq!(self.sent(ack), [0xC2]);
+        self.feed(data)
+    }
+
+    /// The ENVELOPE is answered with a status at once, or after its data.
+    fn status(&mut self, step: CardStep) -> u16 {
+        let sent = self.sent(step);
+        u16::from_be_bytes(sent.try_into().unwrap())
+    }
+
+    /// Nothing is left of an earlier string: a new one is taken from its first byte.
+    fn assert_takes_a_new_string(&mut self) {
+        let step = self.envelope(0x00, &extended(2, None));
+        assert_eq!(step, CardStep::Header([0x00, 0xDB, 0x3F, 0xFF, 0]));
+        self.step(CardEvent::Refuse(StatusWord(0x6D00)));
+    }
+
+    /// The next header is a plain command again.
+    fn assert_idle(&mut self) {
+        let header = [0x00, 0x20, 0, 0x80, 0];
+        assert_eq!(self.feed(&header), CardStep::Header(header));
+        self.step(CardEvent::Refuse(StatusWord(0x6D00)));
+    }
+}
+
 #[test]
-fn an_envelope_reaches_the_application_as_any_command() {
+fn an_envelope_string_is_collected_and_the_command_in_it_is_handed_over() {
+    // Segment lengths down to one byte, so the Lc itself arrives in pieces.
+    for (nc, segment) in [
+        (1, 1),
+        (248, 255),
+        (256, 255),
+        (300, 100),
+        (503, 255),
+        (600, 7),
+    ] {
+        let string = extended(nc, None);
+        let mut rig = LongRig::new(nc + 9);
+        let segments: Vec<&[u8]> = string.chunks(segment).collect();
+        let (last, first) = segments.split_last().unwrap();
+        for s in first {
+            let step = rig.envelope(0x00, s);
+            assert_eq!(rig.status(step), 0x9000, "{nc} {segment}");
+        }
+        assert_eq!(
+            rig.envelope(0x00, last),
+            CardStep::Header([0x00, 0xDB, 0x3F, 0xFF, 0x00])
+        );
+        assert_eq!(
+            rig.step(CardEvent::Transfer(Transfer::Incoming)),
+            CardStep::Command { len: nc + 7 }
+        );
+        assert_eq!(rig.command[..nc + 7], string[..]);
+    }
+}
+
+/// Without an Le in the string the card supplies `0000` when the application returns data; with one, the string is
+/// the command and nothing is asked.
+#[test]
+fn the_le_of_an_enveloped_command_is_the_strings_or_the_cards() {
+    for transfer in [Transfer::IncomingThenOutgoing, Transfer::Outgoing] {
+        let mut rig = LongRig::new(309);
+        let string = extended(300, None);
+        rig.envelope(0x00, &string[..255]);
+        rig.envelope(0x00, &string[255..]);
+        assert_eq!(
+            rig.step(CardEvent::Transfer(transfer)),
+            CardStep::Command { len: 309 }
+        );
+        assert_eq!(rig.command[..307], string[..]);
+        assert_eq!(rig.command[307..], [0, 0]);
+    }
+    // The Le in the same segment, split off whole, and split in the middle.
+    for cut in [255, 307, 308] {
+        let string = extended(300, Some([0x01, 0x00]));
+        let mut rig = LongRig::new(309);
+        let first = rig.envelope(0x00, &string[..cut.min(255)]);
+        assert_eq!(rig.status(first), 0x9000);
+        let mut rest = &string[cut.min(255)..];
+        if cut == 308 {
+            let step = rig.envelope(0x00, &rest[..cut - 255]);
+            assert_eq!(rig.status(step), 0x9000);
+            rest = &rest[cut - 255..];
+            assert_eq!(rest.len(), 1);
+        }
+        assert_eq!(
+            rig.envelope(0x00, rest),
+            CardStep::Command { len: 309 },
+            "{cut}"
+        );
+        assert_eq!(rig.command[..], string[..]);
+    }
+}
+
+/// The response of an enveloped case 4 command: `61xx`, GET RESPONSE with the ENVELOPE's CLA; `9000` without data
+/// still takes a GET RESPONSE (ISO/IEC 7816-3:2006 §12.2.8 case 4E.1 b).
+#[test]
+fn the_response_of_an_enveloped_command_waits_for_get_response() {
+    let value = pattern(20);
+    for data in [&value[..], &[]] {
+        let mut rig = LongRig::new(309);
+        let string = extended(300, None);
+        rig.envelope(0x01, &string[..255]);
+        rig.envelope(0x01, &string[255..]);
+        rig.step(CardEvent::Transfer(Transfer::IncomingThenOutgoing));
+        let response = apdu(data, 0x9000);
+        let step = rig
+            .card
+            .step(CardEvent::Respond, &response, &mut rig.tx, &mut rig.command)
+            .unwrap();
+        let status = rig.sent(step);
+        let want: &[u8] = if data.is_empty() {
+            &[0x90, 0x00]
+        } else {
+            &[0x61, 20]
+        };
+        assert_eq!(status, want);
+        let header = get_response(0x01, 20);
+        let mut step = CardStep::Receive;
+        for b in header {
+            step = rig
+                .card
+                .step(CardEvent::Character(b), &response, &mut rig.tx, &mut [])
+                .unwrap();
+        }
+        let got = rig.sent(step);
+        if data.is_empty() {
+            assert_eq!(got, [0x90, 0x00]);
+        } else {
+            assert_eq!(got, outgoing(0xC0, data, 0x9000));
+        }
+    }
+}
+
+#[test]
+fn an_envelope_that_cannot_be_a_command_is_refused_and_forgotten() {
+    let string = extended(300, None);
+    // A short form string, an Lc of 0, and more bytes than 9 + Nc.
+    let mut short = string.clone();
+    short[4] = 1;
+    let mut zero = string.clone();
+    zero[5..7].copy_from_slice(&[0, 0]);
+    let mut long = extended(2, Some([0, 0]));
+    long.push(0);
+    for bad in [&short[..5], &zero[..7], &long[..]] {
+        let mut rig = LongRig::new(1024);
+        let step = rig.envelope(0x00, bad);
+        assert_eq!(rig.status(step), 0x6700, "{bad:02X?}");
+        rig.assert_idle();
+    }
+    // P1 P2, and an empty data field: before the string is whole, and with none begun.
+    for (header, sw) in [
+        ([0x00, 0xC2, 1, 0, 45], 0x6A86),
+        ([0x00, 0xC2, 0, 1, 45], 0x6A86),
+        ([0x00, 0xC2, 0, 0, 0], 0x6700),
+        ([0x01, 0xC2, 0, 0, 52], 0x6985),
+    ] {
+        let mut rig = LongRig::new(1024);
+        rig.envelope(0x00, &string[..255]);
+        let step = rig.feed(&header);
+        assert_eq!(rig.status(step), sw, "{header:02X?}");
+        rig.assert_takes_a_new_string();
+    }
+    let mut rig = LongRig::new(1024);
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 0]);
+    assert_eq!(rig.status(step), 0x6700);
+}
+
+/// Overflow is the host's doing and gets a status: at the Lc when `9 + Nc` cannot fit, before the ACK when the
+/// segment itself cannot.
+#[test]
+fn an_envelope_that_does_not_fit_the_command_buffer_gets_6700() {
+    let string = extended(300, None);
+    let mut rig = LongRig::new(308);
+    let step = rig.envelope(0x00, &string[..255]);
+    assert_eq!(rig.status(step), 0x6700);
+    rig.assert_idle();
+    let mut rig = LongRig::new(254);
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 255]);
+    assert_eq!(rig.status(step), 0x6700);
+    rig.assert_idle();
+    // A second segment past the buffer, the Lc not yet seen.
+    let mut rig = LongRig::new(10);
+    let step = rig.envelope(0x00, &string[..4]);
+    assert_eq!(rig.status(step), 0x9000);
+    let step = rig.feed(&[0x00, 0xC2, 0, 0, 7]);
+    assert_eq!(rig.status(step), 0x6700);
+    // And the longest the buffer takes is taken.
+    let mut rig = LongRig::new(309);
+    let step = rig.envelope(0x00, &string[..255]);
+    assert_eq!(rig.status(step), 0x9000);
+}
+
+/// Another header in the middle is a new command; nothing of the string survives it, and GET RESPONSE does not
+/// reach the application.
+#[test]
+fn another_header_breaks_an_envelope_string_off() {
+    let string = extended(300, None);
+    for header in [[0x00, 0x20, 0, 0x80, 0], [0x00, 0xC3, 0, 0, 0]] {
+        let mut rig = LongRig::new(1024);
+        rig.envelope(0x00, &string[..255]);
+        assert_eq!(rig.feed(&header), CardStep::Header(header));
+        rig.step(CardEvent::Refuse(StatusWord(0x6D00)));
+        // The rest is taken as a string of its own, and its 5th byte is no `00`.
+        let step = rig.envelope(0x00, &string[255..]);
+        assert_eq!(rig.status(step), 0x6700);
+    }
+    // A command the application takes, not only one it refuses.
+    let mut rig = LongRig::new(1024);
+    rig.envelope(0x00, &string[..255]);
+    rig.feed(&[0x00, 0x20, 0, 0x80, 0]);
+    assert_eq!(
+        rig.step(CardEvent::Transfer(Transfer::Incoming)),
+        CardStep::Command { len: 4 }
+    );
+    // With response data, so that no status alone ends it.
+    rig.card
+        .step(
+            CardEvent::Respond,
+            &[1, 0x90, 0x00],
+            &mut rig.tx,
+            &mut rig.command,
+        )
+        .unwrap();
+    rig.assert_takes_a_new_string();
+    for header in [
+        get_response(0x00, 0),
+        [0xFF, 0, 0, 0, 0],
+        [0x00, 0x60, 0, 0, 0],
+    ] {
+        let mut rig = LongRig::new(1024);
+        rig.envelope(0x00, &string[..255]);
+        let step = rig.feed(&header);
+        rig.sent(step);
+        let step = rig.feed(&get_response(0x00, 0));
+        assert_eq!(rig.status(step), 0x6985, "{header:02X?}");
+    }
+    // A reset forgets the string too.
+    let mut rig = LongRig::new(1024);
+    rig.envelope(0x00, &string[..255]);
+    rig.card.reset();
+    let step = rig.envelope(0x00, &string[..255]);
+    assert_eq!(rig.status(step), 0x9000);
+}
+
+#[test]
+fn the_first_envelope_drops_held_data_and_the_command_ends_the_refusal() {
+    let string = extended(300, None);
+    let mut rig = LongRig::new(1024);
+    let step = rig.feed(&[0x00, 0xCB, 0x3F, 0xFF, 0]);
+    assert_eq!(step, CardStep::Header([0x00, 0xCB, 0x3F, 0xFF, 0]));
+    rig.step(CardEvent::Transfer(Transfer::Outgoing));
+    let step = rig
+        .card
+        .step(CardEvent::Respond, &[1, 0x90, 0x00], &mut rig.tx, &mut [])
+        .unwrap();
+    assert_eq!(rig.sent(step), [0x6C, 1]);
+    rig.envelope(0x00, &string[..255]);
+    assert_eq!(rig.card.held_len(), 0);
+    // Refused: the application has had no command since.
+    let step = rig.feed(&[0xFF, 0, 0, 0, 0]);
+    rig.sent(step);
+    let step = rig.feed(&get_response(0x00, 0));
+    assert_eq!(rig.status(step), 0x6985);
+    rig.envelope(0x00, &string[..255]);
+    rig.envelope(0x00, &string[255..]);
+    rig.step(CardEvent::Transfer(Transfer::Incoming));
+    rig.step(CardEvent::Respond);
+    let again = get_response(0x00, 4);
+    assert_eq!(rig.feed(&again), CardStep::Command { len: 5 });
+}
+
+#[test]
+fn an_enveloped_command_takes_null_and_refuse_and_errors_change_nothing() {
+    let string = extended(300, None);
+    let mut rig = LongRig::new(1024);
+    rig.envelope(0x00, &string[..255]);
+    let ack = rig.feed(&[0x00, 0xC2, 0, 0, 52]);
+    rig.sent(ack);
+    for &b in &string[255..306] {
+        rig.step(CardEvent::Character(b));
+    }
+    // A shorter buffer than before, then no room for the status or the ACK.
+    let last = CardEvent::Character(string[306]);
+    assert_eq!(
+        rig.card.step(last, &[], &mut rig.tx, &mut [0; 306]),
+        Err(CardError::CommandBufferTooSmall {
+            needed: 307,
+            available: 306
+        })
+    );
+    assert_eq!(
+        rig.step(last),
+        CardStep::Header([0x00, 0xDB, 0x3F, 0xFF, 0])
+    );
+    assert_eq!(
+        rig.card
+            .step(CardEvent::Character(0), &[], &mut rig.tx, &mut rig.command),
+        Err(CardError::UnexpectedCharacter(0))
+    );
+    assert_eq!(rig.step(CardEvent::Null), CardStep::Send { len: 1 });
+    assert_eq!(
+        rig.card.step(
+            CardEvent::Transfer(Transfer::IncomingThenOutgoing),
+            &[],
+            &mut rig.tx,
+            &mut [0; 308]
+        ),
+        Err(CardError::CommandBufferTooSmall {
+            needed: 309,
+            available: 308
+        })
+    );
+    let step = rig.step(CardEvent::Refuse(StatusWord(0x6D00)));
+    assert_eq!(rig.status(step), 0x6D00);
+    rig.assert_idle();
+    for &b in &[0x00, 0xC2, 0, 0] {
+        rig.step(CardEvent::Character(b));
+    }
+    assert_eq!(
+        rig.card
+            .step(CardEvent::Character(9), &[], &mut [], &mut rig.command),
+        Err(CardError::TxBufferTooSmall {
+            needed: 1,
+            available: 0
+        })
+    );
+    let step = rig.step(CardEvent::Character(9));
+    assert_eq!(rig.sent(step), [0xC2]);
+}
+
+/// ENVELOPE `C3` carries a BER-TLV data object (ISO/IEC 7816-4:2005 §7.6.2): the application's.
+#[test]
+fn an_envelope_c3_reaches_the_application_as_any_command() {
+    let mut rig = Rig::new();
+    let step = rig.header([0x00, 0xC3, 0, 0, 2], Transfer::Incoming);
+    assert_eq!(rig.sent(step), [0xC3]);
+    let step = rig.chars(&[0x53, 0x00]);
+    assert_eq!(rig.command_apdu(step), [0x00, 0xC3, 0, 0, 2, 0x53, 0x00]);
+}
+
+/// The driver's ENVELOPEs against the card: cases 3E.2 and 4E.2, with both GET RESPONSE rules.
+#[test]
+fn extended_commands_go_through_the_driver_by_envelope() {
+    for get_response_le in [GetResponseLe::Sw2, GetResponseLe::MinNeNx] {
+        let options = T0Options::DEFAULT.with_get_response_le(get_response_le);
+        let mut rig = Rig::new();
+        rig.command = vec![0; 2048];
+        let base = Command::new(0x00, 0xCB, 0x3F, 0xFF);
+        for nc in [256, 503, 508, 510, 1000] {
+            let data = pattern(nc);
+            let mut want = vec![0x00, 0xCB, 0x3F, 0xFF, 0x00];
+            want.extend(u16::try_from(nc).unwrap().to_be_bytes());
+            want.extend(&data);
+
+            let mut runs = 0;
+            let got = through_the_driver(
+                &mut rig,
+                base.with_data(&data),
+                options,
+                Transfer::Incoming,
+                &mut |c| {
+                    runs += 1;
+                    assert_eq!(c, want);
+                    apdu(&[], 0x6A80)
+                },
+            );
+            assert_eq!((got, runs), ((vec![], 0x6A80), 1), "{nc}");
+
+            want.extend([0, 0]);
+            for len in [0, 1, 256, 600] {
+                let value = pattern(len);
+                let mut runs = 0;
+                let got = through_the_driver(
+                    &mut rig,
+                    base.with_data(&data).with_le(65_536),
+                    options,
+                    Transfer::IncomingThenOutgoing,
+                    &mut |c| {
+                        runs += 1;
+                        assert_eq!(c, want);
+                        apdu(&value, 0x9000)
+                    },
+                );
+                assert_eq!((got, runs), ((value.clone(), 0x9000), 1), "{nc} {len}");
+            }
+        }
+    }
+}
+
+/// `exchange` with `Oversize::Envelope` builds its own ENVELOPE APDUs, the Le inside the string; the driver
+/// carries each, and the card takes the Le from the string.
+#[test]
+fn an_envelope_apdu_with_the_le_in_its_string_goes_through_the_driver() {
+    let string = {
+        let mut v = extended(300, Some([0x01, 0x00]));
+        v[1] = 0xCB;
+        v
+    };
+    let mut rig = Rig::new();
+    rig.command = vec![0; 1024];
+    let mut never = |c: &[u8]| -> Vec<u8> { panic!("{c:02X?}") };
+    let got = through_the_driver(
+        &mut rig,
+        Command::new(0x00, 0xC2, 0, 0).with_data(&string[..255]),
+        T0Options::DEFAULT,
+        Transfer::Incoming,
+        &mut never,
+    );
+    assert_eq!(got, (vec![], 0x9000));
+    let mut seen = Vec::new();
+    let got = through_the_driver(
+        &mut rig,
+        Command::new(0x00, 0xC2, 0, 0)
+            .with_data(&string[255..])
+            .with_le(256),
+        T0Options::DEFAULT,
+        Transfer::Incoming,
+        &mut |c| {
+            seen = c.to_vec();
+            apdu(&[7, 8], 0x9000)
+        },
+    );
+    assert_eq!(got, (vec![7, 8], 0x9000));
+    assert_eq!(seen, string);
+}
+
+/// `exchange` over a transport that is `T0Driver` against the card.
+struct Wire<'r> {
+    rig: &'r mut Rig,
+    caps: Capabilities,
+    app: &'r mut dyn FnMut(&[u8]) -> Vec<u8>,
+}
+
+impl Transmit for Wire<'_> {
+    type Error = core::convert::Infallible;
+
+    fn capabilities(&self) -> Capabilities {
+        self.caps
+    }
+
+    fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
+        let (apdu, _) = Command::parse(command).unwrap();
+        let (mut data, sw) = through_the_driver(
+            self.rig,
+            apdu,
+            T0Options::DEFAULT,
+            Transfer::Incoming,
+            self.app,
+        );
+        data.extend(sw.to_be_bytes());
+        response[..data.len()].copy_from_slice(&data);
+        Ok(data.len())
+    }
+}
+
+/// Both hosts of this crate around Nc = 255k - 7, where `7 + Nc` ends a full segment: `T0Driver`, which leaves
+/// the Le out of the string, and `exchange` under `Oversize::Envelope`, which puts it in. The application gets the
+/// whole command, once.
+#[test]
+fn both_hosts_at_the_segment_boundary_run_the_command_once_and_whole() {
+    for nc in [502, 503, 504, 757, 758, 759] {
+        let data = pattern(nc);
+        let mut string = vec![0x00, 0xDB, 0x3F, 0xFF, 0x00];
+        string.extend(u16::try_from(nc).unwrap().to_be_bytes());
+        string.extend(&data);
+        let base = Command::new(0x00, 0xDB, 0x3F, 0xFF).with_data(&data);
+
+        // The driver.
+        let mut rig = Rig::new();
+        rig.command = vec![0; 1024];
+        let mut seen = Vec::new();
+        let got = through_the_driver(
+            &mut rig,
+            base,
+            T0Options::DEFAULT,
+            Transfer::Incoming,
+            &mut |c| {
+                seen.push(c.to_vec());
+                apdu(&[], 0x9000)
+            },
+        );
+        assert_eq!(got, (vec![], 0x9000), "{nc}");
+        assert_eq!(seen, [string.clone()], "{nc}");
+
+        // `exchange`, with no Le, a short one and one that needs the extended form.
+        let short = Capabilities::SHORT_APDU;
+        for (le, caps) in [
+            (None, short),
+            (Some(256), short),
+            (Some(512), short.with_extended(true)),
+        ] {
+            let mut command = base;
+            command.le = le;
+            let mut want = string.clone();
+            if let Some(le) = le {
+                want.extend(u16::try_from(le).unwrap().to_be_bytes());
+            }
+            let value: &[u8] = if le.is_some() { &[7, 8] } else { &[] };
+            let mut rig = Rig::new();
+            rig.command = vec![0; 1024];
+            let mut seen = Vec::new();
+            let mut app = |c: &[u8]| {
+                seen.push(c.to_vec());
+                apdu(value, 0x9000)
+            };
+            let mut wire = Wire {
+                rig: &mut rig,
+                caps,
+                app: &mut app,
+            };
+            let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 16]);
+            let buffers = Buffers {
+                command: &mut tx,
+                response: &mut rx,
+            };
+            let policy = Policy::DEFAULT.with_oversize(Oversize::Envelope);
+            let r = exchange(&mut wire, &command, &policy, buffers, &mut out).unwrap();
+            assert_eq!((r.data, r.status.0), (value, 0x9000), "{nc} {le:?}");
+            assert_eq!(seen, [want], "{nc} {le:?}");
+        }
+    }
+}
+
+/// An application that answers an enveloped command `6Cxx` while its Le is not the 4 bytes there are, and the
+/// strings it was given. `stubborn` answers `6Cxx` whatever the Le.
+fn wants_le_4(seen: &mut Vec<Vec<u8>>, stubborn: bool) -> impl FnMut(&[u8]) -> Vec<u8> {
+    move |c: &[u8]| {
+        seen.push(c.to_vec());
+        if stubborn || !c.ends_with(&[0, 4]) {
+            apdu(&[], 0x6C04)
+        } else {
+            apdu(&[1, 2, 3, 4], 0x9000)
+        }
+    }
+}
+
+/// `exchange` with `Oversize::Envelope` against an application that answers `6Cxx`: the card has forgotten the
+/// string by then, so the whole of it goes again with `Le = SW2` (ISO/IEC 7816-4:2005 §5.1.3, "the same
+/// command"). Re-sending the last segment alone was read as a new string and answered `9000` for Nc = 503.
+#[test]
+fn a_6cxx_to_an_enveloped_command_sends_the_whole_string_again() {
+    for (nc, le) in [(300, 256), (503, 256), (600, 512)] {
+        for (wrong_le, stubborn) in [
+            (WrongLe::Resend, false),
+            (WrongLe::Resend, true),
+            (WrongLe::Report, false),
+        ] {
+            let data = pattern(nc);
+            let command = Command::new(0x00, 0xDB, 0x3F, 0xFF)
+                .with_data(&data)
+                .with_le(le);
+            let string = |le: u32| {
+                let mut v = vec![0x00, 0xDB, 0x3F, 0xFF, 0x00];
+                v.extend(u16::try_from(nc).unwrap().to_be_bytes());
+                v.extend(&data);
+                v.extend(u16::try_from(le).unwrap().to_be_bytes());
+                v
+            };
+            let mut rig = Rig::new();
+            rig.command = vec![0; 1024];
+            let mut seen = Vec::new();
+            let mut app = wants_le_4(&mut seen, stubborn);
+            let mut wire = Wire {
+                rig: &mut rig,
+                caps: Capabilities::SHORT_APDU.with_extended(le > 256),
+                app: &mut app,
+            };
+            let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 16]);
+            let buffers = Buffers {
+                command: &mut tx,
+                response: &mut rx,
+            };
+            let policy = Policy {
+                wrong_le,
+                ..Policy::DEFAULT.with_oversize(Oversize::Envelope)
+            };
+            let result = exchange(&mut wire, &command, &policy, buffers, &mut out)
+                .map(|r| (r.data.to_vec(), r.status.0));
+            drop(app);
+            let case = format!("{nc} {wrong_le:?} {stubborn}");
+            match (wrong_le, stubborn) {
+                (WrongLe::Report, _) => {
+                    assert_eq!(result, Ok((vec![], 0x6C04)), "{case}");
+                    assert_eq!(seen, [string(le)], "{case}");
+                }
+                (_, false) => {
+                    assert_eq!(result, Ok((vec![1, 2, 3, 4], 0x9000)), "{case}");
+                    assert_eq!(seen, [string(le), string(4)], "{case}");
+                }
+                (_, true) => {
+                    assert_eq!(result, Err(Error::RepeatedWrongLe { sw2: 4 }), "{case}");
+                    assert_eq!(seen, [string(le), string(4)], "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// `T0Driver` carries one APDU and sends no ENVELOPE twice: the `6Cxx` is the response (ISO/IEC 7816-3:2006
+/// §12.2.8 case 4E.1 a, to which 4E.2 continues).
+#[test]
+fn the_driver_returns_a_6cxx_to_an_enveloped_command_unsent() {
+    for nc in [300, 503] {
+        let data = pattern(nc);
+        let mut rig = Rig::new();
+        rig.command = vec![0; 1024];
+        let mut seen = Vec::new();
+        let got = through_the_driver(
+            &mut rig,
+            Command::new(0x00, 0xDB, 0x3F, 0xFF)
+                .with_data(&data)
+                .with_le(256),
+            T0Options::DEFAULT,
+            Transfer::IncomingThenOutgoing,
+            &mut wants_le_4(&mut seen, false),
+        );
+        assert_eq!((got, seen.len()), ((vec![], 0x6C04), 1), "{nc}");
+    }
+}
+
+/// A card whose buffer cannot take the command answers the first ENVELOPE, and the driver returns that.
+#[test]
+fn a_card_without_room_ends_the_drivers_envelopes_at_the_first() {
     let data = pattern(300);
     let mut rig = Rig::new();
     let got = through_the_driver(
@@ -820,10 +1495,7 @@ fn an_envelope_reaches_the_application_as_any_command() {
         Command::new(0x00, 0xDB, 0x3F, 0xFF).with_data(&data),
         T0Options::DEFAULT,
         Transfer::Incoming,
-        &mut |c| {
-            assert_eq!(c[..2], [0x00, 0xC2]);
-            apdu(&[], 0x6D00)
-        },
+        &mut |c| panic!("{c:02X?}"),
     );
-    assert_eq!(got, (vec![], 0x6D00));
+    assert_eq!(got, (vec![], 0x6700));
 }

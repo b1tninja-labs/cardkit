@@ -23,6 +23,42 @@
 //! The Le of a case 4S command never reaches the card (§12.2.5 cuts it off), so the card supplies `00`: it takes
 //! up to 256 response bytes from the application and lets GET RESPONSE choose how many go out.
 //!
+//! # ENVELOPE
+//!
+//! A command with an extended length field and more than 255 data bytes reaches a T=0 card cut into the data
+//! fields of ENVELOPE command TPDUs, INS `C2` (§12.2.7 case 3E.2, §12.2.8 case 4E.2), which is what
+//! [`T0Driver`](crate::t0_driver::T0Driver) sends. The card collects the string itself in the `command` buffer:
+//! it acknowledges each TPDU without asking the application, answers `9000` while the string is not whole, and
+//! hands over the command APDU the string holds, in its extended form. The application never sees the ENVELOPE.
+//! ENVELOPE INS `C3` (a BER-TLV data object, ISO/IEC 7816-4:2005 §7.6.2) is not collected and reaches the
+//! application like any other command.
+//!
+//! **Where the string ends.** §12.2.7 says that "the absence of data bytes means end of data string" without
+//! saying whether that is a command to send, and `T0Driver` sends none. So the card goes by the extended Lc at
+//! the start of the string (§12.1.3): it is whole at `7 + Nc` bytes (case 3E, or a case 4E command cut off
+//! before its Le, as `T0Driver` sends it) or at `9 + Nc` (the two byte Le is in the string, as
+//! [`exchange`](crate::exchange) sends it under `Oversize::Envelope`). A host that puts the Le in the string must
+//! not end a segment at `7 + Nc`, where the two cannot be told apart; `exchange` never does. A string that has the Le is handed over
+//! as it is. One that has none does not say whether a response is expected, so the card stops with
+//! [`CardStep::Header`] (`CLA INS P1 P2` of the command in the string, then `00`): [`Transfer::Incoming`] hands
+//! over the `7 + Nc` bytes, the other two append the Le `0000` (Ne 65 536) as case 4S gets `00`, and
+//! [`CardEvent::Refuse`] ends it.
+//!
+//! **What is answered otherwise.** An ENVELOPE that breaks the string off ends it: nothing of it is handed over.
+//!
+//! | The ENVELOPE TPDU | Status |
+//! |---|---|
+//! | P1 P2 not `0000` | `6A86` |
+//! | a CLA other than the string's | `6985` |
+//! | `P3 = 00` (end of data before the APDU is whole) | `6700` |
+//! | the string's 5th byte is not `00`, its Lc is `0000`, or it runs past `9 + Nc` | `6700` |
+//! | `command` cannot hold the segment, or `9 + Nc` bytes | `6700` |
+//!
+//! Any other header also ends the string and is a new command; a GET RESPONSE there gets `6985`, as after
+//! dropped response data (below).
+//!
+//! The response goes out as that of a case 3 or case 4 command: the CLA for GET RESPONSE is the ENVELOPE's.
+//!
 //! # What becomes of the response APDU
 //!
 //! * No data: `SW1 SW2` alone. After `IncomingThenOutgoing` a `9000` also leaves the card ready for the GET
@@ -55,18 +91,21 @@
 //!
 //! # Not built
 //!
-//! * Extended lengths through ENVELOPE (§12.2.7, §12.2.8): see the roadmap. An ENVELOPE is handed to the
-//!   application like any other command.
+//! * An extended Le without command data beyond 256 (case 2E, §12.2.6), and an ENVELOPE string holding a
+//!   short or a case 2E command: no host of this crate sends one.
+//! * A string with its Le from a host that cuts it exactly before the Le: it is whole without it.
+//! * The command chaining bit on the ENVELOPE TPDUs of the last command of a chain (§12.2.1, second rule): a CLA
+//!   that changes within a string is refused.
 //! * The one-byte ACK `INS xor FF` (§10.3.3): the card always acknowledges all the data with `INS`.
 //! * Character-level duties (parity error signal and repetition, §7.3; guard time; the card's waiting time,
 //!   §10.2): the caller's. [`CardEvent::Null`] sends the NULL byte that asks for more time.
 //! * PPS: a first byte `FF` is read as the invalid CLA it is under T=0.
 //!
-//! Source for every rule: ISO/IEC 7816-3:2006 §10.3 and §12.2.
+//! Source for every rule: ISO/IEC 7816-3:2006 §10.3, §12.1.3 and §12.2.
 
 use core::fmt;
 
-use apdu_core::{GET_RESPONSE_INS, StatusWord};
+use apdu_core::{ENVELOPE_INS_APDU, GET_RESPONSE_INS, StatusWord};
 
 use crate::t0::{HEADER_LEN, NULL_BYTE};
 
@@ -75,9 +114,10 @@ use crate::t0::{HEADER_LEN, NULL_BYTE};
 /// Source: ISO/IEC 7816-3:2006 §10.3.2, §10.3.3.
 pub const TX_LEN: usize = 259;
 
-/// The longest command APDU the card hands over: header, Lc, 255 data bytes, Le.
+/// The longest command APDU with short length fields: header, Lc, 255 data bytes, Le. A command that comes by
+/// ENVELOPE is longer: `command` must hold `9 + Nc` bytes to take one (header, three byte Lc, data, two byte Le).
 ///
-/// Source: ISO/IEC 7816-3:2006 §12.1.3 (case 4S).
+/// Source: ISO/IEC 7816-3:2006 §12.1.3 (cases 4S and 4E).
 pub const MAX_COMMAND_LEN: usize = 261;
 
 /// `6E 00`: the answer to the CLA `FF`, which §10.3.2 makes invalid.
@@ -92,10 +132,15 @@ const INS_NOT_SUPPORTED: StatusWord = StatusWord(0x6D00);
 ///
 /// Source: ISO/IEC 7816-4:2005 §7.6.1, Table 81 (`0000`; `6A86` among its status words), §5.1.3, Table 6.
 const INCORRECT_P1_P2: StatusWord = StatusWord(0x6A86);
-/// `69 85`: the answer to GET RESPONSE after held bytes were dropped.
+/// `69 85`: the answer to GET RESPONSE after held bytes were dropped or an ENVELOPE string was broken off, and to
+/// an ENVELOPE of another CLA than the string's.
 ///
 /// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 6 (conditions of use not satisfied). Its use here is this crate's.
 const CONDITIONS_NOT_SATISFIED: StatusWord = StatusWord(0x6985);
+/// `67 00`: the answer to an ENVELOPE whose string is not a command APDU the card can take.
+///
+/// Source: ISO/IEC 7816-4:2005 §5.1.3, Table 6 (wrong length). Its use here is this crate's.
+const WRONG_LENGTH: StatusWord = StatusWord(0x6700);
 
 /// Which way the data bytes of a command go. See the [module documentation](self).
 ///
@@ -134,7 +179,9 @@ pub enum CardEvent {
 pub enum CardStep {
     /// Wait for the next character.
     Receive,
-    /// A command header arrived: answer [`CardEvent::Transfer`] or [`CardEvent::Refuse`].
+    /// A command header arrived: answer [`CardEvent::Transfer`] or [`CardEvent::Refuse`]. After an ENVELOPE
+    /// string without an Le field it is the header of the command in the string, and the fifth byte is `00`
+    /// and stands for nothing. See the [module documentation](self).
     Header([u8; HEADER_LEN]),
     /// A complete command APDU is in `command[..len]`. Process it and report [`CardEvent::Respond`].
     Command {
@@ -158,7 +205,8 @@ pub enum CardError {
     /// [`CardEvent::Respond`] with no command being processed, or [`CardEvent::Null`] with neither a header nor
     /// a command waiting.
     NoCommand,
-    /// `command` cannot hold the command APDU ([`MAX_COMMAND_LEN`] always does).
+    /// `command` cannot hold the command APDU ([`MAX_COMMAND_LEN`] always does for one with short fields). An
+    /// ENVELOPE that does not fit gets `6700` instead, unless `command` has shrunk during the string.
     CommandBufferTooSmall {
         /// Bytes needed.
         needed: usize,
@@ -213,6 +261,18 @@ enum Phase {
     Data { got: usize, with_le: bool },
     /// The caller has the command; `case_4` when it had data and may return data.
     Executing { outgoing: bool, case_4: bool },
+    /// The ACK of an ENVELOPE is out: `got` of its `P3` bytes are in the command buffer.
+    Segment { got: usize },
+    /// The ENVELOPE string is whole, `len` bytes without an Le: the caller is to say how it moves its data.
+    ClassifyString { len: usize },
+}
+
+/// The ENVELOPE string being collected at the start of the command buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Envelope {
+    cla: u8,
+    /// Bytes of the whole segments so far.
+    len: usize,
 }
 
 /// Which header may fetch the held data.
@@ -239,8 +299,9 @@ pub struct T0Card {
     phase: Phase,
     header: [u8; HEADER_LEN],
     held: Option<Held>,
-    /// Held bytes were dropped unfetched and the application has had no command since.
+    /// Held bytes were dropped unfetched, or a string broken off, and the application has had no command since.
     dropped: bool,
+    envelope: Option<Envelope>,
 }
 
 impl Default for T0Card {
@@ -258,10 +319,12 @@ impl T0Card {
             header: [0; HEADER_LEN],
             held: None,
             dropped: false,
+            envelope: None,
         }
     }
 
-    /// Returns to the state after a card reset: any command and any held data are dropped.
+    /// Returns to the state after a card reset: any command, any ENVELOPE string and any held data
+    /// are dropped.
     pub const fn reset(&mut self) {
         *self = Self::new();
     }
@@ -280,8 +343,9 @@ impl T0Card {
     /// `response` is the response APDU, data then `SW1 SW2`. It is read on [`CardEvent::Respond`] and, while
     /// [`held_len`](Self::held_len) is not 0, on later characters, so it must stay the same until the next
     /// [`CardStep::Header`] or [`CardStep::Command`]. `tx` receives the bytes to send ([`TX_LEN`]) and
-    /// `command` the command APDU ([`MAX_COMMAND_LEN`]); `command` must be the same buffer for the whole of a
-    /// command.
+    /// `command` the command APDU ([`MAX_COMMAND_LEN`], or `9 + Nc` for a command of `Nc` data bytes that comes
+    /// by ENVELOPE); `command` must be the same buffer, left alone, for the whole of a command and of an
+    /// ENVELOPE string, which spans several TPDUs.
     ///
     /// # Errors
     ///
@@ -297,18 +361,18 @@ impl T0Card {
             CardEvent::Character(byte) => match self.phase {
                 Phase::Header(got) => self.on_header(got, byte, response, tx, command),
                 Phase::Data { got, with_le } => self.on_data(got, with_le, byte, command),
-                Phase::Classify | Phase::Executing { .. } => {
+                Phase::Segment { got } => self.on_segment(got, byte, tx, command),
+                Phase::Classify | Phase::ClassifyString { .. } | Phase::Executing { .. } => {
                     Err(CardError::UnexpectedCharacter(byte))
                 }
             },
-            CardEvent::Transfer(transfer) => {
-                if self.phase != Phase::Classify {
-                    return Err(CardError::NoHeader);
-                }
-                self.transfer(transfer, tx, command)
-            }
+            CardEvent::Transfer(transfer) => match self.phase {
+                Phase::Classify => self.transfer(transfer, tx, command),
+                Phase::ClassifyString { len } => self.transfer_string(len, transfer, command),
+                _ => Err(CardError::NoHeader),
+            },
             CardEvent::Refuse(sw) => {
-                if self.phase != Phase::Classify {
+                if !matches!(self.phase, Phase::Classify | Phase::ClassifyString { .. }) {
                     return Err(CardError::NoHeader);
                 }
                 self.status(sw, tx)
@@ -320,7 +384,10 @@ impl T0Card {
                 self.respond(outgoing, case_4, response, tx)
             }
             CardEvent::Null => {
-                if !matches!(self.phase, Phase::Classify | Phase::Executing { .. }) {
+                if !matches!(
+                    self.phase,
+                    Phase::Classify | Phase::ClassifyString { .. } | Phase::Executing { .. }
+                ) {
                     return Err(CardError::NoCommand);
                 }
                 room(tx, 1)?[0] = NULL_BYTE;
@@ -330,7 +397,7 @@ impl T0Card {
     }
 
     /// Source: ISO/IEC 7816-3:2006 §10.3.2 (the header; CLA `FF`, INS `6X` and `9X` invalid), §12.2.5 (GET
-    /// RESPONSE).
+    /// RESPONSE), §12.2.7 (ENVELOPE).
     fn on_header(
         &mut self,
         got: usize,
@@ -364,8 +431,12 @@ impl T0Card {
                 return Ok(step);
             }
         }
-        // Any other header gives up what is held. The application may still count the lost bytes as delivered.
-        let dropped = self.dropped || self.held_len() > 0;
+        // Any other header gives up what is held, and all but the next segment of an ENVELOPE string. The
+        // application may still count the lost bytes as delivered.
+        let broken = self
+            .envelope
+            .is_some_and(|e| (ins, cla, p1, p2) != (ENVELOPE_INS_APDU, e.cla, 0, 0));
+        let dropped = self.dropped || self.held_len() > 0 || broken;
         if cla == 0xFF || matches!(ins >> 4, 0x6 | 0x9) {
             let sw = if cla == 0xFF {
                 CLA_NOT_SUPPORTED
@@ -381,6 +452,9 @@ impl T0Card {
             self.dropped = true;
             return Ok(step);
         }
+        if ins == ENVELOPE_INS_APDU {
+            return self.on_envelope(header, dropped, tx, command.len());
+        }
         if ins == GET_RESPONSE_INS && command.len() < HEADER_LEN {
             return Err(CardError::CommandBufferTooSmall {
                 needed: HEADER_LEN,
@@ -390,11 +464,119 @@ impl T0Card {
         self.header = header;
         self.held = None;
         self.dropped = dropped;
+        self.envelope = None;
         self.phase = Phase::Classify;
         if ins == GET_RESPONSE_INS {
             return self.transfer(Transfer::Outgoing, tx, command);
         }
         Ok(CardStep::Header([cla, ins, p1, p2, p3]))
+    }
+
+    /// The header of an ENVELOPE TPDU: the ACK, or a status that ends the string. Source: ISO/IEC 7816-3:2006
+    /// §12.2.7, §10.3.3 (a status in place of the ACK); ISO/IEC 7816-4:2005 §7.6.2 (P1 P2 `0000`).
+    fn on_envelope(
+        &mut self,
+        header: [u8; HEADER_LEN],
+        dropped: bool,
+        tx: &mut [u8],
+        available: usize,
+    ) -> Result<CardStep, CardError> {
+        let [cla, ins, p1, p2, p3] = header;
+        let so_far = self.envelope.map_or(0, |e| e.len);
+        let refused = if (p1, p2) != (0, 0) {
+            Some(INCORRECT_P1_P2)
+        } else if self.envelope.is_some_and(|e| e.cla != cla) {
+            Some(CONDITIONS_NOT_SATISFIED)
+        } else if p3 == 0 || so_far + usize::from(p3) > available {
+            Some(WRONG_LENGTH)
+        } else {
+            None
+        };
+        if let Some(sw) = refused {
+            let step = self.status(sw, tx)?;
+            self.dropped = dropped;
+            return Ok(step);
+        }
+        room(tx, 1)?[0] = ins;
+        self.header = header;
+        self.held = None;
+        self.dropped = dropped;
+        self.envelope = Some(Envelope { cla, len: so_far });
+        self.phase = Phase::Segment { got: 0 };
+        Ok(CardStep::Send { len: 1 })
+    }
+
+    /// A data byte of an ENVELOPE; after the last one of its TPDU the string is judged. Source: ISO/IEC
+    /// 7816-3:2006 §12.2.7, §12.2.8, §12.1.3 (the extended Lc and Le).
+    fn on_segment(
+        &mut self,
+        got: usize,
+        byte: u8,
+        tx: &mut [u8],
+        command: &mut [u8],
+    ) -> Result<CardStep, CardError> {
+        // `on_envelope` set it before the phase.
+        let Some(Envelope { cla, len }) = self.envelope else {
+            return Err(CardError::UnexpectedCharacter(byte));
+        };
+        let total = len + usize::from(self.header[4]);
+        let available = command.len();
+        let string = command
+            .get_mut(..total)
+            .ok_or(CardError::CommandBufferTooSmall {
+                needed: total,
+                available,
+            })?;
+        string[len + got] = byte;
+        if len + got + 1 < total {
+            self.phase = Phase::Segment { got: got + 1 };
+            return Ok(CardStep::Receive);
+        }
+        match judge(string, available) {
+            Judged::Wrong => self.status(WRONG_LENGTH, tx),
+            Judged::More => {
+                let step = send_status(StatusWord::SUCCESS, tx)?;
+                self.envelope = Some(Envelope { cla, len: total });
+                self.phase = Phase::Header(0);
+                Ok(step)
+            }
+            Judged::Whole { with_le: true } => Ok(self.hand_over(total, true)),
+            Judged::Whole { with_le: false } => {
+                let header = [string[0], string[1], string[2], string[3], 0];
+                self.envelope = None;
+                self.phase = Phase::ClassifyString { len: total };
+                Ok(CardStep::Header(header))
+            }
+        }
+    }
+
+    /// The caller's answer for a string without an Le. Source: ISO/IEC 7816-3:2006 §12.2.8 (case 4E.2: the Le is
+    /// cut off), §12.1.3 (`0000` is Ne 65 536).
+    fn transfer_string(
+        &mut self,
+        len: usize,
+        transfer: Transfer,
+        command: &mut [u8],
+    ) -> Result<CardStep, CardError> {
+        let case_4 = transfer != Transfer::Incoming;
+        let needed = if case_4 { len + 2 } else { len };
+        let available = command.len();
+        let apdu = command
+            .get_mut(..needed)
+            .ok_or(CardError::CommandBufferTooSmall { needed, available })?;
+        apdu[len..].fill(0x00);
+        Ok(self.hand_over(needed, case_4))
+    }
+
+    /// The command from an ENVELOPE string goes to the caller.
+    fn hand_over(&mut self, len: usize, case_4: bool) -> CardStep {
+        self.envelope = None;
+        self.dropped = false;
+        self.phase = Phase::Executing {
+            outgoing: false,
+            case_4,
+        };
+        CardStep::Command { len }
     }
 
     /// Source: ISO/IEC 7816-3:2006 §10.3.3 (ACK `INS`: all the data bytes follow), §12.2.2 to §12.2.5 (the
@@ -568,8 +750,40 @@ impl T0Card {
         check_status(sw)?;
         let step = send_status(sw, tx)?;
         self.held = None;
+        self.envelope = None;
         self.phase = Phase::Header(0);
         Ok(step)
+    }
+}
+
+/// What an ENVELOPE string is after a segment.
+enum Judged {
+    /// Not whole.
+    More,
+    /// A whole command APDU, with or without its Le.
+    Whole { with_le: bool },
+    /// No command APDU the card can take.
+    Wrong,
+}
+
+/// Judges a string by its extended Lc; `available` is the command buffer, which must hold `9 + Nc`. Source:
+/// ISO/IEC 7816-3:2006 §12.1.3 (cases 3E and 4E: `00`, two bytes Lc, the data, and in 4E two bytes Le).
+fn judge(string: &[u8], available: usize) -> Judged {
+    match *string {
+        [_, _, _, _, zero, ..] if zero != 0 => Judged::Wrong,
+        [_, _, _, _, _, high, low, ..] => {
+            let nc = usize::from(u16::from_be_bytes([high, low]));
+            if nc == 0 || nc + 9 > available || string.len() > nc + 9 {
+                Judged::Wrong
+            } else if string.len() == nc + 7 {
+                Judged::Whole { with_le: false }
+            } else if string.len() == nc + 9 {
+                Judged::Whole { with_le: true }
+            } else {
+                Judged::More
+            }
+        }
+        _ => Judged::More,
     }
 }
 

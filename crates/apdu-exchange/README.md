@@ -35,8 +35,8 @@ and PIV meaning belongs to `piv-model` and `piv-applet`. It does not depend on e
 - T=0 card side, in the module `t0_card` (`apdu_exchange::t0_card`): `T0Card` (`new`, `step`, `reset`, `held_len`), `CardEvent`
   (`Character`, `Transfer`, `Refuse`, `Respond`, `Null`), `CardStep` (`Receive`, `Header`, `Command`, `Send`), `Transfer` (`Incoming`,
   `IncomingThenOutgoing`, `Outgoing`), `CardError`, `TX_LEN`, `MAX_COMMAND_LEN`. After each header the application says which way the
-  data goes; the card then hands over a command APDU and maps the response APDU onto `61xx`, GET RESPONSE and `6Cxx`. Short cases
-  only. Sans-IO, no allocation.
+  data goes; the card then hands over a command APDU and maps the response APDU onto `61xx`, GET RESPONSE and `6Cxx`. Short cases,
+  and extended commands that come by ENVELOPE (`command` must then hold `9 + Nc` bytes). Sans-IO, no allocation.
 - PPS, in the module `pps`: `PpsExchange` (`new`, `for_atr`, `step`), `PpsEvent`, `PpsStep` (`Send`, `Receive`, `Proceed`, `Deactivate`), `PpsFailure`, `PpsExchangeError`, `pps_waiting_time`, `PPS_WAITING_TIME_ETU`. The frame type is `apdu_core::Pps`.
 - PPS, card side, in the module `pps_card`: `PpsCard` (`new`, `step`), `PpsCardEvent`, `PpsCardStep` (`Receive`, `Send`, `NotPps`, `Mute`), `PpsRefusal`, `PpsCardError`.
 - Warm reset, in the module `reset`: `warm_reset_allowed`, `judge_reset_answer`, `ResetAnswer`, `RESET_LOW_CYCLES`, `RESET_IO_HIGH_CYCLES`, `RESET_ANSWER_MAX_CYCLES`, `WARM_RESET_MIN_CYCLES_AFTER_T0`.
@@ -117,9 +117,10 @@ assert_eq!(reply.data, [1, 2]);
   this as the interface device's mapping of an extended APDU onto T=0 and ISO/IEC 7816-4:2005 §7.6.2 defines the
   command; neither says a host may do it one level up, so it is a choice of the caller. Every segment but the last
   must answer `9000`, a first `6D00` (not supported) and any other status stops the exchange and is returned, and the
-  last ENVELOPE carries the command's Le, with `61xx` and `6Cxx` handled as for any command. `Chaining::Never`
+  last ENVELOPE carries the command's Le, with `61xx` handled as for any command; after a `6Cxx` the whole string is
+  sent again with Le = SW2. `Chaining::Never`
   forbids it too. What the standard leaves to this crate: CLA is the command's own on every ENVELOPE, P1-P2 are
-  `00`, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
+  `00`, no segment ends exactly before the Le in the string, no empty ENVELOPE ends the string, and the Le on the last ENVELOPE equals the Le inside the encapsulated
   APDU (a card that wants the data fetched by GET RESPONSE after a `9000`, 7816-3 §12.2.8 case 4E.1 b, is not served).
   A BER-TLV object (INS `C3`) goes as one `apdu_core::envelope` command through `exchange`, chained when it is long.
   Not built: ENVELOPE for secure messaging (7816-4 Annex B.5).
@@ -243,8 +244,8 @@ outside the repository and checked with `diff`. `M21` was not used. `M38` to `M6
 | M61 | an empty I-block inside a chain is refused | `t1_engine::an_empty_i_block_may_sit_inside_a_chain` |
 | M62 | ENVELOPE segments are 254 bytes, not 255 | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `the_last_envelope_carries_the_le_and_its_response_is_the_response`, `a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, and four more |
 | M63 | the ENVELOPE instruction is `C3` | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and eight more |
-| M64 | the encapsulated APDU leaves its Le out | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
-| M65 | the Le is put on every ENVELOPE, not only the last | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le` |
+| M64 | the encapsulated APDU leaves its Le out | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_sends_the_whole_string_again_with_le_sw2` |
+| M65 | the Le is put on every ENVELOPE, not only the last | `traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response`, `the_envelope_segments_are_the_extended_encoding_of_the_command`, `a_6cxx_after_the_last_envelope_sends_the_whole_string_again_with_le_sw2` |
 | M66 | a middle ENVELOPE that does not answer `9000` does not stop the exchange | `traffic::a_first_6d00_means_no_envelope_support_and_is_returned_unchanged`, `an_envelope_that_does_not_answer_9000_ends_the_exchange` |
 | M67 | `Oversize::Envelope` chains | `traffic::a_300_byte_command_goes_in_two_envelopes_of_255_and_52_bytes` and nine more |
 | M68 | `Chaining::Never` is ignored by the ENVELOPE split | `traffic::chaining_never_forbids_the_envelope_split_too_and_sends_nothing` |
@@ -652,3 +653,61 @@ mutation compiled.
 | M575 | a reserved `TA1` read as the defaults | `pps_card::a_reserved_ta1_acknowledges_no_pps1` |
 | M576 | the exchange stays open after the response | `pps_card::a_short_transmit_buffer_is_refused_and_the_last_character_can_be_given_again` |
 | M577 | `PPS1` never echoed | `e2e::a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow` |
+
+### ENVELOPE on the T=0 card side
+
+`M500` to `M525`, applied once each to `src/t0_card.rs` by a script that checked the edited text occurs once, the tests
+`t0_card` and `fuzz` of this crate and `e2e` of `piv-applet` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M500 | ENVELOPE is handed to the application like any command | `t0_card::an_envelope_string_is_collected_and_the_command_in_it_is_handed_over` and others, `e2e::extended_commands_reach_the_applet_over_a_t0_reader_by_envelope`, `fuzz` |
+| M501 | each segment restarts the string | the same, and `fuzz` |
+| M502 | a string not yet whole is answered `6100` | the collecting test and others, the `e2e` test |
+| M503 | a string of `7 + Nc` bytes is not taken as whole | the collecting test and others, the `e2e` test |
+| M504 | a string of `9 + Nc` bytes is not taken as whole | `t0_card::the_le_of_an_enveloped_command_is_the_strings_or_the_cards` and another |
+| M505 | the 5th byte of the string is not checked | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten`, `another_header_breaks_an_envelope_string_off` |
+| M506 | an Lc of `0000` is accepted | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten` |
+| M507 | a string past `9 + Nc` is not refused | the same |
+| M508 | the buffer is not checked against `9 + Nc` | `t0_card::an_envelope_that_does_not_fit_the_command_buffer_gets_6700` |
+| M509 | no room check before the ACK | the same |
+| M510 | an empty ENVELOPE is acknowledged | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten`, `fuzz` |
+| M511 | P1 P2 of ENVELOPE not checked | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten` |
+| M512 | a segment of another CLA continues the string | the same |
+| M513 | another header keeps the string (survived until the test answered it with response data) | `t0_card::another_header_breaks_an_envelope_string_off` |
+| M514 | a broken-off string is not recorded as a drop | the same |
+| M515 | the Le `0000` is not appended | `t0_card::the_le_of_an_enveloped_command_is_the_strings_or_the_cards` and others, the `e2e` test |
+| M516 | `Outgoing` for a string appends no Le | `t0_card::the_le_of_an_enveloped_command_is_the_strings_or_the_cards` |
+| M517 | the appended Le bytes are not cleared | the same, the `e2e` test |
+| M518 | an enveloped command does not end the refusal of GET RESPONSE | `t0_card::the_first_envelope_drops_held_data_and_the_command_ends_the_refusal` |
+| M519 | no GET RESPONSE is awaited after an enveloped case 4 command | `t0_card::the_response_of_an_enveloped_command_waits_for_get_response` and another |
+| M520 | a status that ends the string keeps it (survived until the test began a new string after it) | `t0_card::an_envelope_that_cannot_be_a_command_is_refused_and_forgotten` |
+| M521 | a shrunken buffer panics instead of an error | `t0_card::an_enveloped_command_takes_null_and_refuse_and_errors_change_nothing`, `fuzz` |
+| M522 | the first ENVELOPE keeps the held data | `t0_card::the_first_envelope_drops_held_data_and_the_command_ends_the_refusal` |
+| M523 | the header of the string says `P3 = 01` | the collecting test and another |
+| M524 | no NULL while a string waits for its direction | `t0_card::an_enveloped_command_takes_null_and_refuse_and_errors_change_nothing` |
+| M525 | `C3` is collected too | `t0_card::an_envelope_c3_reaches_the_application_as_any_command` and another |
+
+`M526` to `M528`, applied once each to `src/exchange.rs` by a script that checked the edited text occurs once, `cargo test -p
+apdu-exchange` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M526 | a segment may end exactly before the Le | `traffic::no_envelope_segment_ends_exactly_before_the_le`, `t0_card::both_hosts_at_the_segment_boundary_run_the_command_once_and_whole` |
+| M527 | the last segment is lengthened without an Le too | `traffic::no_envelope_segment_ends_exactly_before_the_le` |
+| M528 | the last segment is lengthened when it holds 1 byte, not 2 | the two tests of `M526` |
+
+`M529` to `M535`, applied once each to `src/exchange.rs` or (`M535`) `src/t0_driver.rs` by a script that checked the edited
+text occurs once, the tests of this crate and of `piv-applet` run, the original bytes written back; every mutation
+compiled. Before the fix, `t0_card::a_6cxx_to_an_enveloped_command_sends_the_whole_string_again` failed with `6700`
+(Nc = 300) and `69 85` (Nc = 503).
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M529 | no resend after `6Cxx` to an ENVELOPE string | `t0_card::a_6cxx_to_an_enveloped_command_sends_the_whole_string_again`, two `traffic` tests, `robust` |
+| M530 | the string is sent again with the old Le | the first and the two `traffic` tests |
+| M531 | a second `6Cxx` is returned, not an error | `t0_card` and `traffic::a_second_6cxx_after_an_envelope_string_is_an_error_and_a_middle_one_is_not_resent` |
+| M532 | a `6Cxx` to an earlier segment is resent too | `traffic::a_second_6cxx_after_an_envelope_string_is_an_error_and_a_middle_one_is_not_resent` |
+| M533 | `WrongLe::Report` is ignored for a string | `t0_card::a_6cxx_to_an_enveloped_command_sends_the_whole_string_again` |
+| M534 | a stopped string is handled as an answered command | `channels::an_envelope_string_that_stops_early_records_nothing` |
+| M535 | the driver sends the last ENVELOPE again after `6Cxx` | `t0_card::the_driver_returns_a_6cxx_to_an_enveloped_command_unsent` |
