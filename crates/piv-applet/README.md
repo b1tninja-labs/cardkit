@@ -18,7 +18,7 @@ The retry counter lives in the applet value: keep the value for as long as the c
 ## Dependencies
 
 `apdu-core` (`Command::parse`, `Response::encode_into`) and `piv-model` (the AID, the object table, the per-command
-CLA and INS values, the status words). The dev-dependency `apdu-exchange` is the host peer of the tests: the real
+CLA and INS values, the status words, and the `7C`, `AC` and `7F49` templates). The dev-dependency `apdu-exchange` is the host peer of the tests: the real
 `exchange` loop talks to the applet over an in-memory `Transmit`. No TPM, no `tpmkit`.
 
 ## Use

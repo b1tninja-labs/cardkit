@@ -21,7 +21,7 @@ adds GENERAL AUTHENTICATE and GENERATE ASYMMETRIC KEY PAIR; a `ccid-device` crat
 | From | What | Used for |
 |---|---|---|
 | `apdu-core` | `Command::parse` (every short and extended case, ISO length decoding), `StatusWord`, and (added for this crate, section 3) `Response::encode_into` | reading the host's bytes, writing the card's |
-| `piv-model` | `PIV_AID`, `PIV_AID_TRUNCATED`, `PIV_RID`, `DataObject` (tag lookup, read access, response wrapper), `Command` (INS and allowed CLA of the eight PIV commands), `StatusWord` constants, `header` | recognising commands and objects, the status words |
+| `piv-model` | `PIV_AID`, `PIV_AID_TRUNCATED`, `PIV_RID`, `DataObject` (tag lookup, read access, response wrapper), `Command` (INS and allowed CLA of the eight PIV commands), `StatusWord` constants, `header`, `DynamicAuthentication`, `ControlReference`, `PublicKey` | recognising commands and objects, the status words, reading and writing the `7C`, `AC` and `7F49` templates |
 | `apdu-exchange` | `exchange`, `Transmit` | **dev-dependency only**: the host peer of the tests. The library does not depend on the host side |
 
 ## 3. What `apdu-core` lacked for the card side
@@ -43,7 +43,8 @@ Checked on 2026-12-15 by reading `crates/apdu-core/src`, and again on 2026-12-25
   applet still writes `53 L value` and reads the tag list itself), the structure of the class byte (`Class`), the
   interindustry instruction names (`Instruction`, `ins_kind`), the named ISO status words (`Specific`, including `6881`,
   `6882` and `6884`), and the builders of GET RESPONSE and ENVELOPE and the T=1 block framing. `Response::encode_into`
-  is still the only writer of a response APDU. `piv-model` still has no TLV codec.
+  is still the only writer of a response APDU. `piv-model` has no general TLV codec; the applet uses its `7C`, `AC` and `7F49`
+  templates, and keeps its own stricter rules on which objects and values they may hold.
 
 ## 4. The behaviour and where each word comes from
 
