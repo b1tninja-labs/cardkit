@@ -463,8 +463,11 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             if !self.state.pending.is_some_and(|(_, p)| p.is_computed()) {
                 wipe(&mut self.computed);
             }
-            if self.state.chain.is_none() {
+            // A chain of another channel may have taken the place of one, so ask what the chain is.
+            if self.state.chain.is_none_or(|c| c.is_put_data()) {
                 wipe(&mut self.chain_data);
+            }
+            if self.state.chain.is_none_or(|c| !c.is_put_data()) {
                 self.wipe_staged();
             }
         }

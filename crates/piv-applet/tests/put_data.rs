@@ -293,3 +293,22 @@ fn a_put_data_link_ends_an_authentication() {
         NOT_SATISFIED
     );
 }
+
+#[test]
+fn a_chain_of_another_channel_leaves_no_put_data_bytes() {
+    let data = data_field(&CHUID, &[0x5E; 40]);
+    let mut c = admin();
+    let mut pick = vec![0x01, 0xA4, 0x04, 0x00, 0x0B];
+    pick.extend_from_slice(&PIV_AID);
+    pick.push(0x00);
+    let answer = raw(&mut c, &pick);
+    assert_eq!(answer[answer.len() - 2..], [0x90, 0x00]);
+    assert_eq!(raw(&mut c, &link(0x10, &data[..20])), [0x90, 0x00]);
+    assert!(!c.applet.store().is_wiped());
+    // A link on channel 1 takes the place of the chain.
+    assert_eq!(
+        raw(&mut c, &[0x11, 0x87, 0x08, 0x9A, 0x01, 0x7C]),
+        [0x90, 0x00]
+    );
+    assert!(c.applet.store().is_wiped());
+}

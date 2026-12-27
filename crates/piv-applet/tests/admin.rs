@@ -433,3 +433,21 @@ fn a_buffer_too_small_changes_nothing() {
     assert!(!c.applet.is_admin_authenticated());
     assert_eq!(respond(&mut c, AES128, &right(&drawn)), OK);
 }
+
+/// A run begun as a chain and never finished, or too long to be taken, is an aborted one.
+#[test]
+fn an_aborted_chain_of_9b_ends_the_status() {
+    let mut c = card();
+    authenticate(&mut c);
+    assert_eq!(raw(&mut c, &link(0x10, 0x9B, &[0x7C])), [0x90, 0x00]);
+    assert!(!c.applet.is_admin_authenticated());
+    send(&mut c, &get_data(&CHUID_TAG_LIST));
+    assert!(!c.applet.is_admin_authenticated());
+
+    // More than the chain buffer takes, in one extended-length link.
+    authenticate(&mut c);
+    let mut long = vec![0x10, 0x87, 0x08, 0x9B, 0x00, 0x02, 0x01];
+    long.extend([0; 513]);
+    assert_eq!(raw(&mut c, &long), [0x6A, 0x80]);
+    assert!(!c.applet.is_admin_authenticated());
+}

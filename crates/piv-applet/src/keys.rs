@@ -48,6 +48,11 @@ impl Chain {
     pub(crate) const fn channel(&self) -> u8 {
         self.channel
     }
+
+    /// Whether the data is in the store's buffer, not the applet's.
+    pub(crate) const fn is_put_data(&self) -> bool {
+        self.ins == header::INS_PUT_DATA
+    }
 }
 
 impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
@@ -66,6 +71,11 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
         if !self.state.context().selected {
             // As VERIFY: no source read gives a word.
             return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
+        }
+        // A run with `9B` is under way from its first link: one that is dropped, too long or out of step is
+        // aborted, and leaves the status FALSE (SP 800-73-5 Part 2 §2.4.2).
+        if command == piv_model::Command::GeneralAuthenticate && cmd.p2 == KeyRef::ADMIN.value() {
+            self.set_admin_authenticated(false);
         }
         if chain.is_some_and(|c| (c.ins, c.p1, c.p2) != (cmd.ins, cmd.p1, cmd.p2)) {
             return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);

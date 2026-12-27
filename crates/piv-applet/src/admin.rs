@@ -65,7 +65,7 @@ fn equal(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
-    fn set_admin_authenticated(&mut self, authenticated: bool) {
+    pub(crate) fn set_admin_authenticated(&mut self, authenticated: bool) {
         if let Some(security) = self.state.security_mut() {
             security.admin_authenticated = authenticated;
         }
