@@ -116,6 +116,12 @@ RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
 | CLA `10` links | collected (512 bytes at most); another INS, P1 or P2, any other command or a reset drops them; a link with no data is `6A 80` (crate choice: it could keep a chain and a VERIFY alive for ever) | Part 2 §3.2.4; ISO/IEC 7816-4:2005 §5.1.1.1 |
 | GENERATE `00 47 00 key`, `AC { 80 mechanism }` | `7F49` with `86`, or `81` and `82`; needs the administrator's status (section 4.4) | Part 2 §3.3.2 |
 
+With RSA the `81` request on `9E` is the raw private operation, without the PIN: the applet cannot tell a challenge
+to sign from a block encrypted to the `9E` public key. No source read forbids this. The "Exponentiation SHALL NOT"
+sentence of Part 2 §3.2.4 is about the object `85` (Table 7), and the same `81` request is how `9E` authenticates the
+card (SP 800-85A-4 App. C.2.4.1). Keeping `9E` to signatures is left to the key's assignment (Part 2 §3.2.4) and its
+certificate's key usage (SP 800-85B §7.4.1), neither of which this applet can enforce.
+
 The `7C` and `AC` templates may be surrounded by padding bytes `00` or `FF` and may hold none (ISO/IEC 7816-4:2005
 §5.2.2.1). An ECDSA signature is at most 72 bytes (P-256) or 104 (P-384). Buffers that held a result are zeroed, best
 effort only: `core::hint::black_box` is a hint, and this crate has no `unsafe` and no dependency for more.
