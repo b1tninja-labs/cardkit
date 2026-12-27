@@ -48,7 +48,9 @@ pub enum Oversize {
 pub enum WrongLe {
     /// Resend the same command once with Le = SW2 (`00` meaning 256). `6Cxx` means the card aborted
     /// the process with non-volatile memory unchanged (ISO/IEC 7816-4:2005 §5.1.3), so the first
-    /// attempt did not complete; see the crate README for what the standard leaves open.
+    /// attempt did not complete; see the crate README for what the standard leaves open. That does not
+    /// hold for a `6Cxx` that a T=0 reader passes up from its own GET RESPONSE (ISO/IEC 7816-3:2006
+    /// §12.2.5 case 4S.3): the command has run, and the host cannot tell.
     Resend,
     /// Return the `6Cxx` status to the caller and send nothing more.
     Report,
@@ -129,8 +131,8 @@ pub struct Policy {
     /// but the last must answer `9000` (the card "shall be ready to receive further ENVELOPE
     /// commands"); a first `6D00` means ENVELOPE is not supported and is returned unchanged
     /// (§12.2.7), and so is any other status. The last ENVELOPE carries the command's Le, and its
-    /// response is the response to the whole command, followed by `61xx` and `6Cxx` as for any
-    /// command. [`Chaining::Never`] forbids this splitting too. The standard does not say, so this
+    /// response is the response to the whole command, followed by `61xx` as for any command; after a
+    /// `6Cxx`, [`WrongLe::Resend`] sends the whole string again with Le = SW2. [`Chaining::Never`] forbids this splitting too. The standard does not say, so this
     /// crate decides: CLA is the command's CLA unchanged, P1 and P2 are `00`, no empty ENVELOPE
     /// ends the string, and the Le of the command is also the Le of the last ENVELOPE. A command
     /// that fits one APDU is never wrapped.

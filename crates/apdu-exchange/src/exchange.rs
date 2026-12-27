@@ -138,6 +138,12 @@ impl<T: Transmit> Link<'_, '_, T> {
         Ok((response.status, response.data.len()))
     }
 
+    /// Whether a `6Cxx` to `command` is answered by sending it again: the reader did not resolve it, the policy
+    /// allows a resend, and the command had an Le to correct.
+    fn may_resend(&self, command: &Command<'_>, policy: &Policy) -> bool {
+        !self.caps.reader_resolves && policy.wrong_le == WrongLe::Resend && command.le.is_some()
+    }
+
     /// Sends the command that ends the exchange (the only command, or the last of a chain):
     /// resends once after `6Cxx`, appends the data, then follows `61xx` with GET RESPONSE.
     /// Returns the final status.
@@ -151,12 +157,9 @@ impl<T: Transmit> Link<'_, '_, T> {
         let (mut status, mut data_len) = self.send(command, form)?;
         let cla = command.cla;
 
-        // 6Cxx: the reader did not resolve it, the policy allows a resend, and the command had
-        // an Le to correct.
-        let resend_allowed = !self.caps.reader_resolves
-            && policy.wrong_le == WrongLe::Resend
-            && command.le.is_some();
-        if let (true, StatusClass::WrongLength { exact_le }) = (resend_allowed, status.class()) {
+        if let (true, StatusClass::WrongLength { exact_le }) =
+            (self.may_resend(command, policy), status.class())
+        {
             let mut again = *command;
             again.le = Some(le_from_sw2(exact_le));
             let form = single_form(&again, &self.caps)?;
@@ -165,21 +168,41 @@ impl<T: Transmit> Link<'_, '_, T> {
                 return Err(Error::RepeatedWrongLe { sw2: exact_le });
             }
         }
+        self.finish(cla, status, data_len, policy, sink)
+    }
+
+    /// What follows the response to the command itself: records its status, appends its data and follows
+    /// `61xx` with GET RESPONSE. Returns the final status.
+    fn finish(
+        &mut self,
+        cla: u8,
+        mut status: StatusWord,
+        data_len: usize,
+        policy: &Policy,
+        sink: &mut Sink<'_>,
+    ) -> Result<StatusWord, Error<T::Error>> {
         // The command's own status, before GET RESPONSE can replace it or fail.
         *self.answered = Some(status);
         sink.push(&self.rx[..data_len])?;
 
         // 61xx: unless the reader already did this, fetch the rest. A status that is not 61xx
         // ends the loop at once, which is why a reader that resolved it makes this a no-op.
+        // The data bytes one response can carry besides SW1 SW2.
+        let room = u32::try_from(self.caps.max_response.saturating_sub(2)).unwrap_or(u32::MAX);
         let mut rounds = 0usize;
         while !self.caps.reader_resolves {
             let get_cla = match policy.get_response_cla {
                 GetResponseCla::FollowCommand => cla,
                 GetResponseCla::Fixed(fixed) => fixed,
             };
-            let Some(next) = get_response_for(get_cla, status) else {
+            let Some(mut next) = get_response_for(get_cla, status) else {
                 break;
             };
+            // No room for a data byte: nothing can be fetched, so the 61xx is the caller's.
+            if room == 0 {
+                break;
+            }
+            next.le = next.le.map(|le| le.min(room));
             if rounds >= policy.max_get_response {
                 return Err(Error::GetResponseLimit {
                     limit: policy.max_get_response,
@@ -251,7 +274,19 @@ impl<T: Transmit> Link<'_, '_, T> {
     /// Sends `command` as ENVELOPE commands: its extended-form encoding in segments of at most
     /// 255 bytes, each the data field of `CLA C2 00 00`. Every segment but the last must answer
     /// `9000`; the first that does not ends the exchange and its status is returned. The last
-    /// carries the command's Le and goes through [`Self::complete`].
+    /// carries the command's Le, and its response is handled as that of any command, except after `6Cxx`.
+    ///
+    /// A `6Cxx` to the last ENVELOPE refers to the command in the string: `6Cxx` aborts the process, and "the
+    /// same command" may be re-issued with SW2 as its Le (ISO/IEC 7816-4:2005 §5.1.3). So the whole string is
+    /// sent again, once, with Le = SW2 in it and on its last ENVELOPE; a card keeps nothing of a string it
+    /// has answered, so the last ENVELOPE alone would be read as a new one.
+    ///
+    /// No segment ends exactly before the Le inside the string: where the cut would leave the two Le bytes
+    /// alone, the last segment takes one data byte with them, or, where the transport cannot take three there,
+    /// only the second Le byte. A card that receives a string cut there cannot tell it from one sent without its
+    /// Le, which [`T0Driver`](crate::t0_driver::T0Driver) does (ISO/IEC 7816-3:2006 §12.2.8), and
+    /// [`T0Card`](crate::t0_card::T0Card) would run the command too early. A transport that takes one byte of
+    /// the string at a time cannot avoid it: a command with an Le is refused on it (`CommandTooLarge`).
     ///
     /// Everything that can be refused is refused before the first byte is sent.
     fn envelope(
@@ -260,6 +295,30 @@ impl<T: Transmit> Link<'_, '_, T> {
         policy: &Policy,
         sink: &mut Sink<'_>,
     ) -> Result<StatusWord, Error<T::Error>> {
+        let (mut status, mut data_len, mut ended) = self.envelope_string(command)?;
+        if let (true, true, StatusClass::WrongLength { exact_le }) =
+            (ended, self.may_resend(command, policy), status.class())
+        {
+            let mut again = *command;
+            again.le = Some(le_from_sw2(exact_le));
+            (status, data_len, ended) = self.envelope_string(&again)?;
+            if let StatusClass::WrongLength { exact_le } = status.class() {
+                return Err(Error::RepeatedWrongLe { sw2: exact_le });
+            }
+        }
+        if !ended {
+            sink.push(&self.rx[..data_len])?;
+            return Ok(status);
+        }
+        self.finish(command.cla, status, data_len, policy, sink)
+    }
+
+    /// Sends the string once. Returns the last response, and whether it was that of the last ENVELOPE: a
+    /// segment not answered `9000` stops the string.
+    fn envelope_string(
+        &mut self,
+        command: &Command<'_>,
+    ) -> Result<(StatusWord, usize, bool), Error<T::Error>> {
         // The whole APDU in the extended form: this validates data (at most 65535) and Le.
         let total = command.encoded_len(Form::Extended)?;
         let piece_max = MAX_CHUNK_LEN.min(short_room(self.caps.max_command));
@@ -269,12 +328,22 @@ impl<T: Transmit> Link<'_, '_, T> {
                 max: self.caps.max_command,
             });
         }
+        // Segments of one byte end everywhere, so also before the Le.
+        if command.le.is_some() && piece_max == 1 {
+            return Err(Error::CommandTooLarge {
+                needed: MIN_SPLIT_COMMAND + 2,
+                max: self.caps.max_command,
+            });
+        }
         let mut piece = [0u8; MAX_CHUNK_LEN];
         let envelope = Command::new(command.cla, ENVELOPE_INS, 0, 0);
         // The last ENVELOPE carries the Le, which not every transport can take, and which may need the extended
         // form (an Le above 256), nine bytes longer than the short one: find the longest last segment the
         // transport takes, before the first byte is sent.
         let mut last_len = total - (total - 1) / piece_max * piece_max;
+        if command.le.is_some() && last_len == 2 && piece_max >= 3 {
+            last_len = 3;
+        }
         let last_form = |len: usize, piece: &[u8]| {
             let last = Command {
                 le: command.le,
@@ -283,7 +352,8 @@ impl<T: Transmit> Link<'_, '_, T> {
             single_form(&last, &self.caps)
         };
         let first = last_len;
-        while last_form(last_len, &piece).is_err() {
+        // Two bytes in the last ENVELOPE would be the Le alone, however the length was arrived at.
+        while (command.le.is_some() && last_len == 2) || last_form(last_len, &piece).is_err() {
             if last_len == 1 {
                 // Nothing fits: report the refusal of the segment the cut at `piece_max` makes.
                 last_form(first, &piece)?;
@@ -292,15 +362,19 @@ impl<T: Transmit> Link<'_, '_, T> {
         }
 
         let mut from = 0;
+        // Where the Le begins in the string: no segment may end there.
+        let le_at = command.le.map(|_| total - 2);
         // Segments of `piece_max`, then the rest minus the last segment, so the last is `last_len`.
         while total - from > last_len {
-            let len = (total - from - last_len).min(piece_max);
+            let mut len = (total - from - last_len).min(piece_max);
+            if le_at == Some(from + len) && len > 1 {
+                len -= 1;
+            }
             let part = &mut piece[..len];
             extended_segment(command, from, part);
             let (status, data_len) = self.send(&envelope.with_data(part), Form::Short)?;
             if !status.is_success() {
-                sink.push(&self.rx[..data_len])?;
-                return Ok(status);
+                return Ok((status, data_len, false));
             }
             from += len;
         }
@@ -310,7 +384,9 @@ impl<T: Transmit> Link<'_, '_, T> {
             le: command.le,
             ..envelope.with_data(part)
         };
-        self.complete(&last, policy, sink)
+        let form = single_form(&last, &self.caps)?;
+        let (status, data_len) = self.send(&last, form)?;
+        Ok((status, data_len, true))
     }
 }
 
@@ -429,10 +505,13 @@ fn le_from_sw2(sw2: u8) -> u32 {
 ///    that status is returned.
 /// 2. `6Cxx` on the final command: the same command is resent once with Le = SW2 (`00` meaning
 ///    256), unless [`WrongLe::Report`], the transport's reader resolves it, or the command had no
-///    Le. A second `6Cxx` is [`Error::RepeatedWrongLe`].
+///    Le. A second `6Cxx` is [`Error::RepeatedWrongLe`]. A T=0 reader at an APDU level can pass up the
+///    `6Cxx` that answered its OWN GET RESPONSE (ISO/IEC 7816-3:2006 §12.2.5 case 4S.3), which looks the
+///    same, so the resend then repeats an executed command; [`WrongLe::Report`] is the way out.
 /// 3. `61xx`: GET RESPONSE with Le = SW2 (`00` meaning 256) is sent, its data appended, until the
 ///    status is not `61xx`, at most [`Policy::max_get_response`] times. Not done when
-///    [`Capabilities::reader_resolves`] is set.
+///    [`Capabilities::reader_resolves`] is set. Le is at most [`Capabilities::max_response`] less the two
+///    status bytes; where that leaves nothing, no GET RESPONSE is sent and the `61xx` is returned.
 ///
 /// Any status other than `9000` that is not handled above is returned in the [`Response`], not as
 /// an error. Which steps may be repeated safely is in the crate README.

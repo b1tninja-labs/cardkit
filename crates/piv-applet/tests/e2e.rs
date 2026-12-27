@@ -1,12 +1,13 @@
 //! Whole flows with the host side of the workspace and the applet connected in process.
 //!
 //! The host is `apdu-exchange` (directly over the applet, or over a `ccid-usb` reader whose USB device is the
-//! [`Bench`] below); the card is `piv-applet`, behind `apdu_exchange::t1_card::T1Card` where the reader is at
-//! TPDU level. No real reader, card or key is involved.
+//! [`Bench`] below); the card is `piv-applet`, behind `apdu_exchange::t1_card::T1Card` or
+//! `apdu_exchange::t0_card::T0Card` where the reader is at TPDU level. No real reader, card or key is involved.
 //!
-//! Every byte here is CONSTRUCTED: the PIN, the ATRs, the object values, the APDU templates (from the command
-//! syntax of SP 800-73-5 Part 2 §3.2.1 and §3.2.4), the CCID messages and descriptors, and the key results,
-//! which are the arithmetic patterns of [`MockKeys`] and no cryptography.
+//! Every byte here is CONSTRUCTED: the PIN, the ATRs, the object values, the APDUs (from the command syntax of
+//! SP 800-73-5 Part 2 §3.1 to §3.3), the CCID messages and descriptors, and the key results, which are the
+//! arithmetic patterns of [`MockKeys`] and no cryptography. The `61`, `7C` and `AC` templates are read and
+//! written by `piv-model`; [`the_templates_are_these_bytes_on_the_wire`] spells each out.
 
 #[path = "../../ccid-usb/tests/common/mod.rs"]
 mod ccid_common;
@@ -14,15 +15,23 @@ mod ccid_common;
 use std::collections::VecDeque;
 
 use apdu_core::t1::{Edc, Params};
-use apdu_core::{Atr, Command, StatusWord, tlv_objects};
+use apdu_core::{
+    Atr, AtrGroup, AtrSpec, Command, FiDi, MAX_ATR_LEN, MAX_PPS_LEN, Negotiated, StatusWord,
+};
+use apdu_exchange::pps_card::{PpsCard, PpsCardEvent, PpsCardStep};
+use apdu_exchange::t0::{Event, Step, T0Engine, Tpdu};
+use apdu_exchange::t0_card::{self, CardEvent as T0Event, CardStep as T0Step, T0Card, Transfer};
 use apdu_exchange::t0_driver::T0Options;
 use apdu_exchange::t1_card::{CardEvent, CardStep, T1Card};
 use apdu_exchange::{
     Buffers, Capabilities, LogicalChannels, Oversize, Policy, Transmit, exchange, exchange_tracked,
 };
-use ccid_usb::{Error as CcidError, FiDiChoice, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
+use ccid_usb::{FiDiChoice, PpsOutcome, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
 use piv_applet::{KeyBackend, KeyError, PivApplet};
-use piv_model::{AlgorithmId, DataObject, KeyRef, MechanismId, PIV_AID};
+use piv_model::{
+    AlgorithmId, ApplicationProperties, BuildError, ControlReference, DataObject,
+    DynamicAuthentication, KeyRef, MechanismId, PIV_AID, PIV_RID,
+};
 
 // ---- the card ---------------------------------------------------------------------------------
 
@@ -202,9 +211,132 @@ enum Contacts {
         blocks: usize,
         bwi_seen: Vec<u8>,
     },
-    /// A TPDU level reader with a T=0 card: the TPDU is given to the applet as it is, because there is no
-    /// card side of T=0.
-    T0,
+    /// A TPDU level reader with a T=0 card: the reader's side of each TPDU is `T0Engine`, the card's `T0Card`,
+    /// and they exchange one character at a time.
+    T0(Box<T0Line>),
+}
+
+/// The card of a T=0 slot.
+struct T0Line {
+    card: T0Card,
+    /// Room for an extended command that comes by ENVELOPE.
+    command: [u8; 1024],
+    response: Vec<u8>,
+    /// Send a NULL byte before answering each command.
+    null: bool,
+    nulls: usize,
+    /// The header of every TPDU the reader sent.
+    tpdus: Vec<Vec<u8>>,
+}
+
+impl T0Line {
+    fn new(null: bool) -> Self {
+        Self {
+            card: T0Card::new(),
+            command: [0; 1024],
+            response: Vec::new(),
+            null,
+            nulls: 0,
+            tpdus: Vec::new(),
+        }
+    }
+
+    /// One character to the card; returns what the card sends for it, running the applet as asked.
+    fn character(
+        &mut self,
+        byte: u8,
+        applet: &mut PivApplet<'_, MockKeys>,
+        processed: &mut Vec<Vec<u8>>,
+    ) -> Vec<u8> {
+        let mut tx = [0; t0_card::TX_LEN];
+        let mut sent = Vec::new();
+        let mut event = T0Event::Character(byte);
+        loop {
+            let step = self
+                .card
+                .step(event, &self.response, &mut tx, &mut self.command)
+                .unwrap();
+            event = match step {
+                T0Step::Receive => return sent,
+                T0Step::Send { len } => {
+                    sent.extend_from_slice(&tx[..len]);
+                    if tx[..len] != [0x60] {
+                        return sent;
+                    }
+                    self.nulls += 1;
+                    T0Event::Respond
+                }
+                T0Step::Header(header) => T0Event::Transfer(piv_transfer(header[1])),
+                T0Step::Command { len } => {
+                    self.response = answer(applet, processed, &self.command[..len]);
+                    if self.null {
+                        T0Event::Null
+                    } else {
+                        T0Event::Respond
+                    }
+                }
+            };
+        }
+    }
+
+    /// The reader's side of one command TPDU (CCID 1.1 §3.2.1): `CLA INS P1 P2` is case 1 and gets `P3 = 00`,
+    /// five bytes fetch data, more send it. Returns the data and `SW1 SW2`.
+    fn tpdu(
+        &mut self,
+        data: &[u8],
+        applet: &mut PivApplet<'_, MockKeys>,
+        processed: &mut Vec<Vec<u8>>,
+    ) -> Vec<u8> {
+        let [cla, ins, p1, p2] = data[..4].try_into().unwrap();
+        let tpdu = match data.len() {
+            5 => {
+                let ne = if data[4] == 0 {
+                    256
+                } else {
+                    u32::from(data[4])
+                };
+                Tpdu::outgoing(cla, ins, p1, p2, ne)
+            }
+            _ => Tpdu::incoming(cla, ins, p1, p2, data.get(5..).unwrap_or_default()),
+        }
+        .unwrap();
+        self.tpdus.push(tpdu.header().to_vec());
+        let mut engine = T0Engine::new();
+        let (mut tx, mut out) = ([0; 260], [0; 256]);
+        let mut from_card = VecDeque::new();
+        let mut step = engine.step(&tpdu, Event::Start, &mut tx, &mut out).unwrap();
+        loop {
+            match step {
+                Step::Send { len } => {
+                    for &b in &tx[..len] {
+                        assert!(from_card.is_empty(), "the card spoke out of turn");
+                        from_card.extend(self.character(b, applet, processed));
+                    }
+                }
+                Step::Receive => {}
+                Step::Done { data_len, sw } => {
+                    assert!(from_card.is_empty(), "the card sent more than was read");
+                    let mut reply = out[..data_len].to_vec();
+                    reply.extend_from_slice(&[sw.sw1(), sw.sw2()]);
+                    return reply;
+                }
+            }
+            let byte = from_card.pop_front().expect("the card is silent");
+            step = engine
+                .step(&tpdu, Event::Character(byte), &mut tx, &mut out)
+                .unwrap();
+        }
+    }
+}
+
+/// Which way the data of a PIV command goes: the card's application knows it from INS (ISO/IEC 7816-3:2006
+/// §10.3.1). VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER and PUT DATA return no data (SP 800-73-5
+/// Part 2 §3.2, §3.3.1).
+fn piv_transfer(ins: u8) -> Transfer {
+    match ins {
+        0x20 | 0x24 | 0x2C | 0xDB => Transfer::Incoming,
+        _ => Transfer::IncomingThenOutgoing,
+    }
 }
 
 /// The mock USB device of a CCID reader with the applet as its card.
@@ -212,6 +344,10 @@ struct Bench<'a> {
     applet: PivApplet<'a, MockKeys>,
     contacts: Contacts,
     atr: Vec<u8>,
+    /// The card's PPS exchange, while the characters after the Answer-to-Reset may still be one.
+    pps: Option<PpsCard>,
+    /// What the card agreed to by PPS.
+    negotiated: Option<Negotiated>,
     queue: VecDeque<Vec<u8>>,
     /// Command APDUs or TPDUs the applet processed.
     processed: Vec<Vec<u8>>,
@@ -223,6 +359,8 @@ impl<'a> Bench<'a> {
             applet,
             contacts,
             atr,
+            pps: None,
+            negotiated: None,
             queue: VecDeque::new(),
             processed: Vec::new(),
         }
@@ -243,6 +381,22 @@ fn answer(
 impl Bench<'_> {
     /// The answer to one `XfrBlock`: `bChainParameter` and `abData`.
     fn xfr(&mut self, bwi: u8, level: u16, data: &[u8]) -> (u8, Vec<u8>) {
+        if let Some(mut card) = self.pps.take() {
+            let mut tx = [0; MAX_PPS_LEN];
+            for (i, &b) in data.iter().enumerate() {
+                match card.step(PpsCardEvent::Character(b), &mut tx).unwrap() {
+                    PpsCardStep::Receive => {}
+                    PpsCardStep::Send { len, negotiated } => {
+                        assert_eq!(i + 1, data.len(), "characters after PCK");
+                        self.negotiated = Some(negotiated);
+                        return (0, tx[..len].to_vec());
+                    }
+                    // Not a PPS: the characters are the protocol's.
+                    PpsCardStep::NotPps { .. } => break,
+                    PpsCardStep::Mute(why) => panic!("the card is silent: {why:?}"),
+                }
+            }
+        }
         match &mut self.contacts {
             Contacts::Apdu {
                 extended,
@@ -318,14 +472,7 @@ impl Bench<'_> {
                     }
                 }
             }
-            Contacts::T0 => {
-                let mut tpdu = data.to_vec();
-                if tpdu.len() == 4 {
-                    // CCID 1.1 §3.2.1: the reader adds P3 `00`.
-                    tpdu.push(0);
-                }
-                (0, answer(&mut self.applet, &mut self.processed, &tpdu))
-            }
+            Contacts::T0(line) => (0, line.tpdu(data, &mut self.applet, &mut self.processed)),
         }
     }
 }
@@ -383,35 +530,70 @@ impl UsbBulk for Bench<'_> {
 const SHORT: u32 = 0x0002_00BE;
 const EXTENDED: u32 = 0x0004_00BE;
 const TPDU: u32 = 0x0001_00BE;
+/// TPDU level with neither automatic PPS bit (`00000040`, `00000080`): the host makes the PPS exchange.
+const TPDU_HOST_PPS: u32 = 0x0001_003E;
 
 fn info(features: u32) -> ReaderInfo {
     let blob = ccid_common::blob_features_max(features, 271);
-    if features == TPDU {
+    if features == TPDU || features == TPDU_HOST_PPS {
         ReaderInfo::from_tpdu_configuration(&blob).unwrap()
     } else {
         ReaderInfo::from_configuration(&blob).unwrap()
     }
 }
 
-/// A CONSTRUCTED T=1 ATR with no `TA3`: IFSC 32.
-fn atr_t1_ifsc_32() -> Vec<u8> {
-    vec![0x3B, 0x80, 0x01, 0x81]
+/// The bytes of `spec`, written by the card side's writer.
+fn encode(spec: &AtrSpec<'_>) -> Vec<u8> {
+    let mut atr = [0; MAX_ATR_LEN];
+    let n = spec.encode_into(&mut atr).unwrap();
+    atr[..n].to_vec()
 }
 
-/// A CONSTRUCTED T=1 ATR with `TA3` `FE` (IFSC 254), `TB3` `45`, and with `crc` a `TC3` `01`.
-fn atr_t1_ifsc_254(crc: bool) -> Vec<u8> {
-    let mut atr = vec![0x3B, 0x80, 0x81, if crc { 0x71 } else { 0x31 }, 0xFE, 0x45];
-    if crc {
-        atr.push(0x01);
+/// A CONSTRUCTED T=1 ATR with no `TA3`: IFSC 32.
+fn atr_t1_ifsc_32() -> Vec<u8> {
+    encode(&AtrSpec {
+        first_protocol: Some(1),
+        ..AtrSpec::DEFAULT
+    })
+}
+
+/// The specific bytes of T=1: `TA3` `FE` (IFSC 254), `TB3` `45`, and with `crc` a `TC3` `01`.
+fn t1_group(crc: bool) -> AtrGroup {
+    AtrGroup {
+        t: 1,
+        ta: Some(0xFE),
+        tb: Some(0x45),
+        tc: crc.then_some(0x01),
     }
-    let tck = atr[1..].iter().fold(0, |a, b| a ^ b);
-    atr.push(tck);
-    atr
+}
+
+/// A CONSTRUCTED T=1 ATR with the bytes of [`t1_group`].
+fn atr_t1_ifsc_254(crc: bool) -> Vec<u8> {
+    encode(&AtrSpec {
+        first_protocol: Some(1),
+        groups: &[t1_group(crc)],
+        ..AtrSpec::DEFAULT
+    })
 }
 
 /// A CONSTRUCTED T=0 ATR.
 fn atr_t0() -> Vec<u8> {
-    vec![0x3B, 0x00]
+    encode(&AtrSpec::DEFAULT)
+}
+
+/// The ATRs of these flows, byte for byte (CONSTRUCTED, worked by hand).
+#[test]
+fn the_atrs_of_the_flows_are_the_bytes_worked_by_hand() {
+    assert_eq!(atr_t0(), [0x3B, 0x00]);
+    assert_eq!(atr_t1_ifsc_32(), [0x3B, 0x80, 0x01, 0x81]);
+    assert_eq!(
+        atr_t1_ifsc_254(false),
+        [0x3B, 0x80, 0x81, 0x31, 0xFE, 0x45, 0x8B]
+    );
+    assert_eq!(
+        atr_t1_ifsc_254(true),
+        [0x3B, 0x80, 0x81, 0x71, 0xFE, 0x45, 0x01, 0xCA]
+    );
 }
 
 // ---- the host ---------------------------------------------------------------------------------
@@ -421,7 +603,8 @@ where
     T::Error: core::fmt::Debug,
 {
     // A command of 394 bytes (the longest here) may go out whole on an extended transport.
-    let (mut tx, mut rx, mut out) = ([0; 1024], [0; 1024], [0; 4096]);
+    // A T=0 reader follows `61xx` itself, so the response buffer holds the whole of the longest object.
+    let (mut tx, mut rx, mut out) = ([0; 1024], [0; 4096], [0; 4096]);
     let buffers = Buffers {
         command: &mut tx,
         response: &mut rx,
@@ -490,11 +673,35 @@ fn ber(tag: u8, value: &[u8]) -> Vec<u8> {
     v
 }
 
-/// `7C { 82 00, tag value }`, SP 800-73-5 Part 2 §3.2.4, Table 7.
-fn template(tag: u8, value: &[u8]) -> Vec<u8> {
-    let mut inner = vec![0x82, 0x00];
-    inner.extend(ber(tag, value));
-    ber(0x7C, &inner)
+/// The data a builder of `piv-model` writes.
+fn built(write: impl Fn(&mut [u8]) -> Result<usize, BuildError>) -> Vec<u8> {
+    let mut out = [0; 1024];
+    let len = write(&mut out).unwrap();
+    out[..len].to_vec()
+}
+
+/// A request for the response to a challenge, `7C { 82 00, 81 challenge }`.
+///
+/// SP 800-73-5 Part 2 §3.2.4, Table 7.
+fn challenge(value: &[u8]) -> Vec<u8> {
+    let request = DynamicAuthentication {
+        response: Some(&[]),
+        challenge: Some(value),
+        ..DynamicAuthentication::default()
+    };
+    built(|o| request.write(o))
+}
+
+/// A request for a shared secret, `7C { 82 00, 85 point }`.
+///
+/// SP 800-73-5 Part 2 §3.2.4, Table 7.
+fn exponentiation(point: &[u8]) -> Vec<u8> {
+    let request = DynamicAuthentication {
+        response: Some(&[]),
+        exponentiation: Some(point),
+        ..DynamicAuthentication::default()
+    };
+    built(|o| request.write(o))
 }
 
 fn authenticate(algorithm: u8, key: u8, data: &[u8]) -> Command<'_> {
@@ -503,13 +710,15 @@ fn authenticate(algorithm: u8, key: u8, data: &[u8]) -> Command<'_> {
         .with_le(256)
 }
 
-/// The value of `82` in the `7C` of a GENERAL AUTHENTICATE response.
+/// The value of `82` in the `7C` of a GENERAL AUTHENTICATE response, which holds nothing else.
 fn response_value(data: &[u8]) -> Vec<u8> {
-    let outer = tlv_objects(data).next().unwrap().unwrap();
-    assert_eq!(outer.tag, 0x7C);
-    let inner = tlv_objects(outer.value).next().unwrap().unwrap();
-    assert_eq!(inner.tag, 0x82);
-    inner.value.to_vec()
+    let read = DynamicAuthentication::parse(data).unwrap();
+    let only = DynamicAuthentication {
+        response: read.response,
+        ..DynamicAuthentication::default()
+    };
+    assert_eq!(read, only);
+    read.response.unwrap().to_vec()
 }
 
 fn point(len: usize) -> Vec<u8> {
@@ -531,7 +740,9 @@ where
     use piv_model::Command as C;
 
     let (apt, sw) = piv(t, &select(), C::Select);
-    assert_eq!((apt[0], sw), (0x61, 0x9000));
+    assert_eq!(sw, 0x9000);
+    let apt = ApplicationProperties::parse(&apt).unwrap();
+    assert_eq!((apt.aid, apt.authority_aid), (&PIV_AID[..], &PIV_RID[..]));
 
     let (chuid, sw) = piv(t, &get_data(&tag_list(DataObject::Chuid)), C::GetData);
     assert_eq!(sw, 0x9000);
@@ -556,7 +767,7 @@ where
     // Signature with 9A, RSA 2048 and 3072: the command needs two links, the response GET RESPONSE.
     for (algorithm, key, modulus) in [(RSA_2048, 0x9A, 256), (RSA_3072, 0x9A, 384)] {
         let block = pattern(modulus, 0x11);
-        let data = template(0x81, &block);
+        let data = challenge(&block);
         let (answer, sw) = piv(
             t,
             &authenticate(algorithm, key, &data),
@@ -568,7 +779,7 @@ where
 
     // RSA key transport with the key management key.
     let block = pattern(256, 0x77);
-    let data = template(0x81, &block);
+    let data = challenge(&block);
     let (answer, sw) = piv(
         t,
         &authenticate(RSA_2048, 0x9D, &data),
@@ -580,7 +791,7 @@ where
     // 9C needs a VERIFY immediately before it: for RSA the links of the chain stand between the two.
     assert_eq!(piv(t, &verify(&right), C::Verify).1, 0x9000);
     let block = pattern(256, 0x2C);
-    let data = template(0x81, &block);
+    let data = challenge(&block);
     let (answer, sw) = piv(
         t,
         &authenticate(RSA_2048, 0x9C, &data),
@@ -590,7 +801,7 @@ where
     assert_eq!(response_value(&answer), rsa_result(&block));
 
     let hash = pattern(48, 0x55);
-    let data = template(0x81, &hash);
+    let data = challenge(&hash);
     let sign = authenticate(ECC_P384, 0x9C, &data);
     assert_eq!(piv(t, &sign, C::GeneralAuthenticate).1, 0x6982);
     assert_eq!(piv(t, &verify(&right), C::Verify).1, 0x9000);
@@ -600,7 +811,7 @@ where
 
     for (algorithm, len) in [(ECC_P256, 65), (ECC_P384, 97)] {
         let peer = point(len);
-        let data = template(0x85, &peer);
+        let data = exponentiation(&peer);
         let (answer, sw) = piv(
             t,
             &authenticate(algorithm, 0x9D, &data),
@@ -611,10 +822,52 @@ where
     }
 
     // GENERATE: no administrator can be authenticated (piv-applet ROADMAP).
+    let request = ControlReference {
+        mechanism: MechanismId::EccP256,
+        parameter: None,
+    };
+    let data = built(|o| request.write(o));
     let generate = Command::new(0x00, 0x47, 0x00, 0x9A)
-        .with_data(&[0xAC, 0x03, 0x80, 0x01, ECC_P256])
+        .with_data(&data)
         .with_le(256);
     assert_eq!(piv(t, &generate, C::GenerateKeyPair).1, 0x6982);
+}
+
+/// The builders and parsers of `piv-model` and the applet could agree on a shared mistake, so each template is
+/// spelt out here once. CONSTRUCTED. The applet refuses GENERATE before it reads the `AC` template (there is
+/// no administrator), so that one is only compared; the `7F49` answer is in the applet's unit tests.
+#[test]
+fn the_templates_are_these_bytes_on_the_wire() {
+    let values = Values::new();
+    let objects = values.objects();
+    let mut card = Direct::new(applet(&values, &objects), Capabilities::SHORT_APDU);
+
+    let mut apt = vec![0x61, 0x16, 0x4F, 0x0B];
+    apt.extend_from_slice(&PIV_AID);
+    apt.extend_from_slice(&[0x79, 0x07, 0x4F, 0x05]);
+    apt.extend_from_slice(&PIV_RID);
+    assert_eq!(send(&mut card, &select()), (apt, 0x9000));
+
+    let request = [0x7C, 0x06, 0x82, 0x00, 0x81, 0x02, 0xAB, 0xCD];
+    assert_eq!(challenge(&[0xAB, 0xCD]), request);
+    let request = [0x7C, 0x05, 0x82, 0x00, 0x85, 0x01, 0x04];
+    assert_eq!(exponentiation(&[0x04]), request);
+
+    let hash = [0x5A; 32];
+    let mut request = vec![0x7C, 0x24, 0x82, 0x00, 0x81, 0x20];
+    request.extend_from_slice(&hash);
+    assert_eq!(send(&mut card, &verify(&padded(PIN))).1, 0x9000);
+    let (answer, sw) = send(&mut card, &authenticate(ECC_P256, 0x9A, &request));
+    let mut expected = vec![0x7C, 0x24, 0x82, 0x22, 0x30, 0x20];
+    expected.extend_from_slice(&hash);
+    assert_eq!((&answer, sw), (&expected, 0x9000));
+    assert_eq!(response_value(&answer), expected[4..]);
+
+    let generate = ControlReference {
+        mechanism: MechanismId::EccP256,
+        parameter: None,
+    };
+    assert_eq!(built(|o| generate.write(o)), [0xAC, 0x03, 0x80, 0x01, 0x11]);
 }
 
 /// The key, algorithm and input length of every operation of [`whole_flow`], in order.
@@ -684,7 +937,7 @@ fn a_key_agreement_is_chained_in_small_pieces() {
     send(&mut card, &select());
     send(&mut card, &verify(&padded(PIN)));
     let peer = point(97);
-    let data = template(0x85, &peer);
+    let data = exponentiation(&peer);
     let (answer, sw) = send(&mut card, &authenticate(ECC_P384, 0x9D, &data));
     assert_eq!(sw, 0x9000);
     assert_eq!(response_value(&answer), shared_secret(&peer));
@@ -702,7 +955,7 @@ fn a_chain_retried_at_once_after_a_line_failure_fails_once_more() {
     send(&mut card, &verify(&padded(PIN)));
     card.fail_at = Some(card.sent.len() + 1);
     let block = pattern(256, 0x11);
-    let data = template(0x81, &block);
+    let data = challenge(&block);
     let sign = authenticate(RSA_2048, 0x9A, &data);
     let (mut tx, mut rx, mut out) = ([0; 300], [0; 300], [0; 600]);
     let buffers = Buffers {
@@ -753,7 +1006,7 @@ fn what_the_card_does_not_build_is_refused_to_the_host_that_tries_it() {
 
     // ENVELOPE in place of chaining.
     send(&mut card, &verify(&padded(PIN)));
-    let data = template(0x81, &pattern(256, 0x11));
+    let data = challenge(&pattern(256, 0x11));
     let policy = Policy::DEFAULT.with_oversize(Oversize::Envelope);
     let sign = authenticate(RSA_2048, 0x9A, &data);
     assert_eq!(send_with(&mut card, &sign, &policy).1, 0x6D00);
@@ -906,14 +1159,10 @@ fn a_corrupted_t1_block_is_recovered_without_running_a_command_twice() {
 
 // ---- (c) T=0 ----------------------------------------------------------------------------------
 
-/// What works over T=0 without a card side of T=0: a command with no response data (VERIFY). A command with
-/// data and a response (SELECT, GET DATA, GENERAL AUTHENTICATE) does not: ISO/IEC 7816-3:2006 §12.2.5 has the
-/// card answer a status alone and hold the data for GET RESPONSE, and the applet answers the data at once.
-#[test]
-fn a_t0_reader_carries_verify_but_not_a_response_to_command_data() {
-    let values = Values::new();
-    let objects = values.objects();
-    let bench = Bench::new(applet(&values, &objects), Contacts::T0, atr_t0());
+/// A TPDU level reader with a T=0 card: ATR, parameters, `T0Reader`, the whole flow. Returns the bench.
+fn t0_flow<'a>(values: &'a Values, objects: &'a [(DataObject, &'a [u8])], null: bool) -> Bench<'a> {
+    let contacts = Contacts::T0(Box::new(T0Line::new(null)));
+    let bench = Bench::new(applet(values, objects), contacts, atr_t0());
     let mut scratch = [0; 271];
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
     let mut buf = [0; 33];
@@ -924,23 +1173,212 @@ fn a_t0_reader_carries_verify_but_not_a_response_to_command_data() {
         .set_parameters_from_atr(&atr, FiDiChoice::Default)
         .unwrap();
     let mut t0 = T0Reader::new(reader, T0Options::DEFAULT).unwrap();
+    whole_flow(&mut t0, values);
+    t0.into_reader().into_usb()
+}
 
-    let mut response = [0; 300];
-    let mut command = [0; 64];
-    let n = select()
-        .encode_into(apdu_core::Form::Short, &mut command)
+fn t0_line<'b>(bench: &'b Bench<'_>) -> &'b T0Line {
+    match &bench.contacts {
+        Contacts::T0(line) => line,
+        _ => panic!("not a T=0 bench"),
+    }
+}
+
+#[test]
+fn a_tpdu_t0_reader_completes_the_flow() {
+    let values = Values::new();
+    let objects = values.objects();
+    let bench = t0_flow(&values, &objects, false);
+    assert_every_operation_reached_the_keys(&bench.applet);
+    // Without an ENVELOPE buffer the host chains, as with short APDUs.
+    assert_eq!(chain_links(&bench.processed), 4);
+    // The applet divides long responses itself, and is asked for the rest as often as over T=1.
+    assert_eq!(get_responses(&bench.processed), 13);
+    let line = t0_line(&bench);
+    assert_eq!(line.card.held_len(), 0);
+    // The reader sent one GET RESPONSE more for each of the eleven commands with data that were answered with
+    // data (SELECT, three GET DATA, seven GENERAL AUTHENTICATE): the card answers that one from what it holds.
+    assert_eq!(line.tpdus.len(), bench.processed.len() + 11);
+    assert_eq!(get_responses(&line.tpdus), 13 + 11);
+}
+
+#[test]
+fn null_bytes_of_a_t0_card_do_not_disturb_the_flow() {
+    let values = Values::new();
+    let objects = values.objects();
+    let bench = t0_flow(&values, &objects, true);
+    assert_every_operation_reached_the_keys(&bench.applet);
+    assert_eq!(t0_line(&bench).nulls, bench.processed.len());
+}
+
+/// With an ENVELOPE buffer the reader takes extended APDUs, so the long commands go whole: the card side
+/// collects each ENVELOPE string (ISO/IEC 7816-3:2006 §12.2.7, §12.2.8) and the applet sees one command.
+#[test]
+fn extended_commands_reach_the_applet_over_a_t0_reader_by_envelope() {
+    let values = Values::new();
+    let objects = values.objects();
+    let contacts = Contacts::T0(Box::new(T0Line::new(false)));
+    let bench = Bench::new(applet(&values, &objects), contacts, atr_t0());
+    let mut scratch = [0; 271];
+    let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
+    let mut buf = [0; 33];
+    let atr = reader
+        .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
         .unwrap();
-    assert!(matches!(
-        t0.transmit(&command[..n], &mut response),
-        Err(CcidError::T0Response { .. })
-    ));
-    // The applet did act on the SELECT; only its answer is unreadable at T=0.
-    let right = padded(PIN);
-    assert_eq!(send(&mut t0, &verify(&right)).1, 0x9000);
-    let status = Command::new(0x00, 0x20, 0x00, 0x80);
-    assert_eq!(send(&mut t0, &status).1, 0x9000);
-
+    reader
+        .set_parameters_from_atr(&atr, FiDiChoice::Default)
+        .unwrap();
+    let mut envelope = [0; 1024];
+    let mut t0 = T0Reader::new(reader, T0Options::DEFAULT)
+        .unwrap()
+        .with_envelope_buffer(&mut envelope);
+    whole_flow(&mut t0, &values);
     let bench = t0.into_reader().into_usb();
-    assert!(bench.applet.is_pin_verified());
-    assert_eq!(bench.processed.len(), 3);
+
+    assert_every_operation_reached_the_keys(&bench.applet);
+    assert_eq!(chain_links(&bench.processed), 0);
+    assert!(bench.processed.iter().all(|c| c[1] != 0xC2));
+    // The four RSA operations have more than 255 data bytes: extended, with the Le `0000` the card supplies.
+    let extended: Vec<&Vec<u8>> = bench.processed.iter().filter(|c| c.len() > 261).collect();
+    assert_eq!(extended.len(), 4);
+    for c in extended {
+        let nc = usize::from(u16::from_be_bytes([c[5], c[6]]));
+        assert_eq!((c[1], c[4], c.len()), (0x87, 0, nc + 9));
+        assert_eq!(c[c.len() - 2..], [0, 0]);
+    }
+    // Each string is longer than 255 and shorter than 510 bytes: two ENVELOPE TPDUs.
+    let line = t0_line(&bench);
+    assert_eq!(line.tpdus.iter().filter(|t| t[1] == 0xC2).count(), 8);
+    assert_eq!(line.card.held_len(), 0);
+}
+
+/// SELECT over T=0 is `61xx` and then GET RESPONSE (ISO/IEC 7816-3:2006 §12.2.5): the TPDUs, byte for byte.
+#[test]
+fn a_t0_select_is_two_tpdus() {
+    let values = Values::new();
+    let objects = values.objects();
+    let mut applet = applet(&values, &objects);
+    let mut processed = Vec::new();
+    let mut line = T0Line::new(false);
+    let mut command = vec![0x00, 0xA4, 0x04, 0x00, 11];
+    command.extend_from_slice(&PIV_AID);
+    let first = line.tpdu(&command, &mut applet, &mut processed);
+    assert_eq!(first, [0x61, 24]);
+    let second = line.tpdu(&[0x00, 0xC0, 0x00, 0x00, 24], &mut applet, &mut processed);
+    assert_eq!(second.len(), 26);
+    assert_eq!((second[0], &second[24..]), (0x61, &[0x90, 0x00][..]));
+    // The applet saw the SELECT alone, with the Le the card supplies.
+    command.push(0x00);
+    assert_eq!(processed, [command]);
+}
+
+/// The card holds the first 256 bytes of a long object and then meets a header the applet never sees. The
+/// held bytes are dropped, and GET RESPONSE must not go on to the applet's next part as if they had been read.
+#[test]
+fn a_dropped_part_of_an_object_is_never_replaced_by_the_next_one() {
+    let values = Values::new();
+    let objects = values.objects();
+    for between in [
+        [0xFF, 0x20, 0x00, 0x00, 0x00],
+        [0x00, 0x60, 0x00, 0x00, 0x00],
+        [0x01, 0xC0, 0x00, 0x00, 0x00],
+        [0x10, 0xC0, 0x00, 0x00, 0x00],
+    ] {
+        let mut applet = applet(&values, &objects);
+        let mut processed = Vec::new();
+        let mut line = T0Line::new(false);
+        let mut select = vec![0x00, 0xA4, 0x04, 0x00, 11];
+        select.extend_from_slice(&PIV_AID);
+        line.tpdu(&select, &mut applet, &mut processed);
+        let mut verify = vec![0x00, 0x20, 0x00, 0x80, 8];
+        verify.extend_from_slice(&padded(PIN));
+        assert_eq!(
+            line.tpdu(&verify, &mut applet, &mut processed),
+            [0x90, 0x00]
+        );
+        let mut get = vec![0x00, 0xCB, 0x3F, 0xFF, 5];
+        get.extend(tag_list(DataObject::PivAuthCert));
+        assert_eq!(line.tpdu(&get, &mut applet, &mut processed), [0x61, 0x00]);
+        let seen = processed.len();
+
+        let mut header = |line: &mut T0Line, header: [u8; 5]| -> Vec<u8> {
+            header
+                .iter()
+                .flat_map(|&b| line.character(b, &mut applet, &mut processed))
+                .collect()
+        };
+        header(&mut line, between);
+        let after = header(&mut line, [0x00, 0xC0, 0x00, 0x00, 0x00]);
+        assert_eq!(
+            after,
+            [0x69, 0x85],
+            "after {between:02X?}: {} bytes",
+            after.len()
+        );
+        assert_eq!(processed.len(), seen, "after {between:02X?}");
+    }
+}
+
+// ---- (d) PPS ----------------------------------------------------------------------------------
+
+/// A TPDU level reader that leaves the PPS to the host: the card offers T=0 and T=1 and `D` = 4 (CONSTRUCTED),
+/// the host negotiates with `Reader::negotiate_pps`, the card answers with `PpsCard`, and the whole flow runs
+/// over the protocol agreed.
+#[test]
+fn a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow() {
+    let atr = encode(&AtrSpec {
+        ta1: Some(0x13),
+        first_protocol: Some(0),
+        groups: &[t1_group(false)],
+        ..AtrSpec::DEFAULT
+    });
+    let parsed = Atr::parse(&atr).unwrap();
+    for protocol in [0, 1] {
+        let values = Values::new();
+        let objects = values.objects();
+        let params = Params::from_atr(&parsed).unwrap().unwrap();
+        let contacts = if protocol == 0 {
+            Contacts::T0(Box::new(T0Line::new(false)))
+        } else {
+            Contacts::T1 {
+                card: Box::new(T1Card::new(params).unwrap()),
+                command: vec![0; 1024],
+                response: Vec::new(),
+                wtx: false,
+                noise: None,
+                blocks: 0,
+                bwi_seen: Vec::new(),
+            }
+        };
+        let mut bench = Bench::new(applet(&values, &objects), contacts, atr.clone());
+        bench.pps = Some(PpsCard::new(&parsed));
+        let mut scratch = [0; 271];
+        let mut reader = Reader::new(bench, info(TPDU_HOST_PPS), &mut scratch);
+        let mut buf = [0; MAX_ATR_LEN];
+        let seen = reader
+            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .unwrap();
+        let outcome = reader
+            .negotiate_pps(&seen, Some(protocol), FiDiChoice::Indicated)
+            .unwrap();
+        assert!(
+            matches!(outcome, PpsOutcome::Negotiated { protocol: p, .. } if p == protocol),
+            "{outcome:?}"
+        );
+        let bench = if protocol == 0 {
+            let mut t0 = T0Reader::new(reader, T0Options::DEFAULT).unwrap();
+            whole_flow(&mut t0, &values);
+            t0.into_reader().into_usb()
+        } else {
+            let mut t1 = T1Reader::new(reader, params).unwrap();
+            whole_flow(&mut t1, &values);
+            t1.into_reader().into_usb()
+        };
+        assert_every_operation_reached_the_keys(&bench.applet);
+        let agreed = bench.negotiated.unwrap();
+        assert_eq!(
+            (agreed.protocol, agreed.fi_di),
+            (protocol, FiDi::from_byte(0x13).unwrap())
+        );
+    }
 }

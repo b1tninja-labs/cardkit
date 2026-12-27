@@ -17,6 +17,8 @@ pub struct Capabilities {
     pub max_command: usize,
     /// Largest response APDU the transport returns, in bytes (data and `SW1 SW2`).
     ///
+    /// GET RESPONSE asks for at most this less two bytes.
+    ///
     /// Source: CCID 1.1 §5.1; 258 is 256 data bytes and the status word.
     pub max_response: usize,
     /// Whether the transport carries extended-length APDUs (`00` + two-byte Lc and Le).

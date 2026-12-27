@@ -4,10 +4,12 @@
 //! or chained), GET DATA or GET RESPONSE and then, some of the time, damaged. The test keeps its own model of
 //! the security status from what it sends and is answered, and checks after every command:
 //!
-//! * no panic; the response fits the buffer, nothing past it is written, and it ends in a status word;
-//! * an error is only `BufferTooSmall`, and leaves the state as it was and the backend uncalled;
+//! * no panic; the response fits the buffer, the buffer after it is untouched, and it ends in a status word;
+//! * an error is only `BufferTooSmall`, writes nothing, and leaves the state as it was and the backend uncalled;
 //! * the backend is called only with the application selected and the PIN state the key asks for;
-//! * only the right PIN verifies, a wrong one costs exactly one retry, and a blocked PIN stays blocked;
+//! * the security status and the retry counter after every command are what SP 800-73-5 Part 2 §3.2.1 says:
+//!   only the right PIN verifies; a wrong one, verified before or not, costs exactly one retry and ends the
+//!   status; a blocked PIN stays blocked; no other command moves either;
 //! * a response fetched with GET RESPONSE is the whole response of the operation that made it.
 
 // Narrowing a generated number to an index or a byte is the point of a generator.
@@ -277,6 +279,42 @@ struct Model {
     retries: u8,
 }
 
+/// What `command` must leave behind: the security status, the retry counter and, where VERIFY answers it, the
+/// status word. SP 800-73-5 Part 2 §3.2.1 and §3.2.1.1; of the two words they allow a badly formed PIN, the
+/// applet's `6A 80`, which changes nothing.
+fn verify_rule(command: &[u8], selected: bool, model: Model) -> (bool, u8, Option<[u8; 2]>) {
+    let unchanged = |sw| (model.verified, model.retries, sw);
+    let Ok((cmd, _)) = apdu_core::Command::parse(command) else {
+        return unchanged(None);
+    };
+    if cmd.cla != 0x00 || cmd.ins != 0x20 || cmd.p2 != 0x80 || !selected {
+        return unchanged(None);
+    }
+    match cmd.p1 {
+        0xFF if cmd.data.is_empty() => (false, model.retries, Some([0x90, 0x00])),
+        0x00 if cmd.data.is_empty() => unchanged(Some(if model.verified {
+            [0x90, 0x00]
+        } else {
+            [0x63, 0xC0 | model.retries]
+        })),
+        0x00 if model.retries == 0 => unchanged(Some([0x69, 0x83])),
+        0x00 => {
+            // §2.4.3: eight bytes, six to eight digits, then `FF`
+            let digits = cmd.data.iter().take_while(|b| b.is_ascii_digit()).count();
+            let padding = cmd.data.iter().skip(digits).all(|&b| b == 0xFF);
+            if cmd.data.len() != 8 || digits < 6 || !padding {
+                unchanged(Some([0x6A, 0x80]))
+            } else if cmd.data == PIN {
+                (true, RETRIES, Some([0x90, 0x00]))
+            } else {
+                let left = model.retries - 1;
+                (false, left, Some([0x63, 0xC0 | left]))
+            }
+        }
+        _ => unchanged(None),
+    }
+}
+
 #[derive(Default)]
 struct Reached {
     calls: [usize; 4],
@@ -284,6 +322,7 @@ struct Reached {
     blocked: usize,
     refused_unverified: usize,
     too_small: usize,
+    wrong_while_verified: usize,
 }
 
 #[test]
@@ -340,14 +379,13 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                 damage(&mut r, &mut command);
             }
             let size = if r.below(30) == 0 { r.below(258) } else { 258 };
-            let mut out = vec![0xEE; size + 16];
+            let mut out = vec![0xEE; size];
             let selected = applet.is_selected();
             let calls = applet.backend().calls.len();
             let ctx = format!("seed {seed} step {step} {command:02X?}");
 
-            let result = applet.process(&command, &mut out[..size]);
+            let result = applet.process(&command, &mut out);
 
-            assert!(out[size..].iter().all(|&b| b == 0xEE), "{ctx}");
             let n = match result {
                 Ok(n) => n,
                 Err(e) => {
@@ -356,11 +394,16 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
                     assert_eq!(applet.is_pin_verified(), model.verified, "{ctx}");
                     assert_eq!(applet.pin_retries_left(), Some(model.retries), "{ctx}");
                     assert_eq!(applet.backend().calls.len(), calls, "{ctx}");
+                    assert!(out.iter().all(|&b| b == 0xEE), "{ctx}: written on error");
                     reached.too_small += 1;
                     continue;
                 }
             };
             assert!((2..=size.min(258)).contains(&n), "{ctx}: {n} of {size}");
+            assert!(
+                out[n..].iter().all(|&b| b == 0xEE),
+                "{ctx}: written after the response"
+            );
             let (data, sw) = (&out[..n - 2], [out[n - 2], out[n - 1]]);
             assert!(matches!(sw[0] >> 4, 0x6 | 0x9), "{ctx}: {sw:02X?}");
             let ok = sw == [0x90, 0x00];
@@ -393,35 +436,18 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             }
 
             // VERIFY, the only thing that changes the counter or sets the status.
-            let verify = command.len() >= 4 && command[1] == 0x20;
-            let presented =
-                (verify && command.len() >= 13 && command[4] == 8).then(|| &command[5..13]);
-            let retries = applet.pin_retries_left().unwrap();
-            if retries != model.retries {
-                assert!(verify, "{ctx}: the retry counter moved");
-                let data = presented.unwrap_or_else(|| panic!("{ctx}: no PIN, counter moved"));
-                if data == PIN {
-                    assert!(ok && retries == RETRIES, "{ctx}");
-                } else {
-                    assert_eq!(retries + 1, model.retries, "{ctx}: one retry per wrong PIN");
-                }
+            let (verified, retries, word) = verify_rule(&command, selected, model);
+            assert_eq!(applet.is_pin_verified(), verified, "{ctx}: security status");
+            assert_eq!(applet.pin_retries_left(), Some(retries), "{ctx}: retries");
+            if let Some(word) = word {
+                assert_eq!(sw, word, "{ctx}");
             }
-            if applet.is_pin_verified() && !model.verified {
-                assert!(
-                    ok && presented == Some(&PIN[..]),
-                    "{ctx}: verified without the PIN"
-                );
-                assert!(
-                    model.retries > 0 && selected,
-                    "{ctx}: verified while blocked"
-                );
-            }
-            if model.retries == 0 {
-                assert_eq!(retries, 0, "{ctx}: a blocked PIN came back");
-                reached.blocked += 1;
-            }
+            reached.wrong_while_verified += usize::from(model.verified && retries < model.retries);
+            reached.blocked += usize::from(model.retries == 0);
+            let presented = apdu_core::Command::parse(&command)
+                .is_ok_and(|(c, _)| c.ins == 0x20 && c.data == PIN);
             let link = command.first() == Some(&0x10) && command.get(1) == Some(&0x87) && ok;
-            model.fresh = (ok && presented == Some(&PIN[..])) || (link && model.fresh);
+            model.fresh = (ok && presented) || (link && model.fresh);
             model.verified = applet.is_pin_verified();
             model.retries = retries;
 
@@ -463,12 +489,14 @@ fn arbitrary_command_sequences_never_reach_a_key_without_its_pin_state() {
             && reached.long_responses > 300
             && reached.blocked > 300
             && reached.refused_unverified > 300
-            && reached.too_small > 100,
-        "calls {:?} long {} blocked {} unverified {} small {}",
+            && reached.too_small > 100
+            && reached.wrong_while_verified > 100,
+        "calls {:?} long {} blocked {} unverified {} small {} wrong while verified {}",
         reached.calls,
         reached.long_responses,
         reached.blocked,
         reached.refused_unverified,
-        reached.too_small
+        reached.too_small,
+        reached.wrong_while_verified
     );
 }

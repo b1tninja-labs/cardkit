@@ -220,6 +220,65 @@ fn wrong_le_answering_a_get_response_is_returned_with_the_data_so_far() {
     assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (h("AA"), 0x6C03));
 }
 
+#[test]
+fn a_6cxx_behind_a_readers_get_response_resends_the_command() {
+    // constructed: a T=0 APDU level reader got `61 xx`, sent GET RESPONSE itself and was answered `6C 10`,
+    // which it maps onto the response unchanged (ISO/IEC 7816-3:2006 §12.2.5 case 4S.3). The host sees only
+    // `6C 10` and sends the executed command again. This pins an [open] row of the ROADMAP, not a wish.
+    let script = || {
+        vec![
+            (h("00 87 07 9A 01 AA 00"), ok(h("6C 10"))),
+            (h("00 87 07 9A 01 AA 10"), ok(h("BB 90 00"))),
+        ]
+    };
+    let mut m = Mock::new(SHORT, script());
+    let out = run(&mut m, &ga(&[0xAA]), &D, 16).unwrap();
+    assert_eq!(out, (h("BB"), 0x9000));
+    // the caller's opt-out
+    let mut m = Mock::new(SHORT, script().into_iter().take(1).collect());
+    let report = D.with_wrong_le(WrongLe::Report);
+    let out = run(&mut m, &ga(&[0xAA]), &report, 16).unwrap();
+    assert_eq!(out, (vec![], 0x6C10));
+}
+
+#[test]
+fn get_response_asks_for_no_more_than_one_response_can_hold() {
+    // constructed
+    let a = payload(98);
+    let mut m = Mock::new(
+        SHORT.with_max_response(100),
+        vec![
+            (h("00 CA 01 02 00"), ok(h("61 00"))),
+            (h("00 C0 00 00 62"), ok(cat(&[&a, &h("61 05")]))),
+            (h("00 C0 00 00 05"), ok(h("01 02 03 04 05 90 00"))),
+        ],
+    );
+    let cmd = Command::new(0x00, 0xCA, 0x01, 0x02).with_le(256);
+    let out = run(&mut m, &cmd, &D, 300).unwrap();
+    assert_eq!(out, (cat(&[&a, &h("01 02 03 04 05")]), 0x9000));
+
+    let mut m = Mock::new(
+        SHORT.with_max_response(3),
+        vec![
+            (h("00 CA 01 02 00"), ok(h("61 02"))),
+            (h("00 C0 00 00 01"), ok(h("AA 61 01"))),
+            (h("00 C0 00 00 01"), ok(h("BB 90 00"))),
+        ],
+    );
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (h("AA BB"), 0x9000));
+}
+
+#[test]
+fn get_response_is_not_sent_when_a_response_holds_no_data_byte() {
+    // constructed
+    let mut m = Mock::new(
+        SHORT.with_max_response(2),
+        vec![(h("00 CA 01 02 00"), ok(h("61 05")))],
+    );
+    let cmd = Command::new(0x00, 0xCA, 0x01, 0x02).with_le(256);
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (vec![], 0x6105));
+}
+
 // ---- chaining ------------------------------------------------------------------------------
 
 #[test]
@@ -1124,6 +1183,48 @@ fn the_envelope_segments_are_the_extended_encoding_of_the_command() {
     }
 }
 
+/// A segment ending at `7 + Nc` would read as a string sent without its Le, so none does when there is one.
+#[test]
+fn no_envelope_segment_ends_exactly_before_the_le() {
+    // constructed: around Nc = 255k - 7, where `7 + Nc` is a multiple of 255.
+    for (nc, le, lengths) in [
+        (502, Some(256u32), &[255, 255, 1][..]),
+        (503, Some(256), &[255, 254, 3]),
+        (504, Some(256), &[255, 255, 3]),
+        (758, Some(256), &[255, 255, 254, 3]),
+        // Without an Le there is nothing to keep together.
+        (503, None, &[255, 255]),
+        (505, None, &[255, 255, 2]),
+    ] {
+        let data = payload(nc);
+        let mut cmd = put(&data);
+        cmd.le = le;
+        let apdu = extended_bytes(&cmd);
+        assert_eq!(apdu.len(), lengths.iter().sum::<usize>(), "{nc}");
+        let mut rest = &apdu[..];
+        let steps = lengths
+            .iter()
+            .enumerate()
+            .map(|(i, &len)| {
+                let (segment, after) = rest.split_at(len);
+                rest = after;
+                let p3 = [u8::try_from(len).unwrap()];
+                let mut bytes = cat(&[&h("00 C2 00 00"), &p3, segment]);
+                if i + 1 == lengths.len() && le.is_some() {
+                    bytes.push(0x00);
+                }
+                (bytes, ok(h("90 00")))
+            })
+            .collect();
+        let mut m = Mock::new(SHORT, steps);
+        assert_eq!(
+            run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
+            (vec![], 0x9000),
+            "{nc} {le:?}"
+        );
+    }
+}
+
 #[test]
 fn a_last_envelope_that_needs_the_extended_form_is_cut_short_enough_to_fit() {
     // constructed: a transport of 261 bytes that takes extended APDUs, 500 data bytes and Le 300. The
@@ -1301,19 +1402,42 @@ fn an_envelope_exchange_follows_61xx_with_get_response_of_the_same_cla() {
 }
 
 #[test]
-fn a_6cxx_after_the_last_envelope_resends_that_envelope_with_the_corrected_le() {
-    // constructed: the re-issued command is the last ENVELOPE, with Le = SW2.
+fn a_6cxx_after_the_last_envelope_sends_the_whole_string_again_with_le_sw2() {
+    // constructed: the re-issued command is the enveloped one, so every ENVELOPE goes again, with Le = SW2 inside
+    // the string and on the last ENVELOPE.
     let data = payload(300);
     let cmd = put(&data).with_le(256);
-    let apdu = extended_bytes(&cmd);
-    let mut steps = envelope_steps(&apdu, Some(0x00), "6C 04");
-    let again = cat(&[&h("00 C2 00 00 36"), &apdu[255..], &h("04")]);
-    steps.push((again, ok(h("01 02 03 04 90 00"))));
-    let mut m = Mock::new(SHORT, steps);
+    let first = envelope_steps(&extended_bytes(&cmd), Some(0x00), "6C 04");
+    let again = envelope_steps(
+        &extended_bytes(&put(&data).with_le(4)),
+        Some(0x04),
+        "01 02 03 04 90 00",
+    );
+    let mut m = Mock::new(SHORT, first.into_iter().chain(again).collect());
     assert_eq!(
         run(&mut m, &cmd, &ENVELOPE, 16).unwrap(),
         (h("01 02 03 04"), 0x9000)
     );
+}
+
+#[test]
+fn a_second_6cxx_after_an_envelope_string_is_an_error_and_a_middle_one_is_not_resent() {
+    // constructed.
+    let data = payload(300);
+    let cmd = put(&data).with_le(256);
+    let first = envelope_steps(&extended_bytes(&cmd), Some(0x00), "6C 04");
+    let again = envelope_steps(&extended_bytes(&put(&data).with_le(4)), Some(0x04), "6C 02");
+    let mut m = Mock::new(SHORT, first.into_iter().chain(again).collect());
+    assert_eq!(
+        run(&mut m, &cmd, &ENVELOPE, 16),
+        Err(Error::RepeatedWrongLe { sw2: 2 })
+    );
+    // A `6Cxx` to a segment that is not the last is a status like any other.
+    let mut steps = envelope_steps(&extended_bytes(&cmd), Some(0x00), "90 00");
+    steps.truncate(1);
+    steps[0].1 = ok(h("6C 04"));
+    let mut m = Mock::new(SHORT, steps);
+    assert_eq!(run(&mut m, &cmd, &ENVELOPE, 16).unwrap(), (vec![], 0x6C04));
 }
 
 #[test]

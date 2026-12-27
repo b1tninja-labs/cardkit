@@ -29,8 +29,13 @@
 //! * [`t0_driver`] carries one command APDU over the T=0 engine: cases 1, 2S, 3S, 4S and the extended cases by
 //!   ENVELOPE (ISO/IEC 7816-3:2006 §12.2), with GET RESPONSE and the `6Cxx` re-issue. It is sans-IO too, sits below
 //!   [`Transmit`]; this crate does not wire it to a reader (`ccid-usb`'s `T0Reader` does).
+//! * [`t0_card`] is the card side of T=0: it reads command TPDUs character by character, hands the caller a command
+//!   APDU and maps the response APDU onto `61xx`, GET RESPONSE and `6Cxx` (ISO/IEC 7816-3:2006 §12.2), sans-IO like
+//!   [`t1_card`].
 //! * [`pps`] is the sans-IO PPS exchange of the interface device (ISO/IEC 7816-3:2006 §9), and [`reset`] what
 //!   the standard says about a warm reset (§6.2.3).
+//! * [`pps_card`] is the card side of the PPS exchange: it judges a request against what the card's Answer-to-Reset
+//!   offered and produces the response (ISO/IEC 7816-3:2006 §9), sans-IO.
 //! * [`Error`] separates a transport failure, an encoding failure, a full output buffer and each
 //!   bound.
 //!
@@ -76,8 +81,10 @@ mod error;
 mod exchange;
 mod policy;
 pub mod pps;
+pub mod pps_card;
 pub mod reset;
 pub mod t0;
+pub mod t0_card;
 pub mod t0_driver;
 pub mod t1;
 pub mod t1_card;

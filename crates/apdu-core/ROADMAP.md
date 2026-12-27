@@ -85,6 +85,22 @@ each and caught: `t <= prev` for the ordering rule, `ta >> 5` for the clock-stop
 | [ok] | The first `TB` for T=15 is the SPU use: absent or `00` not used; bit 8 set proprietary; bit 8 clear and not `00` reserved. `TB1` and `TB2` (deprecated) are kept but ignored | ISO/IEC 7816-3:2006 §8.3 | timing_clock::the_first_tb_for_t15_says_how_spu_is_used [M123] |
 | [open] | The Answer-to-Reset is checked against bytes from a real card | none | none |
 
+## Writing the Answer-to-Reset (`src/atr_write.rs`)
+
+Source: ISO/IEC 7816-3:2006 §8.1, §8.2, §8.3, read through the `primarysource` ISO collection on 2026-12-27. Every vector is `constructed`. Tests are in
+`tests/atr_write.rs`; mutations `M540` to `M559` and `M578` are listed in `README.md`.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | `AtrSpec` writes `TS`, `T0` (with `K` and the presence bits), the chain of `TDi` with the presence bits and type of each, the interface bytes in order and the historical bytes | ISO/IEC 7816-3:2006 §8.2.1 to §8.2.4 | atr_write::the_td_chain_and_tck_are_computed [M553, M554, M555, M558, M578] |
+| [ok] | `TCK` is written, over `T0` to the last byte before it, exactly when a type other than 0 is indicated | ISO/IEC 7816-3:2006 §8.2.5 | atr_write::tck_is_written_exactly_when_a_type_other_than_0_is_indicated [M556, M557] |
+| [ok] | What is written is read back by `Atr::parse` as what was said (seeded sweep of 20 000 values); the longest is `MAX_ATR_LEN` bytes, longer is refused; a short buffer is refused; a refusal writes nothing | ISO/IEC 7816-3:2006 §8.1, §8.2 | atr_write::what_is_written_parses_back_to_what_was_said, atr_write::the_length_limit_and_the_buffer_are_enforced [M559] |
+| [ok] | Refused: `TS` other than `3B` or `3F`, more than 15 historical bytes, a type above 15, T=15 in `TD1`, types out of ascending order, `TA2`, `TC2` or later groups without `TD1` | ISO/IEC 7816-3:2006 §8.1, §8.2.3, §8.2.4 | atr_write::a_structure_that_cannot_be_encoded_is_refused_and_nothing_is_written [M540 to M545], atr_write::t0_after_t1_is_out_of_order [M614] |
+| [ok] | Refused as reserved: an RFU `Fi` or `Di` in `TA1`, bits 7 and 6 of `TA2`, `TC2` `00`, a class indicator not in Table 10, a first `TB` for T=15 with bit 8 clear and not `00`, a `TC` or a second `TA` or `TB` for T=15. `TB1` and `TB2` cannot be said at all ("should not transmit them") | ISO/IEC 7816-3:2006 §8.3, §10.2 | atr_write::a_reserved_value_of_a_global_byte_is_refused [M546 to M552], atr_write::every_undefined_byte_after_t15_is_refused [M615, M616, M617] |
+| [ok] | `TA2` naming T=15 is refused: T=15 "does not refer to a transmission protocol" | ISO/IEC 7816-3:2006 §8.2.3, §8.3 (`TA2`) | atr_write::a_ta2_naming_t15_is_refused_and_one_naming_a_type_not_offered_is_written [M612] |
+| [unread] | `TA2` naming a type that no `TD` offers is written as given: §6.3.1 says the specific protocol is started and §8.3 that bits 4 to 1 "encode a type T", and no clause read requires the type to be offered | ISO/IEC 7816-3:2006 §6.3.1, §8.2.3, §8.3 | atr_write::a_ta2_naming_t15_is_refused_and_one_naming_a_type_not_offered_is_written |
+| [open] | The bytes specific to a protocol (`TA3` and on, T=1's IFSC and waiting times among them) and the reserved types 2 to 13 are written as given. The 33-byte limit is the parser's wider reading of "at most 32". No interface device has read what is written | ISO/IEC 7816-3:2006 §8.2.3, §11.4 | none |
+
 ## T=1 block framing
 
 Source: ISO/IEC 7816-3:2006 §11.3 (block frame) and §11.4 (protocol parameters), read through the `primarysource` ISO collection on

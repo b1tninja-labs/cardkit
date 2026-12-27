@@ -69,6 +69,8 @@ for (i, part) in Fragmenter::new(cmd).enumerate() {
 assert_eq!(sizes, [5 + 255, 5 + 45 + 1]);
 ```
 
+- The Answer-to-Reset writer: `AtrSpec` (`DEFAULT`, `encode_into`), `AtrGroup`, `AtrWriteError`.
+
 ## Deviations from the layers notes
 
 1. **"no_std + alloc possible" is `no_std`, no alloc.** The notes' crate map left `alloc` open; the brief fixed it.
@@ -182,6 +184,41 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M84 | `card_without_mf` read from bit 2 instead of bit 1 | `iso7816_4_tables::table_85_card_service_data` |
 | M85 | `Instruction::for_command` stops checking the class byte | `iso7816_4_tables::a_command_is_named_only_in_an_interindustry_class` |
 | M86 | Table 6 `6883` and `6884` rows swapped | `iso7816_4_tables::the_named_status_words_agree_with_table_6`, `table_6_rows_read_as_the_raw_text_pairs_them`, `table_6_lists_nothing_but_these_values` |
+
+### The Answer-to-Reset writer
+
+Ids `M540` to `M559`, `M578` and `M579` (run with `-p piv-applet --test e2e`), each applied once to `src/atr_write.rs` by a script that checked the replaced text occurs once, run with
+`cargo test -p apdu-core --test atr_write --no-fail-fast`, and the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M540 | any `TS` accepted | `atr_write::a_structure_that_cannot_be_encoded_is_refused_and_nothing_is_written` |
+| M541 | 16 historical bytes accepted | the same test |
+| M542 | bytes after `TD1` accepted without it | the same test |
+| M543 | type 16 accepted | the same test |
+| M544 | types out of order accepted | the same test |
+| M545 | T=15 in `TD1` accepted | the same test |
+| M546 | `TA1` not checked | `atr_write::a_reserved_value_of_a_global_byte_is_refused` |
+| M547 | only bit 6 of `TA2` checked | the same test |
+| M548 | `TC2` `00` accepted | the same test |
+| M549 | class indicator not checked | the same test |
+| M550 | SPU byte not checked | the same test |
+| M551 | `TC` for T=15 accepted | the same test |
+| M552 | a second `TA` for T=15 accepted | the same test |
+| M553 | `TC` announced as `TB` | `atr_write::the_td_chain_and_tck_are_computed` and the sweep |
+| M554 | `TD` never announces a further `TD` | the chain, `TCK`, length and sweep tests |
+| M555 | `TD` carries only the low bit of its type | the chain test and the sweep |
+| M556 | `TCK` due only by `TD1` | the chain, `TCK` and sweep tests |
+| M557 | `TCK` computed from `TS` | the chain, `TCK`, length and sweep tests |
+| M558 | `K` not put in `T0` | the chain test and the sweep |
+| M559 | an overlong Answer-to-Reset is cut instead of refused | the length test and the sweep |
+| M578 | `TC1` not announced | the chain test and the sweep |
+| M612 | `TA2` naming T=15 written | `atr_write::a_ta2_naming_t15_is_refused_and_one_naming_a_type_not_offered_is_written` |
+| M614 | a descent to T=0 accepted | `atr_write::t0_after_t1_is_out_of_order` |
+| M615 | a `TB` in a second T=15 group accepted | `atr_write::every_undefined_byte_after_t15_is_refused` |
+| M616 | `TC` refused only in the first T=15 group | the same test |
+| M617 | a `TB` of `40` to `7F` after T=15 accepted | the same test |
+| M579 | `TC` written before `TB` | `piv-applet`: `e2e::the_atrs_of_the_flows_are_the_bytes_worked_by_hand`, `a_tpdu_t1_reader_completes_the_flow_with_ifsc_32_and_254_and_with_crc` |
 
 ### Fi, Di, waiting times and PPS
 
