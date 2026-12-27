@@ -22,7 +22,11 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - Chaining: `CHAINING_BIT`, `set_chaining`, `clear_chaining`, `is_chaining`, `Fragmenter` (`new`,
   `with_chunk_len`), `DEFAULT_CHUNK_LEN`, `MAX_CHUNK_LEN`.
 - GET RESPONSE and re-issue after `6Cxx`: `GET_RESPONSE_INS`, `get_response`, `get_response_for`, `reissue_with_exact_le`.
+- EF.DIR: `EfDir`, `DirEntry`, `ApplicationTemplate`, `AppSelection`, `SelectionError`, `DirError`, `select_by_df_name`, `select_path` (`PathSelects`, `PathTarget`, `PathError`), `read_dir_atr`, the `TAG_APPLICATION_*`, `TAG_FILE_REFERENCE`, `TAG_COMMAND_APDU` and `TAG_URL` constants.
 - ENVELOPE: `ENVELOPE_INS_APDU`, `ENVELOPE_INS_BER_TLV`, `EnvelopeKind`, `envelope`, `EnvelopeSplitter`, `MAX_SEGMENT_LEN`.
+- The card side of logical channels (`channel_card.rs`): `CardChannels` (`new`, `check`, `is_open`, `get`, `get_mut`, `open_by_select`, `manage`, `reset`), `ChannelAnswer`, `channel_capability_bits`, `on_basic_channel`.
+- MANAGE CHANNEL (`channel.rs`): `ManageChannel` (`from_p1_p2`, `command`), `assigned_channel`, `is_completed`,
+  `ChannelError`, `MANAGE_CHANNEL_INS`, `MAX_CHANNEL`.
 - Class byte and INS: `Class` (`decode`, `encode`, `chaining`, `channel`, `is_interindustry`), `SecureMessaging`,
   `try_set_chaining`, `try_clear_chaining`, `ins_is_valid`.
 - Status words, beyond the classes: `StatusWord::validity` with `Validity`, and the named values `WRONG_LENGTH`,
@@ -30,7 +34,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
   `INSTRUCTION_NOT_SUPPORTED`, `CLASS_NOT_SUPPORTED`, `NO_PRECISE_DIAGNOSIS`.
 - Historical bytes: `Historical` (`parse`, `category`, `objects`, `status_indicator`, `dir_data_reference`,
   `card_capabilities`, `capability_tables`, `card_service_data`), `Category`, `CompactObject`, `ObjectKind`, `StatusIndicator`,
-  `CardCapabilities` (with `channel_assignment`, `max_channels`), `ChannelAssignment`, `MaxChannels`, `CapabilityTables`,
+  `CardCapabilities` (with `channel_assignment`, `max_channels`, `channel_support`), `ChannelAssignment`, `MaxChannels`, `ChannelSupport`, `StatedCapabilities`, `CapabilityTables`,
   `SelectionMethods`, `DataCodingByte`, `WriteBehaviour`, `CardServiceData`, `DirAtrAccess`, `HistoricalError`.
 - INS and specific status words: `Instruction` (`ALL`, `ins_codes`, `defined_in`, `from_ins`, `for_command`), `DefinedIn`,
   `InsKind`, `ins_kind`, `ins_data_is_ber_tlv`; `Specific` (`status_word`), `StatusWord::specific`,
@@ -43,7 +47,7 @@ work. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspac
 - Guard time, clock, `TA2`, `TC2`, SPU (`atr.rs`): `FiDi::{guard_time, t1_character_guard_time, t0_waiting_time, t0_command_delay_at_d64}`,
   `Atr::{guard_time, t1_character_guard_time, starting_parameters, waiting_integer, spu_use}`, `StartingParameters`, `SpuUse`,
   `Fi::check_clock`, `ClockPhase`, `ClockError`, `CLOCK_MIN_HZ`, `CLOCK_ACTIVATION_MAX_HZ`.
-- BER-TLV and file control parameters (`tlv.rs`, `fcp.rs`): `tlv_objects`, `Tlv`, `TlvError`, `FileControlParameters` (`new`, `from_template`, `object`,
+- BER-TLV and file control parameters (`tlv.rs`, `fcp.rs`): `tlv_objects`, `TlvObjects::with_ff_tags`, `Tlv`, `TlvError`, `FileControlParameters` (`new`, `from_template`, `object`,
   `file_descriptor`, `life_cycle`), `FileDescriptor` (tag `82` with its data coding byte), `FileDescriptorByte`, `FileType`, `EfCategory`, `EfStructure`,
   `LifeCycle` (Table 13), `FcpError`.
 - Initial data string and EF.ATR (`initial.rs`, `ef_atr.rs`): `InitialAccess` (`from_value`, `command`), `InitialAccessError`, `EfAtr`, `Tlv::to_compact`,
@@ -65,6 +69,8 @@ for (i, part) in Fragmenter::new(cmd).enumerate() {
 // CLA 10 + 255 data, then CLA 00 + 45 data + Le 00
 assert_eq!(sizes, [5 + 255, 5 + 45 + 1]);
 ```
+
+- The Answer-to-Reset writer: `AtrSpec` (`DEFAULT`, `encode_into`), `AtrGroup`, `AtrWriteError`.
 
 ## Deviations from the layers notes
 
@@ -179,6 +185,41 @@ Each was applied, the changed line printed, the tests run and the file restored 
 | M84 | `card_without_mf` read from bit 2 instead of bit 1 | `iso7816_4_tables::table_85_card_service_data` |
 | M85 | `Instruction::for_command` stops checking the class byte | `iso7816_4_tables::a_command_is_named_only_in_an_interindustry_class` |
 | M86 | Table 6 `6883` and `6884` rows swapped | `iso7816_4_tables::the_named_status_words_agree_with_table_6`, `table_6_rows_read_as_the_raw_text_pairs_them`, `table_6_lists_nothing_but_these_values` |
+
+### The Answer-to-Reset writer
+
+Ids `M540` to `M559`, `M578` and `M579` (run with `-p piv-applet --test e2e`), each applied once to `src/atr_write.rs` by a script that checked the replaced text occurs once, run with
+`cargo test -p apdu-core --test atr_write --no-fail-fast`, and the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M540 | any `TS` accepted | `atr_write::a_structure_that_cannot_be_encoded_is_refused_and_nothing_is_written` |
+| M541 | 16 historical bytes accepted | the same test |
+| M542 | bytes after `TD1` accepted without it | the same test |
+| M543 | type 16 accepted | the same test |
+| M544 | types out of order accepted | the same test |
+| M545 | T=15 in `TD1` accepted | the same test |
+| M546 | `TA1` not checked | `atr_write::a_reserved_value_of_a_global_byte_is_refused` |
+| M547 | only bit 6 of `TA2` checked | the same test |
+| M548 | `TC2` `00` accepted | the same test |
+| M549 | class indicator not checked | the same test |
+| M550 | SPU byte not checked | the same test |
+| M551 | `TC` for T=15 accepted | the same test |
+| M552 | a second `TA` for T=15 accepted | the same test |
+| M553 | `TC` announced as `TB` | `atr_write::the_td_chain_and_tck_are_computed` and the sweep |
+| M554 | `TD` never announces a further `TD` | the chain, `TCK`, length and sweep tests |
+| M555 | `TD` carries only the low bit of its type | the chain test and the sweep |
+| M556 | `TCK` due only by `TD1` | the chain, `TCK` and sweep tests |
+| M557 | `TCK` computed from `TS` | the chain, `TCK`, length and sweep tests |
+| M558 | `K` not put in `T0` | the chain test and the sweep |
+| M559 | an overlong Answer-to-Reset is cut instead of refused | the length test and the sweep |
+| M578 | `TC1` not announced | the chain test and the sweep |
+| M612 | `TA2` naming T=15 written | `atr_write::a_ta2_naming_t15_is_refused_and_one_naming_a_type_not_offered_is_written` |
+| M614 | a descent to T=0 accepted | `atr_write::t0_after_t1_is_out_of_order` |
+| M615 | a `TB` in a second T=15 group accepted | `atr_write::every_undefined_byte_after_t15_is_refused` |
+| M616 | `TC` refused only in the first T=15 group | the same test |
+| M617 | a `TB` of `40` to `7F` after T=15 accepted | the same test |
+| M579 | `TC` written before `TB` | `piv-applet`: `e2e::the_atrs_of_the_flows_are_the_bytes_worked_by_hand`, `a_tpdu_t1_reader_completes_the_flow_with_ifsc_32_and_254_and_with_crc` |
 
 ### Fi, Di, waiting times and PPS
 
@@ -319,14 +360,107 @@ repository and compared with `diff`; every mutation compiled.
 | M135 | `parse` leaves NAD out of the CRC | `t1_blocks::a_crc_block_is_the_body_then_the_fcs_low_byte_first`, `a_wrong_crc_reports_both_values_and_swapped_bytes_are_wrong`, `the_largest_crc_block_is_259_bytes` |
 | M136 | the table is built with the unreflected polynomial | the same five tests as `M130` |
 
+### EF.DIR
+
+Ids `M137` to `M147`. Each applied once to `src/dir.rs` by a script, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy and compared; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M137 | `ApplicationTemplate::from_value` accepts a second AID | `ef_dir::a_template_has_one_and_only_one_application_identifier` |
+| M138 | a file reference of two bytes no longer selects by path (`>= 3`) | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M139 | a one-byte file reference taken as DF name selection | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M140 | path and commands together no longer an error | `ef_dir::selection_follows_the_three_cases_of_8_2_2_3` |
+| M141 | first and next SELECT by AID swap P2 (`02` first) | `ef_dir::select_by_aid_is_00a4_0400_first_and_0402_after` |
+| M142 | every pair of an EF path selected with P1 `02` | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
+| M143 | READ RECORD(S) for EF.DIR P2 `04`, not `05` | `ef_dir::the_access_method_of_the_card_service_data_byte_picks_the_read_command` |
+| M144 | GET DATA INS `CB` | the same test as `M143` |
+| M145 | a reserved access value reads as READ BINARY | the same test as `M143` |
+| M146 | a path of two bytes accepted (retired: two bytes are now accepted, see `M157`) | `ef_dir::a_path_is_selected_pair_by_pair_and_an_ef_ends_with_p1_02` |
+| M147 | a bare `4F` object in EF.DIR returned as `Other` | `ef_dir::ef_dir_is_templates_and_bare_aids_in_any_order` |
+
+### Table 5
+
+Ids `M148` to `M151`. Applied once each to `src/status.rs` or `src/specific.rs` by a script, `cargo test -p apdu-core --test iso7816_4_tables table_5` run, the file restored; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M148 | `StatusWord::class` ends the execution errors at `65`, not `66` | `iso7816_4_tables::table_5_rows_group_as_figure_1_and_the_raw_text` |
+| M149 | `6B00` no longer interindustry in `validity` | the same test |
+| M150 | `response_data_allowed` forbids data from SW1 `65`, not `64` | the same test |
+| M151 | `68XX` no longer interindustry in `validity` | the same test |
+
+### `FF` padding
+
+Ids `M152` and `M153`, applied once each to `src/tlv.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy. The defect: `FF` was read as the start of a tag, though §5.2.2.1 makes it padding by default, so `FF 4F 01 A0` in EF.DIR gave an object with tag `FF4F` instead of the AID.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M152 | `FF` is never skipped | `ef_dir::ff_padding_between_entries_is_skipped_by_default`, `ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
+| M153 | `FF` is skipped even with `with_ff_tags` | `ef_dir::ff_starts_a_tag_only_when_the_data_coding_byte_declares_it` |
+
+### Application identifier length
+
+Ids `M154` to `M156`, applied once each to `src/dir.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy. The defect: a 17-byte or empty `4F` was accepted as an application identifier; §8.2.1.2 says "up to sixteen bytes", and an empty one would give a SELECT with no data field.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M154 | an empty identifier is accepted | `ef_dir::an_application_identifier_has_one_to_sixteen_bytes` |
+| M155 | a 17-byte identifier is accepted | the same test |
+| M156 | a bare `4F` object in EF.DIR is not checked | the same test |
+
+`M157`, applied once to `src/dir.rs`, `cargo test -p apdu-core --test ef_dir` run, the file restored from a copy.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M157 | `select_path` refuses a path of two bytes (`path.len() < 4`) | `ef_dir::a_two_byte_file_reference_classed_as_a_path_can_be_selected` |
+
+`M158` and `M159`, applied once each, `cargo test -p apdu-core --test timing_clock` run, the file restored from a copy.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M158 | `FiDi::etus` multiplies without saturating | `timing_clock::an_etu_count_or_a_cwi_too_large_for_the_result_saturates` |
+| M159 | `Params::cwt_etu` shifts without the check (`11 + (1u32 << cwi)`) | the same test |
+
+### Card capabilities from two places, logical channels and ENVELOPE `C3`
+
+`M360` to `M368`, applied once each to `src/channel.rs` by a script, `cargo test -p apdu-core -p apdu-exchange --test channels` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by (`tests/channels.rs`) |
+|---|---|---|
+| M360 | the card-assigned open carries no Le | `the_five_forms_of_table_41` |
+| M361 | channel numbers are not bounded below, and 20 is taken | `channel_numbers_outside_1_to_19_are_refused` |
+| M362 | close by CLA is built on the basic channel | `closing_the_channel_of_cla_needs_a_non_basic_one` |
+| M363 | a class without a channel builds a command | `only_interindustry_classes_have_channels` |
+| M364 | `80nn` is read as an open | `every_p1_p2_is_one_form_or_reserved_and_the_builder_round_trips` |
+| M365 | assigned channel 0 is accepted | `the_assigned_channel_is_one_byte_from_01_to_13` |
+| M366 | the status of the open is not looked at | the same test |
+| M367 | a warning is not a completion | `completed_is_normal_or_warning_processing` |
+| M368 | the first of several bytes is taken | `the_assigned_channel_is_one_byte_from_01_to_13` |
+
+`M160` to `M170`, applied once each to `src/envelope.rs` (`M160` to `M163`), `src/historical.rs` (`M164` to `M166`, `M168` to `M170`) or `src/ef_atr.rs` (`M167`) by a script, `cargo test` run for the file's test (`iso7816_4` or `fcp_initial` here, `card` of `apdu-exchange` for `M168` to `M170`), the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by |
+|---|---|---|
+| M160 | the chaining bit is not set on a split `C3` string | `iso7816_4::a_long_data_object_is_split_under_command_chaining` |
+| M161 | a split `C3` string is accepted under any class byte | `iso7816_4::a_long_data_object_is_refused_where_there_is_no_chaining_bit` |
+| M162 | a `C2` string is chained too | `iso7816_4::the_splitter_cuts_at_255_bytes` and others |
+| M163 | the last `C3` command has the chaining bit as well | `iso7816_4::a_long_data_object_is_split_under_command_chaining` |
+| M164 | "no logical channel" is ignored | `iso7816_4::the_channel_bits_say_which_class_bytes_may_be_used` |
+| M165 | five channels take Table 2 only | the same test |
+| M166 | Table 2 only lets channel 4 through | the same test |
+| M167 | no third table is read from EF.ATR | `fcp_initial::ef_atr_states_the_software_function_tables` |
+| M168 | chaining needs both places | `card::a_capability_stated_in_either_place_is_stated` |
+| M169 | extended fields are read from the first place only | the same test |
+| M170 | the first place wins where the channel bits differ | `card::places_that_disagree_on_channels_do_not_narrow_them` |
+
 ### Re-reading of 2026-12-25
 
-Ids `M140` to `M143`. Applied once each with a scripted replacement, the changed line printed, `cargo clean -p apdu-core` and `cargo test -p apdu-core --test <file>` run, the file restored from a copy outside the repository and compared with `diff`; every mutation compiled.
+Ids `M800` to `M803`. Applied once each with a scripted replacement, the changed line printed, `cargo clean -p apdu-core` and `cargo test -p apdu-core --test <file>` run, the file restored from a copy outside the repository and compared with `diff`; every mutation compiled.
 The tables of ISO/IEC 7816-3 (Tables 7 and 8) and ISO/IEC 7816-4 (Tables 4, 6, 85 to 88) were read from positioned text runs of the PDF, because the extracted text of Tables 7 and 8 lists the cells out of order.
 
 | Id | Mutation | Caught by |
 |---|---|---|
-| M140 | a header-only command parsed as `Form::Extended` | `command_forms::parse_every_short_case`, `encode_then_parse_agrees_on_every_form_and_case` |
-| M141 | `MAX_ATR_LEN` 32 | `atr::the_longest_atr_parses_with_all_thirty_one_groups` |
-| M142 | `Block::parse` checks NAD and PCB before the LRC | `t1_blocks::a_corrupted_pcb_reads_as_an_lrc_error_not_an_unknown_encoding` |
-| M143 | `Pps::parse` does not refuse bit 8 of `PPS0` | `fidi_pps::parse_refuses_each_broken_frame_with_its_own_error` |
+| M800 | a header-only command parsed as `Form::Extended` | `command_forms::parse_every_short_case`, `encode_then_parse_agrees_on_every_form_and_case` |
+| M801 | `MAX_ATR_LEN` 32 | `atr::the_longest_atr_parses_with_all_thirty_one_groups` |
+| M802 | `Block::parse` checks NAD and PCB before the LRC | `t1_blocks::a_corrupted_pcb_reads_as_an_lrc_error_not_an_unknown_encoding` |
+| M803 | `Pps::parse` does not refuse bit 8 of `PPS0` | `fidi_pps::parse_refuses_each_broken_frame_with_its_own_error` |

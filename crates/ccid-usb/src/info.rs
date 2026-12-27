@@ -3,8 +3,8 @@
 use apdu_exchange::Capabilities;
 use ccid_proto::HEADER_LEN;
 use usb_descriptors::{
-    CcidContext, Configuration, Direction, EndpointDescriptor, ExchangeLevel, Features, Profile,
-    Protocols, SmartCardKind, TransferType, classify,
+    CcidContext, Configuration, Direction, EndpointDescriptor, ExchangeLevel, Features,
+    InterfaceView, Profile, Protocols, SmartCardKind, TransferType, classify,
 };
 
 use crate::SetupError;
@@ -30,7 +30,7 @@ pub struct EndpointInfo {
 }
 
 impl EndpointInfo {
-    fn from_descriptor(e: &EndpointDescriptor<'_>) -> Self {
+    pub(crate) fn from_descriptor(e: &EndpointDescriptor<'_>) -> Self {
         Self {
             address: e.address(),
             max_packet_size: e.max_packet_size(),
@@ -38,14 +38,17 @@ impl EndpointInfo {
     }
 }
 
-/// The APDU exchange level of a reader this crate can drive. CCID 1.1 §5.1 (`dwFeatures`),
-/// §3.2.2.
+/// The exchange level of a reader this crate can drive. CCID 1.1 §5.1 (`dwFeatures`),
+/// §3.2.1, §3.2.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApduLevel {
     /// 00020000h: short APDUs only. CCID 1.1 §3.2.2: "only accepts short APDU".
     Short,
     /// 00040000h: short and extended APDUs. CCID 1.1 §3.2.2: "accepts both".
     Extended,
+    /// 00010000h: the host sends the card's transmission blocks itself, here T=1 ones through
+    /// [`T1Reader`](crate::T1Reader). CCID 1.1 §3.2.1.
+    Tpdu,
 }
 
 /// A CCID reader as its configuration descriptor describes it, checked to be one this crate can
@@ -77,12 +80,20 @@ pub struct ReaderInfo {
     pub protocols: Protocols,
     /// `bMaxCCIDBusySlots`. CCID 1.1 §5.1.
     pub max_busy_slots: u8,
+    /// `dwMaxIFSD`, offset 28: the largest IFSD the reader takes for T=1. CCID 1.1 §5.1.
+    pub max_ifsd: u32,
     /// `bNumClockSupported`, offset 18: how many clock frequencies `GET_CLOCK_FREQUENCIES`
     /// lists; 0 means the request need not be supported. CCID 1.1 §5.1, §5.3.2.
     pub num_clocks_supported: u8,
     /// `bNumDataRatesSupported`, offset 27: how many data rates `GET_DATA_RATES` lists; 0 means
     /// the request need not be supported. CCID 1.1 §5.1, §5.3.3.
     pub num_data_rates_supported: u8,
+    /// `dwDefaultClock`, offset 10, in kHz: the clock that reads the ATR. CCID 1.1 §5.1, §1.2.
+    pub default_clock_khz: u32,
+    /// `dwMaximumClock`, offset 14, in kHz. CCID 1.1 §5.1.
+    pub max_clock_khz: u32,
+    /// `dwMaxDataRate`, offset 23, in bits per second. CCID 1.1 §5.1.
+    pub max_data_rate_bps: u32,
 }
 
 impl ReaderInfo {
@@ -97,7 +108,18 @@ impl ReaderInfo {
     /// descriptor breaks, an unsupported exchange level, a `dwMaxCCIDMessageLength` that leaves
     /// no room.
     pub fn from_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
-        Self::parse(configuration, true)
+        Self::parse(configuration, true, false, false)
+    }
+
+    /// As [`from_configuration`](Self::from_configuration) for a TPDU level reader
+    /// (`dwFeatures` 00010000h), to be driven by [`T1Reader`](crate::T1Reader). CCID 1.1 §3.2.1.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_configuration`](Self::from_configuration); any other level is
+    /// [`SetupError::UnsupportedExchangeLevel`].
+    pub fn from_tpdu_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
+        Self::parse(configuration, true, false, true)
     }
 
     /// As [`from_configuration`](Self::from_configuration) but the findings of
@@ -110,37 +132,33 @@ impl ReaderInfo {
     /// As [`from_configuration`](Self::from_configuration), except
     /// [`SetupError::InvalidDescriptor`] is never returned.
     pub fn from_configuration_lenient(configuration: &[u8]) -> Result<Self, SetupError> {
-        Self::parse(configuration, false)
+        Self::parse(configuration, false, false, false)
     }
 
-    fn parse(configuration: &[u8], strict: bool) -> Result<Self, SetupError> {
+    /// Reads the first ICCD **bulk** interface (protocol 00h carrying the values ICCD 1.0 §5.1
+    /// fixes) for [`IccdReader`](crate::IccdReader). Only the structural checks of
+    /// [`from_configuration_lenient`](Self::from_configuration_lenient) apply: the CCID 1.1 rules
+    /// of `CcidDescriptor::validate` are not ICCD's. Telling ICCD bulk from CCID is
+    /// `usb_descriptors::classify`'s fingerprint, a heuristic.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::NoIccdInterface`] without such an interface; otherwise as
+    /// [`from_configuration_lenient`](Self::from_configuration_lenient). A character level ICCD
+    /// is [`SetupError::UnsupportedExchangeLevel`].
+    pub fn from_iccd_bulk_configuration(configuration: &[u8]) -> Result<Self, SetupError> {
+        Self::parse(configuration, false, true, false)
+    }
+
+    fn parse(
+        configuration: &[u8],
+        strict: bool,
+        iccd_bulk: bool,
+        tpdu: bool,
+    ) -> Result<Self, SetupError> {
         let cfg = Configuration::parse(configuration).map_err(SetupError::Descriptor)?;
 
-        let mut iccd: Option<SmartCardKind> = None;
-        let mut chosen = None;
-        for view in cfg.interfaces() {
-            let view = view.map_err(SetupError::Descriptor)?;
-            let Some(class) = classify(&view) else {
-                continue;
-            };
-            match class.kind {
-                SmartCardKind::Ccid => {
-                    chosen = Some(view);
-                    break;
-                }
-                // Protocol 00h with fewer than two endpoints: CCID by intent, and the endpoint
-                // check below says what is wrong with it.
-                SmartCardKind::Unknown if view.interface.protocol() == 0 => {
-                    chosen = Some(view);
-                    break;
-                }
-                SmartCardKind::Unknown => {}
-                other => iccd = iccd.or(Some(other)),
-            }
-        }
-        let Some(view) = chosen else {
-            return Err(iccd.map_or(SetupError::NoCcidInterface, SetupError::IccdInterface));
-        };
+        let view = choose_interface(&cfg, iccd_bulk)?;
 
         let interface = view.interface;
         let declared = interface.num_endpoints();
@@ -178,8 +196,9 @@ impl ReaderInfo {
 
         let features = descriptor.features();
         let level = match features.exchange_level() {
-            ExchangeLevel::ShortApdu => ApduLevel::Short,
-            ExchangeLevel::ShortAndExtendedApdu => ApduLevel::Extended,
+            ExchangeLevel::ShortApdu if !tpdu => ApduLevel::Short,
+            ExchangeLevel::ShortAndExtendedApdu if !tpdu => ApduLevel::Extended,
+            ExchangeLevel::Tpdu if tpdu => ApduLevel::Tpdu,
             other => return Err(SetupError::UnsupportedExchangeLevel(other)),
         };
 
@@ -212,8 +231,12 @@ impl ReaderInfo {
             max_message_length,
             protocols: descriptor.protocols(),
             max_busy_slots: descriptor.max_busy_slots(),
+            max_ifsd: descriptor.max_ifsd(),
             num_clocks_supported: descriptor.num_clocks_supported(),
             num_data_rates_supported: descriptor.num_data_rates_supported(),
+            default_clock_khz: descriptor.default_clock_khz(),
+            max_clock_khz: descriptor.maximum_clock_khz(),
+            max_data_rate_bps: descriptor.max_data_rate_bps(),
         })
     }
 
@@ -228,12 +251,11 @@ impl ReaderInfo {
 
     /// The [`Capabilities`] `apdu-exchange` needs.
     ///
-    /// * `reader_resolves` is true at both APDU levels: the reader performs GET RESPONSE and
-    ///   answers `6Cxx` itself (CCID 1.1 §3.2.2, §7.3, T=0 case 4 and case 2 sequences; §5.1
-    ///   `bClassGetResponse`; the mapping is ISO/IEC 7816-3:2006 §12.2.3 case 2S.3, §12.2.5 case
-    ///   4S.3, §12.2.6 case 2E.2). That is shown for T=0 only: for a T=1 card the APDU is carried
-    ///   unchanged (7816-3:2006 §12.3), the standards do not say the reader resolves `61xx` or
-    ///   `6Cxx` there, and ISO/IEC 7816-4:2005 §5.1.3 leaves them to the application.
+    /// * `reader_resolves` is false at every level, so the host follows `61xx` and resends after `6Cxx`.
+    ///   For a T=1 card the APDU is carried unchanged (ISO/IEC 7816-3:2006 §12.3.5), so both reach the host.
+    ///   For a T=0 card a reader at an APDU level maps the APDU onto TPDUs (CCID 1.1 §3.2.2, §7.3), but the
+    ///   mapping still passes some on: the status of the second response TPDU of case 4S.3 (§12.2.5), and a
+    ///   first answer of case 4S.1. Where the reader did resolve them the host sees `9000` and does nothing.
     /// * Short level: `max_command` is the short APDU maximum (261) limited by
     ///   [`max_data_per_message`](Self::max_data_per_message), because a short level command is
     ///   one `XfrBlock` (CCID 1.1 §6.1.4); `max_response` is 258 limited the same way, because a
@@ -242,15 +264,49 @@ impl ReaderInfo {
     ///   `dwMaxCCIDMessageLength` is, because a command larger than one message goes out in
     ///   several `XfrBlock`s with the `wLevelParameter` values of CCID 1.1 §6.1.4 (the response
     ///   comes back the same way, §6.2.1), so `max_response` is 65 538.
+    /// * TPDU level: the extended limits, because T=1 carries the APDU unchanged in chained
+    ///   blocks (ISO/IEC 7816-3:2006 §12.3); the reader only transports blocks (CCID 1.1 §3.2.1).
     #[must_use]
     pub fn capabilities(&self) -> Capabilities {
         let room = self.max_data_per_message();
         match self.level {
             ApduLevel::Short => Capabilities::SHORT_APDU
                 .with_max_command(SHORT_MAX_COMMAND.min(room))
-                .with_max_response(SHORT_MAX_RESPONSE.min(room))
-                .with_reader_resolves(true),
-            ApduLevel::Extended => Capabilities::EXTENDED_APDU.with_reader_resolves(true),
+                .with_max_response(SHORT_MAX_RESPONSE.min(room)),
+            ApduLevel::Extended | ApduLevel::Tpdu => Capabilities::EXTENDED_APDU,
         }
     }
+}
+
+/// The interface [`ReaderInfo`] reads: the first CCID one, or with `iccd_bulk` the first ICCD
+/// bulk one.
+fn choose_interface<'a>(
+    cfg: &Configuration<'a>,
+    iccd_bulk: bool,
+) -> Result<InterfaceView<'a>, SetupError> {
+    let mut iccd: Option<SmartCardKind> = None;
+    for view in cfg.interfaces() {
+        let view = view.map_err(SetupError::Descriptor)?;
+        let Some(class) = classify(&view) else {
+            continue;
+        };
+        if iccd_bulk {
+            if class.kind == SmartCardKind::IccdBulk {
+                return Ok(view);
+            }
+            continue;
+        }
+        match class.kind {
+            SmartCardKind::Ccid => return Ok(view),
+            // Protocol 00h with fewer than two endpoints: CCID by intent, and the endpoint check
+            // says what is wrong with it.
+            SmartCardKind::Unknown if view.interface.protocol() == 0 => return Ok(view),
+            SmartCardKind::Unknown => {}
+            other => iccd = iccd.or(Some(other)),
+        }
+    }
+    if iccd_bulk {
+        return Err(SetupError::NoIccdInterface);
+    }
+    Err(iccd.map_or(SetupError::NoCcidInterface, SetupError::IccdInterface))
 }

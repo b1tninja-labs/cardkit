@@ -17,8 +17,12 @@
 //!   meaning lives here.
 //! * [`set_chaining`], [`clear_chaining`], [`is_chaining`] and [`Fragmenter`] implement command
 //!   chaining on the CLA byte.
+//! * [`CardChannels`] is the card side of logical channels: the open channels, what each keeps and
+//!   MANAGE CHANNEL.
 //! * [`get_response`] and [`get_response_for`] build the GET RESPONSE command, [`reissue_with_exact_le`]
 //!   the command repeated after `6Cxx`, and [`envelope`] and [`EnvelopeSplitter`] the ENVELOPE command.
+//! * [`ManageChannel`] builds MANAGE CHANNEL (open and close) and [`assigned_channel`] reads the number a card
+//!   assigns.
 //! * [`Class`] reads a class byte (chaining, secure messaging, logical channel) and
 //!   [`try_set_chaining`] and [`try_clear_chaining`] edit the chaining bit only where it is one.
 //! * [`t1`] is the T=1 block framing of ISO/IEC 7816-3:2006 §11: [`t1::Block`], the classified
@@ -30,8 +34,10 @@
 //! * [`FileControlParameters`] reads tag `82` (file descriptor and data coding byte) and tag `8A` (life cycle) of a
 //!   file's control parameters, [`InitialAccess`] the initial access data of §8.1.2, [`EfAtr`] the content of
 //!   EF.ATR, and [`tlv_objects`] the BER-TLV they are written in.
+//! * [`EfDir`] reads the application templates of EF.DIR, [`read_dir_atr`], [`select_by_df_name`] and [`select_path`]
+//!   build the commands that read it and select an application.
 //! * [`Atr`] parses the structure of an Answer-to-Reset (ISO/IEC 7816-3:2006 §8): interface bytes, offered
-//!   protocols, historical bytes and the check byte.
+//!   protocols, historical bytes and the check byte; [`AtrSpec`] writes one for a card.
 //!
 //! ```
 //! use apdu_core::{Command, Form, Fragmenter};
@@ -53,9 +59,13 @@
 #![no_std]
 
 mod atr;
+mod atr_write;
 mod chain;
+mod channel;
+mod channel_card;
 mod class;
 mod command;
+mod dir;
 mod ef_atr;
 mod envelope;
 mod error;
@@ -76,13 +86,24 @@ pub use atr::{
     ClockPhase, ClockStop, Di, Fi, FiDi, FiDiError, Group, MAX_ATR_LEN, ProtocolSet, SpecificMode,
     SpuUse, StartingParameters, TS_DIRECT, TS_INVERSE, TimingError,
 };
+pub use atr_write::{AtrGroup, AtrSpec, AtrWriteError};
 pub use chain::{
     CHAINING_BIT, DEFAULT_CHUNK_LEN, Fragmenter, MAX_CHUNK_LEN, clear_chaining, is_chaining,
     set_chaining,
 };
+pub use channel::{
+    ChannelError, MANAGE_CHANNEL_INS, MAX_CHANNEL, ManageChannel, assigned_channel, is_completed,
+};
+pub use channel_card::{CardChannels, ChannelAnswer, channel_capability_bits, on_basic_channel};
 pub use class::{Class, SecureMessaging, ins_is_valid, try_clear_chaining, try_set_chaining};
 pub use command::{
     Command, EXTENDED_MAX_LC, EXTENDED_MAX_LE, Form, HEADER_LEN, SHORT_MAX_LC, SHORT_MAX_LE,
+};
+pub use dir::{
+    AppSelection, ApplicationTemplate, DirEntry, DirError, EfDir, PathError, PathSelects,
+    PathTarget, SelectionError, TAG_APPLICATION_IDENTIFIER, TAG_APPLICATION_LABEL,
+    TAG_APPLICATION_TEMPLATE, TAG_COMMAND_APDU, TAG_FILE_REFERENCE, TAG_URL, read_dir_atr,
+    select_by_df_name, select_path,
 };
 pub use ef_atr::{EF_ATR_PATH, EF_DIR_PATH, EF_DIR_SHORT_ID, EfAtr};
 pub use envelope::{
@@ -97,8 +118,9 @@ pub use fcp::{
 pub use get_response::{GET_RESPONSE_INS, get_response, get_response_for, reissue_with_exact_le};
 pub use historical::{
     CapabilityTables, CardCapabilities, CardServiceData, Category, ChannelAssignment,
-    CompactObject, CountryIndicator, DataCodingByte, DirAtrAccess, Historical, HistoricalError,
-    MaxChannels, ObjectKind, SelectionMethods, StatusIndicator, WriteBehaviour,
+    ChannelSupport, CompactObject, CountryIndicator, DataCodingByte, DirAtrAccess, Historical,
+    HistoricalError, MaxChannels, ObjectKind, SelectionMethods, StatedCapabilities,
+    StatusIndicator, WriteBehaviour,
 };
 pub use initial::{InitialAccess, InitialAccessError};
 pub use ins::{DefinedIn, InsKind, Instruction, ins_data_is_ber_tlv, ins_kind};

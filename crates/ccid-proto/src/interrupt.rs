@@ -47,29 +47,31 @@ impl<'a> SlotChanges<'a> {
         self.0
     }
 
-    fn bit(&self, bit: usize) -> bool {
+    /// Bit `which` (0 current state, 1 changed) of `slot`. Four slots to a byte: no slot number
+    /// is multiplied, so none overflows.
+    fn bit(&self, slot: usize, which: usize) -> bool {
         self.0
-            .get(bit / 8)
-            .is_some_and(|b| (b >> (bit % 8)) & 1 != 0)
+            .get(slot / 4)
+            .is_some_and(|b| (b >> (2 * (slot % 4) + which)) & 1 != 0)
     }
 
     /// Current state of `slot`: `true` if an ICC is present. A slot beyond the bytes reads
     /// `false`.
     #[must_use]
     pub fn present(&self, slot: usize) -> bool {
-        self.bit(2 * slot)
+        self.bit(slot, 0)
     }
 
     /// Whether `slot` changed since the last message. A slot beyond the bytes reads `false`.
     #[must_use]
     pub fn changed(&self, slot: usize) -> bool {
-        self.bit(2 * slot + 1)
+        self.bit(slot, 1)
     }
 
     /// Bytes needed for `slots` slots: 2 bits each, "rounded up to the nearest byte".
     #[must_use]
     pub fn byte_len_for_slots(slots: usize) -> usize {
-        (2 * slots).div_ceil(8)
+        slots.div_ceil(4)
     }
 
     /// Set the two bits of `slot` in `buf`, leaving the other bits alone.
@@ -78,11 +80,11 @@ impl<'a> SlotChanges<'a> {
     ///
     /// [`Error::BufferTooSmall`] if `buf` is too short to hold `slot`.
     pub fn set(buf: &mut [u8], slot: usize, present: bool, changed: bool) -> Result<(), Error> {
-        let needed = Self::byte_len_for_slots(slot + 1);
-        let Some(byte) = buf.get_mut(2 * slot / 8) else {
+        let needed = Self::byte_len_for_slots(slot.saturating_add(1));
+        let Some(byte) = buf.get_mut(slot / 4) else {
             return Err(Error::BufferTooSmall { needed });
         };
-        let shift = 2 * slot % 8;
+        let shift = 2 * (slot % 4);
         *byte &= !(0b11 << shift);
         *byte |= (u8::from(present) | (u8::from(changed) << 1)) << shift;
         Ok(())

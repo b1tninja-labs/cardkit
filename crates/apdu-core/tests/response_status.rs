@@ -276,3 +276,30 @@ fn sw1_66_is_an_execution_error_with_the_rest_of_64_to_66() {
         }
     );
 }
+
+/// Card-direction encoding: data then SW1 SW2, and `parse` reads back what `encode_into` wrote.
+/// Constructed: the vector is `01 02 03` with `90 00`, not taken from the standard.
+#[test]
+fn response_encodes_data_then_status_and_parses_back() {
+    let mut out = [0xEE; 8];
+    let n = Response::encode_into(&[1, 2, 3], StatusWord::SUCCESS, &mut out).unwrap();
+    assert_eq!(&out[..n], &[1, 2, 3, 0x90, 0x00]);
+    assert_eq!(out[5], 0xEE, "bytes past the response are untouched");
+    let r = Response::parse(&out[..n]).unwrap();
+    assert_eq!((r.data, r.status), (&[1u8, 2, 3][..], StatusWord::SUCCESS));
+    let n = Response::encode_into(&[], StatusWord::new(0x6A, 0x82), &mut out).unwrap();
+    assert_eq!(&out[..n], &[0x6A, 0x82]);
+}
+
+#[test]
+fn response_encode_into_a_small_buffer_writes_nothing() {
+    let mut out = [0xEE; 4];
+    assert_eq!(
+        Response::encode_into(&[1, 2, 3], StatusWord::SUCCESS, &mut out),
+        Err(Error::BufferTooSmall {
+            needed: 5,
+            available: 4
+        })
+    );
+    assert_eq!(out, [0xEE; 4]);
+}

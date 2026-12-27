@@ -10,9 +10,7 @@ use core::fmt;
 use apdu_core::{Atr, ClockStop as CardClockStop, FiDiError};
 use ccid_proto::{ClockStop, ProtocolParameters, T0Parameters, T1Parameters};
 
-/// The `bmFindexDindex` of the default `Fi` = 372 and `Di` = 1: Table 7 code `0001` (372, 5 MHz,
-/// the default `f (max.)`) and Table 8 code `0001`. ISO/IEC 7816-3:2006 §8.3.
-const DEFAULT_FINDEX_DINDEX: u8 = 0x11;
+use crate::speed::{DEFAULT_FINDEX_DINDEX, default_findex_dindex};
 
 /// `WI` when `TC2` is absent. ISO/IEC 7816-3:2006 §10.2.
 const DEFAULT_WI: u8 = 10;
@@ -36,7 +34,8 @@ pub enum FiDiChoice {
     /// The values `TA1` indicates (the defaults when `TA1` is absent). A reader with automatic PPS
     /// (CCID 1.1 §5.1, 00000080h) performs the PPS exchange "according to the active parameters".
     Indicated,
-    /// `Fi` = 372, `Di` = 1, whatever `TA1` says. ISO/IEC 7816-3:2006 §8.3.
+    /// `Fi` = 372, `Di` = 1, whatever `TA1` says: `11h`, or `01h` when `TA1` says `f (max.)` is
+    /// 4 MHz (bits 8 to 5 `0000`). ISO/IEC 7816-3:2006 §8.3.
     Default,
 }
 
@@ -65,7 +64,13 @@ pub enum AtrParametersError {
     /// Bits 8 to 5 of the first `TB` for T=1 are above 9: "`A` to `F` are reserved".
     /// ISO/IEC 7816-3:2006 §11.4.3.
     ReservedBwi(u8),
-    /// The reader's `dwProtocols` does not list the protocol the card starts with. CCID 1.1 §5.1.
+    /// The card's Answer-to-Reset does not offer the protocol asked of
+    /// `Reader::negotiate_pps`. ISO/IEC 7816-3:2006 §8.2.3.
+    ProtocolNotOfferedByCard {
+        /// The type `T`.
+        t: u8,
+    },
+    /// The reader's `dwProtocols` does not list the protocol. CCID 1.1 §5.1.
     ProtocolNotSupportedByReader {
         /// The type `T`.
         t: u8,
@@ -81,6 +86,7 @@ impl fmt::Display for AtrParametersError {
             Self::ReservedWi => f.write_str("TC2 is 00h, reserved"),
             Self::ReservedIfsc(v) => write!(f, "IFSC {v:#04x} is reserved"),
             Self::ReservedBwi(v) => write!(f, "BWI {v} is reserved"),
+            Self::ProtocolNotOfferedByCard { t } => write!(f, "the card does not offer T={t}"),
             Self::ProtocolNotSupportedByReader { t } => {
                 write!(f, "the reader's dwProtocols lacks T={t}")
             }
@@ -123,7 +129,7 @@ fn findex_dindex(atr: &Atr<'_>, choice: FiDiChoice) -> Result<u8, AtrParametersE
     }
     // a card in specific mode fixes the values, whatever the caller prefers
     if choice == FiDiChoice::Default && specific.is_none() {
-        return Ok(DEFAULT_FINDEX_DINDEX);
+        return Ok(default_findex_dindex(atr));
     }
     atr.fi_di().map_err(AtrParametersError::ReservedFiDi)?;
     Ok(atr.ta1().unwrap_or(DEFAULT_FINDEX_DINDEX))
@@ -149,7 +155,7 @@ fn clock_stop(atr: &Atr<'_>, reader_can_stop: bool) -> ClockStop {
 ///
 /// | Field | From |
 /// |---|---|
-/// | `bmFindexDindex` | `TA1`, see [`FiDiChoice`]; `11h` when absent |
+/// | `bmFindexDindex` | `TA1`, see [`FiDiChoice`] (also for `01h`); `11h` when `TA1` is absent |
 /// | `bmTCCKST0` | `00h`; `bmTCCKST1` `10h` plus bit 0 = bit 1 of the first `TC` for T=1 (CRC) |
 /// | `bGuardTime` | `TC1` (`N`) as it is (`FFh`: CCID 1.1 and §11.2 agree on 12 etu for T=0, 11 etu for T=1) |
 /// | `bWaitingIntegerT0` | `TC2` (`WI`), 10 when absent |

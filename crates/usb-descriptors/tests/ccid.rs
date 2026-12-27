@@ -733,3 +733,13 @@ fn iccd_interrupt_in_interval_must_be_nonzero() {
     // an interrupt endpoint that is OUT is not the one ICCD §5.2.3 describes
     assert_eq!(run(&with(&with(&ep_int(), 2, &[0x03]), 6, &[0])), []);
 }
+
+// Constructed: the reference ICCD descriptor made one byte longer. The typed view tolerates the
+// surplus, ICCD 1.0 §5.1 Table 5.1-1 fixes bLength at 36h.
+#[test]
+fn iccd_fixes_b_length_at_36h() {
+    let mut d = ccid_iccd_bulk();
+    d[0] = 0x37;
+    d.push(0);
+    assert_eq!(iccd(&d, 0), [fixed("bLength", 0x37)]);
+}

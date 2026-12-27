@@ -4,7 +4,7 @@
 //! written out as literals, the bytes the driver must send are listed in full, and a test fails if either the
 //! sent bytes or the characters consumed differ. Parity, guard time and `WT` are the caller's and are not simulated.
 
-use apdu_core::{Command, StatusWord};
+use apdu_core::{ChannelSupport, Command, StatusWord};
 use apdu_exchange::t0::{Event, Step, T0Error};
 use apdu_exchange::t0_driver::{DriverError, GetResponseLe, T0Driver, T0Options};
 use apdu_exchange::{Chaining, GetResponseCla, Policy, WrongLe};
@@ -722,4 +722,50 @@ fn the_cut_at_ne_of_a_resend_does_not_outlive_that_tpdu() {
     ]);
     let r = run(Command::new(0, 0xB0, 0, 0).with_le(1), D, &chars, 8);
     assert_eq!(ok(&r), (&[1, 3, 4][..], StatusWord(0x9000)));
+}
+
+// --- short fields only and logical channels -------------------------------------------------------------
+
+/// Builds the driver only: a refusal comes before anything is sent.
+fn refusal(command: Command<'_>, opts: T0Options) -> Option<DriverError> {
+    let mut scratch = [0u8; 600];
+    T0Driver::new(command, opts, &mut scratch).err()
+}
+
+#[test]
+fn short_fields_only_refuses_the_extended_cases() {
+    // ISO/IEC 7816-3:2006 §12.1.3: cases 2E, 3E and 4E are for cards stating extended Lc and Le.
+    let opts = D.with_policy(Policy::DEFAULT.with_short_fields_only(true));
+    let data = [0u8; 256];
+    let base = Command::new(0x00, 0xDB, 0x3F, 0xFF);
+    let too_long = Some(DriverError::Apdu(apdu_core::Error::DataTooLong {
+        len: 256,
+        max: 255,
+    }));
+    assert_eq!(refusal(base.with_data(&data), opts), too_long);
+    assert_eq!(refusal(base.with_data(&data).with_le(256), opts), too_long);
+    let le = Some(DriverError::Apdu(apdu_core::Error::LeOutOfRange {
+        le: 257,
+        max: 256,
+    }));
+    assert_eq!(refusal(base.with_le(257), opts), le);
+    assert_eq!(refusal(base.with_data(&data[..1]).with_le(257), opts), le);
+    assert_eq!(
+        refusal(base.with_data(&data[..255]).with_le(256), opts),
+        None
+    );
+    // Without the restriction the same commands are planned.
+    assert_eq!(refusal(base.with_data(&data), D), None);
+    assert_eq!(refusal(base.with_le(257), D), None);
+}
+
+#[test]
+fn the_driver_refuses_a_channel_the_policy_does_not_allow() {
+    let opts = D.with_policy(Policy::DEFAULT.with_channels(ChannelSupport::BasicOnly));
+    let command = Command::new(0x02, 0xB0, 0, 0);
+    assert_eq!(
+        refusal(command, opts),
+        Some(DriverError::LogicalChannelNotAllowed { channel: 2 })
+    );
+    assert_eq!(refusal(command, D), None);
 }

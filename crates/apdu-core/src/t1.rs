@@ -646,12 +646,16 @@ impl Params {
         })
     }
 
-    /// The character waiting time in etu: `11 + 2^CWI`.
+    /// The character waiting time in etu: `11 + 2^CWI`. The field is public and the standard stops at CWI 15; a
+    /// CWI whose result does not fit 32 bits (32 and above) gives `u32::MAX`.
     ///
     /// Source: ISO/IEC 7816-3:2006 §11.4.3 ("CWT = (11 + 2^CWI) etu"; the extracted text shows the exponent flat and
     /// the standard's own check, "the minimum value is CWT = 12 etu", only holds for the exponent: `11 + 2^0`).
     #[must_use]
     pub const fn cwt_etu(&self) -> u32 {
-        11 + (1u32 << self.cwi)
+        match 1u32.checked_shl(self.cwi as u32) {
+            Some(power) => power.saturating_add(11),
+            None => u32::MAX,
+        }
     }
 }

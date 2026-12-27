@@ -4,9 +4,10 @@
 //! no complete APDU for these commands.
 
 use apdu_core::{
-    Class, Command, ENVELOPE_INS_APDU, ENVELOPE_INS_BER_TLV, EnvelopeKind, EnvelopeSplitter, Error,
-    Form, SecureMessaging, StatusWord, Validity, clear_chaining, envelope, ins_is_valid,
-    reissue_with_exact_le, set_chaining, try_clear_chaining, try_set_chaining,
+    CardCapabilities, ChannelSupport, Class, Command, ENVELOPE_INS_APDU, ENVELOPE_INS_BER_TLV,
+    EnvelopeKind, EnvelopeSplitter, Error, Form, SecureMessaging, StatusWord, Validity,
+    clear_chaining, envelope, ins_is_valid, reissue_with_exact_le, set_chaining,
+    try_clear_chaining, try_set_chaining,
 };
 
 // ---- class byte (§5.1.1, Tables 2 and 3) ----
@@ -338,7 +339,7 @@ fn payload(n: usize) -> Vec<u8> {
 fn segment_sizes(n: usize, len: Option<usize>) -> Vec<usize> {
     let data = payload(n);
     let split = match len {
-        None => EnvelopeSplitter::new(0x00, EnvelopeKind::CommandApdu, &data),
+        None => EnvelopeSplitter::new(0x00, EnvelopeKind::CommandApdu, &data).unwrap(),
         Some(l) => {
             EnvelopeSplitter::with_segment_len(0x00, EnvelopeKind::CommandApdu, &data, l).unwrap()
         }
@@ -387,7 +388,7 @@ fn an_extended_command_survives_the_envelope_round_trip() {
 
     let mut rebuilt = Vec::new();
     let mut count = 0;
-    for env in EnvelopeSplitter::new(0x00, EnvelopeKind::CommandApdu, &wire[..n]) {
+    for env in EnvelopeSplitter::new(0x00, EnvelopeKind::CommandApdu, &wire[..n]).unwrap() {
         let mut seg = [0u8; 270];
         let m = env.encode_into(Form::Short, &mut seg).unwrap();
         let (parsed, form) = Command::parse(&seg[..m]).unwrap();
@@ -579,4 +580,80 @@ fn every_6c_answer_is_a_wrong_length_with_its_sw2() {
             "6C{sw2:02X}"
         );
     }
+}
+
+/// §5.1.2: an unchained odd-INS data field is BER-TLV by itself, so a `C3` string longer than a segment goes
+/// under command chaining (§5.1.1.1: bit 5 on every command but the last).
+#[test]
+fn a_long_data_object_is_split_under_command_chaining() {
+    let data = payload(600);
+    for (cla, chained) in [(0x00, 0x10), (0x41, 0x51)] {
+        let got: Vec<_> = EnvelopeSplitter::new(cla, EnvelopeKind::BerTlv, &data)
+            .unwrap()
+            .map(|c| (c.cla, c.ins, c.data.len()))
+            .collect();
+        assert_eq!(
+            got,
+            [(chained, 0xC3, 255), (chained, 0xC3, 255), (cla, 0xC3, 90)]
+        );
+    }
+    // A caller whose string is part of a longer chain sets the bit, and it stays on the last command.
+    let got: Vec<_> = EnvelopeSplitter::new(0x10, EnvelopeKind::BerTlv, &data[..256])
+        .unwrap()
+        .map(|c| c.cla)
+        .collect();
+    assert_eq!(got, [0x10, 0x10]);
+    // INS C2 is even: nothing is asked of a segment, and the CLA is the caller's on all of them.
+    let got: Vec<_> = EnvelopeSplitter::new(0x00, EnvelopeKind::CommandApdu, &data)
+        .unwrap()
+        .map(|c| c.cla)
+        .collect();
+    assert_eq!(got, [0x00, 0x00, 0x00]);
+}
+
+#[test]
+fn a_long_data_object_is_refused_where_there_is_no_chaining_bit() {
+    let data = payload(256);
+    for cla in [0x20, 0x80, 0xFF] {
+        assert_eq!(
+            EnvelopeSplitter::new(cla, EnvelopeKind::BerTlv, &data).err(),
+            Some(Error::ChainingClass { cla })
+        );
+        assert_eq!(
+            EnvelopeSplitter::with_segment_len(cla, EnvelopeKind::BerTlv, &data[..5], 4).err(),
+            Some(Error::ChainingClass { cla })
+        );
+        // One command needs no chaining.
+        let one: Vec<_> = EnvelopeSplitter::new(cla, EnvelopeKind::BerTlv, &data[..255])
+            .unwrap()
+            .map(|c| c.cla)
+            .collect();
+        assert_eq!(one, [cla]);
+    }
+}
+
+#[test]
+fn the_channel_bits_say_which_class_bytes_may_be_used() {
+    // §5.1.1.2 and Table 88, over every third software function table.
+    for third_table in 0..=255u8 {
+        let assigned = third_table & 0x18 != 0;
+        let number = third_table & 0x07;
+        let expected = if !assigned || number == 0 {
+            ChannelSupport::BasicOnly
+        } else if number <= 3 {
+            ChannelSupport::FirstInterindustry
+        } else {
+            ChannelSupport::FurtherInterindustry
+        };
+        let card = CardCapabilities { third_table };
+        assert_eq!(card.channel_support(), expected, "{third_table:02X}");
+    }
+    for cla in [0x00, 0x10, 0x0C, 0x20, 0x80, 0xFF] {
+        assert!(ChannelSupport::BasicOnly.allows(cla), "{cla:02X}");
+    }
+    assert!(!ChannelSupport::BasicOnly.allows(0x01));
+    assert!(!ChannelSupport::BasicOnly.allows(0x40));
+    assert!(ChannelSupport::FirstInterindustry.allows(0x03));
+    assert!(!ChannelSupport::FirstInterindustry.allows(0x40));
+    assert!(ChannelSupport::FurtherInterindustry.allows(0x4F));
 }

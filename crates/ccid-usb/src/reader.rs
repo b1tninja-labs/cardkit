@@ -9,6 +9,7 @@ use ccid_proto::{
 };
 
 use crate::queue::InFlight;
+use crate::speed::{default_findex_dindex, non_default_ta1, usable_findex_dindex};
 use crate::{
     ApduLevel, AtrParametersError, Error, FiDiChoice, ReaderInfo, SetupError, SlotEvent,
     SlotTracker, UsbBulk, UsbControl, UsbControlIn, UsbInterrupt, parameters_from_atr,
@@ -117,6 +118,15 @@ pub enum AtrParametersOutcome {
     /// `dwFeatures` has 00000040h: the reader picks the parameters and the host must not change
     /// them. Nothing was sent. CCID 1.1 §5.1.
     LeftToReader,
+    /// The card is in specific mode (`TA2` present), so it already uses the `Fi`, `Di` of `TA1`,
+    /// and the reader cannot run them (see [`Reader::set_parameters_from_atr_within`]). Nothing
+    /// was sent: telling the reader other values would not change the card. ISO/IEC 7816-3:2006
+    /// §8.3 (a note to Figure 15) recommends that the interface device then warm reset the card
+    /// when `can_change_mode` is true, and deactivate it when not; neither is done here.
+    BeyondReader {
+        /// Bit 8 of `TA2` is 0: the card can leave specific mode. ISO/IEC 7816-3:2006 §8.3.
+        can_change_mode: bool,
+    },
     /// `SetParameters` was sent and accepted.
     Applied {
         /// The structure that went out.
@@ -398,6 +408,19 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     /// is [`select_protocol`]'s and must be in `dwProtocols`. `bClockStop` is 00h unless
     /// `dwFeatures` has 00000100h.
     ///
+    /// On a TPDU level reader with neither 00000040h nor 00000080h the PPS is the host's, and a
+    /// card in negotiable mode keeps `Fd`, `Dd` until one succeeds (ISO/IEC 7816-3:2006 §6.3.1).
+    /// This method has run none, so there `fi_di` is taken as [`FiDiChoice::Default`]. It is for
+    /// the outcomes [`PpsOutcome::NotNeeded`](crate::PpsOutcome::NotNeeded) and
+    /// [`PpsOutcome::BeyondReader`](crate::PpsOutcome::BeyondReader) of
+    /// [`negotiate_pps`](Self::negotiate_pps), which sets the parameters itself otherwise. Do not
+    /// call it after [`PpsOutcome::Negotiated`](crate::PpsOutcome::Negotiated): it would tell the
+    /// reader `Fd`, `Dd` and the first offered protocol while the card is at what was agreed.
+    ///
+    /// `bmFindexDindex` never names a pair the reader cannot run: this is
+    /// [`set_parameters_from_atr_within`](Self::set_parameters_from_atr_within) with the clocks
+    /// and data rate of the class descriptor.
+    ///
     /// # Errors
     ///
     /// [`Error::AtrParameters`] (nothing sent) when the ATR gives no structure or the reader
@@ -406,6 +429,31 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         &mut self,
         atr: &Atr<'_>,
         fi_di: FiDiChoice,
+    ) -> Result<AtrParametersOutcome, Error<U::Error>> {
+        self.set_parameters_from_atr_within(atr, fi_di, &[], &[])
+    }
+
+    /// [`set_parameters_from_atr`](Self::set_parameters_from_atr) judged against the clock
+    /// frequencies (kHz) and data rates (bps) the reader lists, as
+    /// [`negotiate_pps_within`](Self::negotiate_pps_within) judges a PPS proposal: the same test,
+    /// the same meaning of an empty list, the same effect of `dwFeatures` 00000010h and 00000020h.
+    ///
+    /// In negotiable mode with [`FiDiChoice::Indicated`], a `TA1` the reader cannot run is
+    /// replaced by the fastest pair it can run that a PPS may propose (from `Fd` to `Fi` and
+    /// from `Dd` to `Di`, ISO/IEC 7816-3:2006 §9.2), which is what a reader with 00000080h then
+    /// proposes, or by `Fd`, `Dd` (`11h`, `01h` for a card whose `f (max.)` is 4 MHz) when there
+    /// is none. In specific mode nothing can be replaced:
+    /// [`AtrParametersOutcome::BeyondReader`].
+    ///
+    /// # Errors
+    ///
+    /// As [`set_parameters_from_atr`](Self::set_parameters_from_atr).
+    pub fn set_parameters_from_atr_within(
+        &mut self,
+        atr: &Atr<'_>,
+        fi_di: FiDiChoice,
+        clocks_khz: &[u32],
+        data_rates_bps: &[u32],
     ) -> Result<AtrParametersOutcome, Error<U::Error>> {
         let features = self.info.features;
         if features.auto_param_negotiation() {
@@ -422,8 +470,36 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
                 AtrParametersError::ProtocolNotSupportedByReader { t },
             ));
         }
-        let sent = parameters_from_atr(atr, t, fi_di, features.clock_stop())
+        // no PPS has run, and none will unless the host runs it (§6.3.1; CCID 1.1 §5.1)
+        let fi_di = if self.info.level == ApduLevel::Tpdu && !features.auto_pps() {
+            FiDiChoice::Default
+        } else {
+            fi_di
+        };
+        let mut sent = parameters_from_atr(atr, t, fi_di, features.clock_stop())
             .map_err(Error::AtrParameters)?;
+        let findex_dindex = match &mut sent {
+            ProtocolParameters::T0(p) => &mut p.findex_dindex,
+            ProtocolParameters::T1(p) => &mut p.findex_dindex,
+        };
+        // a card in specific mode uses TA1 whatever was asked
+        let asked = non_default_ta1(atr)
+            .filter(|_| atr.specific_mode().is_some() || fi_di == FiDiChoice::Indicated);
+        if let Some(ta1) = asked {
+            let indicated = atr
+                .fi_di()
+                .map_err(|e| Error::AtrParameters(AtrParametersError::ReservedFiDi(e)))?;
+            let usable =
+                usable_findex_dindex(&self.info, ta1, indicated, clocks_khz, data_rates_bps);
+            match atr.specific_mode() {
+                Some(mode) if usable != Some(ta1) => {
+                    return Ok(AtrParametersOutcome::BeyondReader {
+                        can_change_mode: mode.can_change_mode,
+                    });
+                }
+                _ => *findex_dindex = usable.unwrap_or_else(|| default_findex_dindex(atr)),
+            }
+        }
         let reported = self.set_parameters(sent)?;
         Ok(AtrParametersOutcome::Applied { sent, reported })
     }
@@ -644,6 +720,39 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         }
     }
 
+    /// One T=1 block out in a `PC_to_RDR_XfrBlock` (`wLevelParameter` 0000h, RFU at TPDU
+    /// level) and the card's block back: its length, the bytes being [`data`](Self::data).
+    /// `bwi` is `bBWI`. CCID 1.1 §3.2.1, §6.1.4, §7.4.
+    pub(crate) fn xfr_tpdu(&mut self, bwi: u8, block: &[u8]) -> Result<usize, Error<U::Error>> {
+        let max = self.block_room();
+        if block.len() > max {
+            return Err(Error::CommandTooLarge {
+                needed: block.len(),
+                max,
+            });
+        }
+        let reply = self.command(CommandBody::XfrBlock {
+            bwi,
+            level_parameter: LEVEL_BEGINS_AND_ENDS,
+            data: block,
+        })?;
+        Ok(reply.data_len)
+    }
+
+    /// One `PC_to_RDR_Secure` at TPDU level (`bBWI` and `wLevelParameter` 0) and the length of
+    /// the answer, the bytes being [`data`](Self::data). The caller has checked that `operation`
+    /// fits one message. CCID 1.1 §6.1.11.
+    pub(crate) fn secure_tpdu(&mut self, operation: &[u8]) -> Result<usize, Error<U::Error>> {
+        Ok(self
+            .block(Block::Secure, LEVEL_BEGINS_AND_ENDS, operation)?
+            .data_len)
+    }
+
+    /// The first `len` data bytes of the message in the scratch buffer.
+    pub(crate) fn data(&self, len: usize) -> &[u8] {
+        &self.scratch[HEADER_LEN..HEADER_LEN + len]
+    }
+
     /// Copies `len` data bytes of the message in the scratch buffer to `out[at..]`; returns the
     /// new end.
     fn copy_out(&self, len: usize, out: &mut [u8], at: usize) -> Result<usize, Error<U::Error>> {
@@ -660,7 +769,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
 
     /// The most data one `XfrBlock` can carry here: the reader's message size, or the scratch
     /// buffer if that is smaller, minus the header.
-    fn block_room(&self) -> usize {
+    pub(crate) fn block_room(&self) -> usize {
         let message = usize::try_from(self.info.max_message_length)
             .unwrap_or(usize::MAX)
             .min(self.scratch.len());
@@ -761,8 +870,8 @@ impl<U: UsbBulk> Transmit for Reader<'_, U> {
     /// At short APDU level the command must fit one message (`dwMaxCCIDMessageLength` minus 10).
     /// At extended APDU level a larger command is sent in several blocks and a response that
     /// arrives in several blocks is joined, with the `wLevelParameter` and `bChainParameter`
-    /// values of CCID 1.1 §6.1.4 and §6.2.1. The reader performs GET RESPONSE and answers `6Cxx`
-    /// itself at both levels (CCID 1.1 §7.3).
+    /// values of CCID 1.1 §6.1.4 and §6.2.1. A `61xx` or `6Cxx` the reader passes on is returned as it
+    /// is; [`ReaderInfo::capabilities`] leaves it to the caller to act on.
     fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Self::Error> {
         self.block_exchange(Block::Xfr, command, response)
     }
@@ -797,6 +906,9 @@ impl<U: UsbBulk> Reader<'_, U> {
         command: &[u8],
         response: &mut [u8],
     ) -> Result<usize, Error<U::Error>> {
+        if self.info.level == ApduLevel::Tpdu {
+            return Err(Error::TpduLevel);
+        }
         let limit = self.info.max_data_per_message();
         let extended = self.info.level == ApduLevel::Extended;
         if !extended && command.len() > limit {
@@ -878,6 +990,39 @@ impl<U: UsbBulk> Reader<'_, U> {
     /// [`Error::TooManyBusySlots`] (all before anything is sent); [`Error::BufferTooSmall`] or
     /// the backend's error when sending.
     pub fn submit(&mut self, slot: u8, command: &[u8]) -> Result<u8, Error<U::Error>> {
+        self.submit_block(Block::Xfr, slot, command)
+    }
+
+    /// Sends the `abPINOperationDataStructure` `operation` to `slot` as one `PC_to_RDR_Secure`
+    /// (`wLevelParameter` 0000h) and returns without reading the answer, so that a PIN entry
+    /// that waits for the user does not hold up a command for another slot. Everything said of
+    /// [`submit`](Self::submit) applies: the same checks come before anything is sent, the
+    /// structure is never chained (so it must fit one message), and the answer, the
+    /// `RDR_to_PC_DataBlock` of CCID 1.1 §6.1.11.10, is collected with
+    /// [`poll_response`](Self::poll_response). CCID 1.1 §3.1.3, §6.1.11.
+    ///
+    /// CCID 1.1 does not say whether a reader takes a second `Secure` (for example
+    /// `bPINOperation` 04h, cancel) for a slot whose PIN entry is pending: §3.1.3 says a slot
+    /// accepts one command at a time, so this crate refuses it with [`Error::SlotBusy`]; the
+    /// way to stop a pending entry that the standard names is [`abort`](Self::abort).
+    ///
+    /// # Errors
+    ///
+    /// As [`submit`](Self::submit).
+    pub fn submit_secure(&mut self, slot: u8, operation: &[u8]) -> Result<u8, Error<U::Error>> {
+        self.submit_block(Block::Secure, slot, operation)
+    }
+
+    /// Sends one `XfrBlock` or `Secure` message without waiting for the answer.
+    fn submit_block(
+        &mut self,
+        kind: Block,
+        slot: u8,
+        command: &[u8],
+    ) -> Result<u8, Error<U::Error>> {
+        if self.info.level == ApduLevel::Tpdu {
+            return Err(Error::TpduLevel);
+        }
         if slot > self.info.max_slot_index {
             return Err(Error::SlotOutOfRange {
                 slot,
@@ -903,10 +1048,17 @@ impl<U: UsbBulk> Reader<'_, U> {
         let cmd = Command {
             slot,
             seq,
-            body: CommandBody::XfrBlock {
-                bwi: 0,
-                level_parameter: LEVEL_BEGINS_AND_ENDS,
-                data: command,
+            body: match kind {
+                Block::Xfr => CommandBody::XfrBlock {
+                    bwi: 0,
+                    level_parameter: LEVEL_BEGINS_AND_ENDS,
+                    data: command,
+                },
+                Block::Secure => CommandBody::Secure {
+                    bwi: 0,
+                    level_parameter: LEVEL_BEGINS_AND_ENDS,
+                    data: command,
+                },
             },
         };
         self.send(&cmd)?;

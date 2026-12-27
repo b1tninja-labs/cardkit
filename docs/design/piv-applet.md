@@ -1,0 +1,221 @@
+# piv-applet: the card side of the PIV application (rung V0 design, rungs V1 to V3 built)
+
+Written 2026-12-15, V3 added 2026-12-25. Source of the idea: `tpmkit/docs/notes/virtual-smartcard.md` (a research note outside this
+repository, ladder rungs V0 and V1) and `tpmkit/docs/notes/shared-signing-interface.md`. Nothing about a TPM is stated
+here, and `piv-applet` has no dependency on `tpmkit`.
+
+## 1. What the crate is
+
+A pure state machine for the PIV Card Application of NIST SP 800-73-5 Part 2: **one command APDU in, one response
+APDU out**, no I/O, no allocation, `#![no_std]`, `unsafe` forbidden. The crate is to the card what `apdu-exchange` is
+to the host: the same wire bytes, the other direction. It owns no transport and no clock, and in the finished design
+it holds no key: private-key work goes through a `KeyBackend` trait (section 5) that the applet only calls.
+
+Rung V1 built the skeleton: SELECT of the PIV application and GET DATA of the CHUID and of objects that exist but
+are empty. Rung V2 (section 4.1) adds VERIFY of the PIV Card Application PIN with its retry counter and security
+status, GET DATA under the object's read rule, and GET RESPONSE of a response over 256 bytes. Rung V3 (section 4.2)
+adds GENERAL AUTHENTICATE and GENERATE ASYMMETRIC KEY PAIR; a `ccid-device` crate and any reader the OS can see are later rungs and not part of this crate.
+
+## 2. What it reuses
+
+| From | What | Used for |
+|---|---|---|
+| `apdu-core` | `Command::parse` (every short and extended case, ISO length decoding), `StatusWord`, and (added for this crate, section 3) `Response::encode_into` | reading the host's bytes, writing the card's |
+| `piv-model` | `PIV_AID`, `PIV_AID_TRUNCATED`, `PIV_RID`, `DataObject` (tag lookup, read access, response wrapper), `Command` (INS and allowed CLA of the eight PIV commands), `StatusWord` constants, `header`, `DynamicAuthentication`, `ControlReference`, `PublicKey` | recognising commands and objects, the status words, reading and writing the `7C`, `AC` and `7F49` templates |
+| `apdu-exchange` | `exchange`, `Transmit` | **dev-dependency only**: the host peer of the tests. The library does not depend on the host side |
+
+## 3. What `apdu-core` lacked for the card side
+
+Checked on 2026-12-15 by reading `crates/apdu-core/src`, and again on 2026-12-25 after `main` was merged in:
+
+* **Parse a command APDU: present.** `Command::parse(bytes) -> (Command, Form)` decodes cases 1, 2, 3, 4 in the short
+  and the extended form and rejects what fits no case.
+* **Encode a response APDU: absent.** `Response` had `parse` (host direction) and nothing that wrote one. Added the
+  minimum, `Response::encode_into(data, status, out) -> Result<usize, Error>`, in `apdu-core` (the right crate: it is
+  PIV-free framing and `apdu-core` already says `Response` is "data followed by SW1 SW2"). Its row and test are in
+  `crates/apdu-core/ROADMAP.md`.
+* **Responses larger than 256 bytes** are built by the applet, not by `apdu-core`: it needs state (the bytes not yet
+  delivered). V1 avoided it with a 250-byte limit; V2 has the `61 xx` path (section 4.1). The pending response is not a
+  copy: it is the `53` header and a borrow of the caller's value with an offset, so there is no buffer and no
+  allocation. A response computed on the card (V3) has no such value to borrow and is held in a 400-byte buffer of the applet.
+  Extended-length responses are still not built.
+* **Added by `main`, and not used by the applet:** a BER-TLV reader (`tlv_objects`; it reads and does not build, so the
+  applet still writes `53 L value` and reads the tag list itself), the structure of the class byte (`Class`), the
+  interindustry instruction names (`Instruction`, `ins_kind`), the named ISO status words (`Specific`, including `6881`,
+  `6882` and `6884`), and the builders of GET RESPONSE and ENVELOPE and the T=1 block framing. `Response::encode_into`
+  is still the only writer of a response APDU. `piv-model` has no general TLV codec; the applet uses its `7C`, `AC` and `7F49`
+  templates, and keeps its own stricter rules on which objects and values they may hold.
+
+## 4. The behaviour and where each word comes from
+
+The table is the V1 design as V2 left it; section 4.1 is what V2 added.
+
+| Command | Behaviour | Status word and source |
+|---|---|---|
+| SELECT (`00 A4 04 00`, AID) | full or right-truncated AID selects; response is the application property template `61 { 4F AID, 79 { 4F RID } }`, also to a SELECT without Le | `90 00`; any other AID: `6A 82`, selection unchanged (Part 2 §3.1.1). The RID inside `79` is **unverified** (Table 4 says "See Sec. 2.2, Part 1"; ISO/IEC 7816-4:2005 §5.2.4.2 and §8.2.1.2 allow either). Data without Le is **open**: ISO/IEC 7816-4:2005 §7.1.1 says the response data field shall be absent |
+| GET DATA (`00 CB 3F FF`, `5C L tag`) | an object with a value: `53 L value`; an object declared empty: `53 00`; a read rule the security status does not satisfy: refused | `90 00`, or `61 xx` (section 4.1); not held: `6A 82`; rule not satisfied: `69 82` (Part 2 §3.1.2 table) |
+| GET DATA, tag list length in a long BER form | read like the short form | ISO/IEC 7816-4:2005 §5.2.2.2, Table 8; Part 2 footnote 6 gives Lc `05`, the short form |
+| GET DATA, malformed | wrong P1 P2 `6A 86`, bad tag list `6A 80` | Part 1 Table 7; **not in** the GET DATA table of Part 2 §3.1.2, so open |
+| CHANGE REFERENCE DATA, RESET RETRY COUNTER, PUT DATA | refused | `6A 81` (in the tables of §3.2.2, §3.2.3, §3.3.1) |
+| an interindustry CLA that indicates secure messaging (`04`, `08`, `0C` and their variants) | refused | `68 82` (Part 2 §4.2.7; ISO/IEC 7816-4:2005 §5.1.1) |
+| any INS that is not one of the eight, nor GET RESPONSE `C0` | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
+| CLA the command does not allow (the channel number apart, section 4.3) | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading, and **open**: §5.1.1.1 gives `68 84` for chaining that is not supported) |
+| APDU matching no case | refused | `67 00` (ISO/IEC 7816-3:2006 §12.2.1) |
+| Le smaller than the data | `6C xx` with the exact length | ISO/IEC 7816-3:2006 §12.2.1 (the card should not use it in cases 1 and 3); ISO/IEC 7816-4:2005 §5.1.3; SP 800-73-5 Part 2 gives Le `00` for SELECT and GET DATA |
+| GET DATA to an unselected card | `6A 82` (VERIFY and the other PIV commands answer `6A 81`, an unknown INS `6D 00`) | **unverified**: neither Part 2 nor ISO/IEC 7816-4:2005 gives a word; both say an application is selected after reset (§2.3.1, §7.1) |
+
+Rules of the crate (not of the standard): the output buffer is the caller's (`MAX_RESPONSE_LEN` bytes always
+suffice, a smaller one is `BufferTooSmall`, never a panic); a refusal is a response, not a Rust error; the CHUID
+content is not interpreted (a real CHUID has FASC-N, GUID and a signature, Part 1 §3.1.2, and is supplied by the
+caller).
+
+### 4.1 V2: VERIFY, security status, GET RESPONSE
+
+| Case | Behaviour | Source |
+|---|---|---|
+| VERIFY `00 20 00 80 08` padded PIN, right | status TRUE, counter back to the retry value, `90 00` | Part 2 §3.2.1.1 |
+| the same, wrong | status FALSE, counter down by one, `63 CX` | Part 2 §3.2.1.1 |
+| counter 0, data present | `69 83`, nothing compared or changed | Part 2 §3.2.1 |
+| data not in the §2.4.3 form | `6A 80`, nothing changed (the standard also allows `63 CX`; footnote 8 recommends not comparing) | Part 2 §3.2.1.1 |
+| P1 `00`, no data | `90 00` if verified, else `63 CX`; a blocked PIN gives `63 C0`, because `69 83` is stated only for a command with data | Part 2 §3.2.1; **open** for the blocked case |
+| P1 `FF`, no data | status FALSE, counter unchanged, `90 00` | Part 2 §3.2.1 |
+| P1 `FF` with data | `6A 80`, nothing changed | **open**: not stated |
+| P1 neither `00` nor `FF` | `6A 86` | Part 2 §3.2.1 |
+| any key reference but `80` | `6A 88` | Part 2 §3.2.1: without the Discovery Object no other reference can be verified |
+| no PIN configured | `6A 88` | crate rule, **open** |
+| not selected | `6A 81` | **open**: no word found; `6A 81` is in the VERIFY table |
+| CLA `10` | `68 84` | Part 2 Table 2 footnote 2 (chaining only needed for OCC); ISO/IEC 7816-4:2005 §5.1.1.1. `68 84` is **not in** the VERIFY table |
+| GET DATA, read rule "PIN" or "PIN or OCC" | served only while the status is TRUE | Part 1 §3.5 Table 2; Part 2 §2.4 |
+| response data over 256 bytes, or more than Le of a long one | the first part and `61 xx`; `xx` is `00` while 256 or more remain | Part 2 §3.1.2; ISO/IEC 7816-4:2005 §5.1.3; Part 2 Appendix A.6 |
+| GET RESPONSE `00 C0 00 00 Le` | the next part, at most Le and 256 | ISO/IEC 7816-4:2005 §7.6.1 |
+| GET RESPONSE: P1 P2 not `0000`; data or no Le; nothing pending | `6A 86`; `67 00`; `69 85` (the pending response is kept by the first two) | §7.6.1 Table 81 for the first two; `69 85` is **open** |
+| any other command, or a reset | the pending response is discarded | ISO/IEC 7816-4:2005 §5.1.3 ("before issuing any other command") |
+
+Security status (Part 2 §2.4.2): the PIV PIN's indicator is an application indicator. It is FALSE after a reset, is
+left alone by a SELECT of PIV or of an AID the card does not have (§3.1.1), and would be cleared by selecting another
+application, which this card does not have.
+
+Crate rules of V2, not of the standard: one number is both the initial and the reset retry value (the standard names
+two, each 10 or less); the counter lives in the applet value and is not persisted (a caller that keeps it gives
+it back with `with_pin_retries_left`, 0 meaning blocked); `process` that returns
+`BufferTooSmall` changes nothing, the counter included; `PivApplet` is no longer `Copy`, so the counter is not
+snapshotted by accident, and its `Debug` omits the PIN.
+
+Where this design and the standard differed, the standard is followed: V1 answered `6D 00` to `C0`, which Part 2 uses
+(§3.1.2 footnote 5), and V2 answers it; the VERIFY syntax lists CLA `10`, which this applet refuses with `68 84`
+because it has no OCC. CHANGE REFERENCE DATA and RESET
+RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
+
+### 4.2 V3: keys, GENERAL AUTHENTICATE, GENERATE
+
+| Case | Behaviour | Source |
+|---|---|---|
+| GENERAL AUTHENTICATE `00 87 alg key`, `7C { 82 00, 81 x }` | RSA: `x` as long as the modulus, the private operation (signature, authentication, key transport). ECDSA: `x` a hash, never with a key management key | Part 2 §3.2.4, Appendix A.4, A.5.1 |
+| the same with `85 point` | ECDH, `9D` and retired keys only | Part 2 §3.2.4, Appendix A.5.2 |
+| access | `9E` always; `9A`, `9D`, `82` to `95` after VERIFY; `9C` needs a VERIFY with no command between but chain links | Part 1 §3.2.1, §5.1 Table 5 |
+| CLA `10` links | collected (512 bytes at most); another INS, P1 or P2, any other command or a reset drops them; a link with no data is `6A 80` (crate choice: it could keep a chain and a VERIFY alive for ever) | Part 2 §3.2.4; ISO/IEC 7816-4:2005 §5.1.1.1 |
+| GENERATE `00 47 00 key`, `AC { 80 mechanism }` | `7F49` with `86`, or `81` and `82`; needs the administrator's status | Part 2 §3.3.2 |
+
+The `7C` and `AC` templates may be surrounded by padding bytes `00` or `FF` and may hold none (ISO/IEC 7816-4:2005
+§5.2.2.1). An ECDSA signature is at most 72 bytes (P-256) or 104 (P-384). Buffers that held a result are zeroed, best
+effort only: `core::hint::black_box` is a hint, and this crate has no `unsafe` and no dependency for more.
+
+**Administrator authentication is not built and nothing stands in for it.** This design gave none. Part 2 Appendix A.1
+and A.2 use symmetric challenge protocols with `9B`, which need a symmetric operation and random numbers that the seam
+below does not have. GENERATE is therefore always `69 82` to any caller of the crate; its success path is tested inside
+the crate by setting the status field. Adding it is an owner decision: a symmetric operation and a challenge source on
+the backend, or a personalisation entry point. Until then an applet's keys are whatever its backend was given.
+
+Also not built: `9B` in GENERAL AUTHENTICATE, secure messaging key establishment with `04`, the witness and
+challenge requests of Table 7, `public` (no command of this crate reads a public key without generating it). The words
+chosen where the standard names none are the `[open]` rows of the ROADMAP.
+
+### 4.3 Logical channels and MANAGE CHANNEL
+
+SP 800-73-5 Part 2 says nothing of logical channels; everything here is ISO/IEC 7816-4:2005 (§5.1.1, §5.1.1.2,
+§7.1.1, §7.1.2) or, where that is silent, a choice with an `[open]` row in the ROADMAP. The card has channels 0 to 19.
+The table of open channels, MANAGE CHANNEL and the capability bits are not PIV's and are in `apdu-core`
+(`CardChannels<T, N>`, where `T` is what an application keeps per channel).
+
+| Per channel | For the whole card |
+|---|---|
+| open or not; PIV selected or not; the PIN and administrator security statuses | the PIN retry counter; one unfinished chain and one pending response, each tagged with its channel; "the last command was a successful VERIFY" (with its channel) |
+
+A channel is opened by a completed SELECT that names it or by MANAGE CHANNEL. A new channel starts with no security
+status; one opened from a non-basic channel takes that channel's selection (§7.1.2), one opened from the basic channel
+has nothing selected, as this card has after a reset. A command other than SELECT on a channel that is not open, and
+whose class and instruction the card accepts, is `68 81`. A host is told of the channels by the third software function table (`CHANNEL_CAPABILITY_BITS`), which whoever
+writes the Answer-to-Reset puts in the historical bytes.
+
+## 5. The `KeyBackend` seam
+
+The applet holds no key and does no cryptography; it decides who may use a key, and the backend uses it.
+
+```rust
+pub trait KeyBackend {
+    fn generate(&mut self, key: KeyRef, mechanism: MechanismId, public: &mut [u8]) -> Result<usize, KeyError>;
+    fn sign(&mut self, key: KeyRef, algorithm: AlgorithmId, input: &[u8], out: &mut [u8]) -> Result<usize, KeyError>;
+    fn agree(&mut self, key: KeyRef, algorithm: AlgorithmId, peer: &[u8], out: &mut [u8]) -> Result<usize, KeyError>;
+}
+```
+
+It departs from the sketch of the research note in four places: the outputs fill a caller's slice (the sketch left
+this undecided); `sign` and `agree` take the algorithm of P1, so the backend can refuse a key of another one; the error
+is the enum `KeyError` rather than an associated type, because the applet has to turn it into a status word; and
+`public` is left out, having no caller. `NoKeys` is the backend of an applet given none.
+
+* PIN verification stays in the applet; whether the PIN also derives something the backend needs is the open question
+  V4. `sign` takes no authorisation parameter for that reason.
+* No crypto dependency: a software backend would live outside `piv-applet` (decision V3, open). The test backends are
+  mocks.
+
+## 6. Sources: read and not read
+
+Read through the `primarysource` MCP server (`nist_*`, `iso_*`, `itu_*`), first on 2026-12-15 and again, where listed
+with that date, on 2026-12-25:
+
+* SP 800-73-5 Part 2: §3 (Table 2), §3.1.1, §3.1.2, §3.2.4, §3.3.2, §4.2.7; the response-table words of §3.2.1,
+  §3.2.2, §3.2.3 and §3.3.1 through the `nist_search` snippets and the existing `piv-model` tables. On 2026-12-25:
+  §2.3, §2.3.1, §2.5, §3.1.1, §3.1.2 (to the end of its response table), §3.2.4 and Appendix A. Appendix A holds no SELECT trace and no plaintext GET DATA trace; Table 25 (A.6) has one
+  GET DATA under secure messaging (`0C CB 3F FF`, tag list `5C 03 5F C1 05` encrypted).
+* SP 800-73-5 Part 1: §2.2 (the AID), and on 2026-12-25 also §3.3.2 (Discovery), §4.1.1 and §5.6 (Table 7).
+* ISO/IEC 7816-3:2006 §12.2.1 (Table 14: `6700`, `6CXY`, `6D00`).
+* ISO/IEC 7816-4:2005 (`iso:7816-4@2005`): §5.1.3 (Tables 5 and 6): `6E00` "Class not supported", `6D00`, `6700`
+  "Wrong length; no further indication", `6CXX` "Wrong Le field" (the process is aborted; SW2 is the exact length) and
+  `6882` "Secure messaging not supported". On 2026-12-25 also §5.1.1.1 (chaining, `6884`), §5.2.2.2 (BER-TLV lengths),
+  §5.2.4 (tag allocation, template `79`), §7.1 and §7.1.1 (SELECT), §7.4.2 (GET DATA), §8.2.1.2 (AID) and §8.2.2
+  (application selection). No word for "no application selected" was found in them. The 2020 edition, which SP 800-73-5
+  Part 1 names in its references, is not in the corpus and was not read.
+* ITU-T X.690 (02/2021) §8.1.3.3 to §8.1.3.5 and §10.1, on 2026-12-25: `81 L` is the long form for 128 to 255. Erratum 1
+  is a separate text and was not applied. SP 800-73-5 names ISO/IEC 8825-1:2002 and 2015; neither was read. A
+  certificate object over 255 bytes needs `82 HH LL`; not built.
+* For V2, on 2026-12-25: SP 800-73-5 Part 2 §2.4, §2.5, §3 (Table 2), §3.2.1 to §3.2.1.3, §4.2.6, Appendix A.4.1 and
+  the VERIFY retry query of A.6; Part 1 §3.3.2, §3.5 (Table 2, extracted with its rows split; the rules are taken
+  from `piv-model`), §5.1 and §5.6; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3 and §7.6.1; ISO/IEC 7816-3:2006 §12.2.1.
+* For V3, on 2026-12-25: SP 800-73-5 Part 2 §2.4, §3 (Table 2), §3.2.4, §3.3.2, Appendix A.1 to A.5; Part 1 §3.1.3,
+  §3.1.4, §3.2.1, §3.2.2, §5.1 to §5.3; SP 800-78-5 §3.1; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3, §5.2.2.1.
+* Not read: SP 800-76 (the CHUID signature and the BIT group).
+* The response tables of Part 2 §3.1.2 and §3.2.4 were first extracted with their SW1 and SW2 cells shifted between
+  rows; the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns (§3.2.4 read cleanly since).
+  No page image was viewed.
+
+## 7. Owner decisions V1 to V6 (from the research note): all open
+
+None of them is needed by V1. The note's own list, recorded here so that the design does not decide them silently:
+
+* **V1** which design: software PIV applet + TPM keys + virtual reader (design b), or a Microsoft virtual smart card
+  as an interoperability target. `piv-applet` assumes (b) only in that it is a software PIV card.
+* **V2** where the applet lives: a crate in this workspace (what this change does, as the note recommends) or a
+  repository of its own.
+* **V3** where a TPM adapter lives, and whether a software `KeyBackend` may bring a crypto dependency into a
+  workspace whose crates take none.
+* **V4** whether the PIV PIN gates a TPM authorisation value, and whether a TPM's own lockout backs the `63 Cx`
+  retry counter. Needs TCG sources; nothing in `piv-applet` depends on the answer yet.
+* **V5** which route makes the OS see the reader: a driver, USB/IP, or RDP smart-card redirection (`rdpkit`).
+* **V6** importing the TCG documents, which only unblocks `tpmkit`.
+
+## 8. What this design does not settle
+
+Persistence of objects and of the retry counter across power cycles; PUT DATA and the object store; CHANGE REFERENCE
+DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; administrator authentication (§4.2); secure messaging; the contactless
+interface; the Discovery Object; sharing a security status between logical channels. Each is a later row, not a gap in V1.

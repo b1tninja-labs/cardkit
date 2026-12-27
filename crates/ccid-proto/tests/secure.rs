@@ -340,3 +340,24 @@ fn pin_digit_limits_interpretation() {
     };
     assert_eq!(pin_digit_limits(m.pin_max_extra_digit), limits);
 }
+
+// Constructed: two messages. With bNumberMessage 02h the table of CCID 1.1 §6.1.11.7 has
+// bMsgIndex1 and bMsgIndex2 present and bMsgIndex3 absent, so bTeoPrologue is at offset 26.
+#[test]
+fn secure_pin_modification_two_messages_puts_the_prologue_at_26() {
+    let mut data = vec![0x01];
+    data.extend_from_slice(&[
+        0x00, 0x8A, 0x47, 0x04, 0x00, 0x08, 0x07, 0x04, 0x01, 0x03, 0x02, 0x11, 0x04,
+    ]);
+    data.extend_from_slice(&[0x01, 0x02]); // bMsgIndex1, bMsgIndex2
+    data.extend_from_slice(&[0xA1, 0xA2, 0xA3]); // bTeoPrologue
+    data.extend_from_slice(&[0x00, 0x24, 0x00, 0x01]);
+    let bytes = frame(1, 8, 0, &data);
+    let PinOperation::Modify(m) = PinOperation::parse(&data).unwrap() else {
+        panic!()
+    };
+    let t = m.tail_layout().unwrap();
+    assert_eq!(t.msg_indices, &[0x01, 0x02]);
+    assert_eq!(&bytes[26..29], &t.teo_prologue);
+    assert_eq!(&bytes[29..], t.apdu);
+}

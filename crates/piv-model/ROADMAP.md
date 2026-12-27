@@ -41,7 +41,7 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | `53 00` is an empty object. Anchor is P1 §4.1.1 (pre-issuance objects "SHALL be set to zero-length value") with P2 §3.1.2 for the `53` wrapper, not a Part 2 statement (claim 10 of the old ROADMAP). Only the pre-issuance case is in the standard | P1 §4.1.1; P2 §3.1.2 | `wire::empty_object_is_53_00` |
 | [ok] | PIN Usage Policy: b8, b2, b1 of the first byte rejected; bits 7 to 3 as named | P1 §3.3.2 | `wire::pin_usage_policy_bits` |
 | [ok] | Table 1, all twelve rows and five check-mark columns (PIV Card Application PIN, Global PIN, OCC, VCI, Pairing Code Required). The check marks are Wingdings glyphs dropped by both text extractions; read from the PDF by x position (174, 260, 312, 357, 413) with a `pypdf` visitor. Every row agrees with the bit meanings of §3.3.2; "Pairing Code Required" is VCI and not bit 3. No other first byte is a row | P1 §3.3.2 Table 1 | `wire::table_1_every_row_and_every_check_mark`, `wire::pin_usage_policy_bits` |
-| [ok] | PIN is 6 to 8 ASCII digits, padded with `FF` to 8 bytes | P2 §2.4.3 | `wire::pin_is_padded_with_ff_to_eight_bytes` |
+| [ok] | PIN is 6 to 8 ASCII digits, padded with `FF` to 8 bytes | P2 §2.4.3 | `wire::pin_is_padded_with_ff_to_eight_bytes`, `pin::tests::pad_pin_rejects_bad_lengths_and_non_digits` |
 | [ok] | Data model number `0x10`, version `0x01` | P1 §3.1.1; App. A | `wire::data_model_numbers` |
 | [ok] | GENERATE response: tag `86` L 65 or 97; tags `7F49`, `81`, `82`, `AC` | P2 §3.3.2 Tables 11 to 13 | `wire::generate_ec_response_point_tag_and_length` |
 | [ok] | ECDH on `9D`: P1 `11`, P2 `9D`, point in tag `85`, 32-byte shared secret | P2 App. A.5.2.1.1 | `wire::ecdh_on_9d_uses_p1_11_p2_9d_and_tag_85` |
@@ -63,6 +63,17 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | Authenticator template `67` holds `81` (reference data) and `83` (key reference), both mandatory | P3 §3.2.3, Table 3 | `client::table_3_authenticator_template_tags` |
 | [ok] | The `pivConnect` and `pivPutData` return-code lists, read from the raw extraction, where they are in place (the `-layout` extraction displaced them): `pivConnect` PIV_OK, CONNECTION_DESCRIPTION_MALFORMED, CONNECTION_FAILURE, CONNECTION_LOCKED; `pivPutData` seven names after its parameters. Cross-references: "Part 2, Table 3" (application properties) is right (P2 Table 3 is the property template); "Part 1, Table 7" for the mechanism (§3.4.2) is stale, Table 7 of Part 1 is the status words and the mechanism identifiers are Table 6. The crate's mechanism ids follow Table 6 | P3 §3.1.2, §3.4.1, §3.4.2; P1 Tables 6, 7 | `client::return_code_lists_of_every_entry_point` (mutations: `pivPutData` and `pivConnect` lists reordered) |
 | [ok] | Build and test on the 1.85 toolchain | `docs/msrv.md` | `cargo +1.85.0 test -p piv-model` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) |
+| [ok] | SELECT response: tag `61` with `4F` and `79` (holding `4F`) mandatory, `50`, `5F50` and `AC` (repeated one-byte `80`, `06` of value `00`) read and written in the order of Table 3; a missing, repeated (`AC` included) or badly sized listed object is refused, and an empty AID is not written. The `4F` values are not compared with the PIV AID | P2 §3.1.1, Tables 3 to 5 | `templates::constructed_apt_of_the_applet_is_read_and_written_back`, `templates::constructed_apt_with_every_object_of_tables_3_and_5`, `templates::constructed_apt_skips_unlisted_objects_and_refuses_bad_ones`, `templates::constructed_apt_with_two_algorithm_templates_is_refused`, `templates::an_empty_aid_is_not_written` |
+| [ok] | Crate policy: a data object the property template's tables do not list is skipped, at each level, its tag one to three bytes | P2 §3.1.1 (silent) | `templates::constructed_apt_skips_unlisted_objects_and_refuses_bad_ones`, `templates::constructed_apt_skips_unlisted_tags_of_two_and_three_bytes` |
+| [ok] | Dynamic authentication template, command and response: tag `7C` with `80`, `81`, `82`, `85`, an empty one being a request. Table 7 prescribes no order; `write` follows the examples of Appendix A.1 to A.5 (`82 00` before `81` or `85` when there is no witness) | P2 §3.2.4, Table 7; App. A.1 to A.5 | `templates::standard_administration_key_exchanges`, `templates::standard_signature_and_ecdh_templates`, `templates::constructed_orders_with_a_challenge_and_an_exponentiation`, `templates::constructed_authentication_templates_that_are_refused_or_tolerated` |
+| [ok] | The secure messaging key establishment command is `81` then `82 00`, written by `write_key_establishment` | P2 §4.1.8; App. A.6, Table 25 | `templates::standard_key_establishment_command_puts_the_challenge_first`, `templates::constructed_orders_with_a_challenge_and_an_exponentiation` |
+| [ok] | The second command of Table 23 prints `7C 24` over 38 bytes of objects (its Lc disagrees too); this crate writes `7C 26` and refuses the printed length | P2 App. A.2, Table 23 | `templates::standard_mutual_authentication_second_command_and_its_printed_length` |
+| [ok] | Public key template `7F49` for the mechanism asked for: RSA `81` modulus of exactly 256 or 384 bytes and non-empty `82`; ECC `86` of 65 or 97 bytes starting `04`; objects of the other family refused | P2 §3.3.2, Tables 12, 13; P1 §5.3, Table 6 | `templates::constructed_public_keys_of_every_mechanism`, `templates::constructed_public_keys_that_do_not_fit_the_mechanism` |
+| [ok] | Builders write into the caller's buffer, take the shortest length form, write nothing when the buffer is short and refuse more than 65535 bytes (crate limit) | P2 §3.1.1, §3.2.4, §3.3.2 | `templates::constructed_length_forms_change_at_128_and_256_bytes`, `templates::builders_write_nothing_when_they_refuse`, `templates::builders_refuse_values_and_templates_over_65535_bytes`, `templates::control_references_that_would_not_be_read_back_are_not_written` |
+| [ok] | `00` and `FF` may surround a template and are refused inside it; a tag field is one to three bytes, with `00` to `1E` and `80` invalid as second byte | ISO/IEC 7816-4:2005 §5.2.2.1 | `templates::constructed_padding_surrounds_a_template_but_does_not_enter_it`, `templates::constructed_apt_skips_unlisted_tags_of_two_and_three_bytes` |
+| [ok] | Crate policy: length forms short and `81` to `84`, minimal or not; nothing but padding after the template. `FF` is taken as padding without looking for a card that declares it a tag | P2 §3 (silent on length forms); ISO/IEC 7816-4:2005 §5.2.2.1 | `templates::constructed_three_and_four_byte_length_fields_are_read`, `templates::constructed_authentication_templates_that_are_refused_or_tolerated` |
+| [ok] | Control reference template of GENERATE ASYMMETRIC KEY PAIR, built and parsed: `AC` with `80` (mandatory, one of the four mechanisms) and `81` (the parameter: an RSA public exponent, big-endian; the ECC mechanisms take none). Crate policy: either order is read and `80 81` is written; a missing, repeated or unlisted object, an unknown mechanism, and a `81` that is empty or goes with ECC are refused, and the builder writes neither of the last two. The exponent's value is not checked | P2 §3.3.2, Table 11; P1 §5.3, Table 6 | `templates::constructed_control_references_of_every_mechanism`, `templates::constructed_control_references_that_are_refused`, `templates::control_references_that_would_not_be_read_back_are_not_written` [M580 to M591, M596] |
+| [open] | Rules the parsers do not check: the RSA exponent's range, `27` or `2E` but not both in the property template's `AC`, the point lying on the curve, the value lengths inside `7C` | SP 800-78-5 §3.1; P2 §3.1.1, §3.2.4 | none |
 
 ## Mutation proofs
 
@@ -143,6 +154,38 @@ below made at least one test fail.
   `pivPutData` list with `CARD_READER_ERROR` and `INSUFFICIENT_CARD_RESOURCE` swapped: `return_code_lists_of_every_entry_point`;
   `pivConnect` list reversed at its ends (`Ok` moved last): `return_code_lists_of_every_entry_point`,
   `every_code_is_listed_somewhere_and_ok_is_first`; 3DES `key_bits` 192 changed to 168: `families_key_bits_and_deprecation`.
+- 2026-12 round, the three templates (`src/tlv.rs`, `apt.rs`, `authenticate.rs`, `public_key.rs`), each caught by
+  `tests/templates.rs`, some also by the damaged-template sweep: a second tag byte with b8 set, `FF` as a tag, `80`
+  as a length, an unchecked value split, trailing bytes and duplicates accepted; `0x7F` written or counted as a long
+  length (survived at first: `constructed_length_forms_change_at_128_and_256_bytes` was added for it), 256 written
+  with `81`; the buffer check off by one; the 65535 limit raised; `79` optional; `50` written as `5F50`; an unlisted
+  object refused; `06` unchecked; `AC` without `80` accepted; only one algorithm listed; an empty `4F` accepted; an
+  unknown `7C` object skipped; `85` read as `81`; the builder order changed; the modulus length, point prefix, point
+  length or empty exponent unchecked; `86` accepted for RSA.
+- 2026-12, review of that round, each caught by `tests/templates.rs`: leading or trailing padding refused, `FF` not
+  padding, padding accepted inside a template; `1E` or `80` accepted as a second tag byte, no third tag byte, a fourth
+  one; `83` or `84` refused, only two length bytes counted; an empty `aid` or `authority_aid` written; a second `AC`
+  accepted; the key establishment order replaced by that of `write` and the reverse; `85` before `81` without a
+  witness; an RSA 3072 modulus longer than 384 bytes accepted; the P-384 point prefix unchecked.
+
+- Round 10, the `AC` template (`src/control_reference.rs`), each run with `cargo test -p piv-model -p piv-applet
+  --no-fail-fast`: M580 template tag `AD`; M581 an unlisted object skipped; M582 a second `80` accepted; M583 a second
+  `81` accepted; M584 a longer `80` accepted; M585 an empty `81` accepted; M586 `81` accepted with ECC; M587 the builder
+  writing a parameter for ECC; M588 the builder writing an empty parameter; M589 the last parameter byte not written;
+  M590 always `11` written; M591 the parsed parameter dropped; M596 `83` for `80`. M581 to M586 fail
+  `constructed_control_references_that_are_refused`, M587 and M588
+  `control_references_that_would_not_be_read_back_are_not_written`, the others
+  `constructed_control_references_of_every_mechanism` or the applet's
+  `keys::tests::a_host_using_piv_model_generates_every_mechanism`.
 
 Not mutation-proven, and so not marked `[ok]` above: `KeyRef::kind`, the `names_are_distinct_and_non_empty` test and
 the `[unread]` rows' derived values.
+
+## Robustness under damaged and hostile input
+
+Seeded pseudo-random sweeps. Each row failed when the code it covers was deliberately broken.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Arbitrary bytes given as an object tag, a `CertInfo` value or a PIN are refused or come back as they went in | SP 800-73-5 Part 1 Appendix A; Part 2 §2.4.3 | `crates/piv-model/tests/robust.rs::arbitrary_bytes_are_refused_or_come_back_as_they_went_in` |
+| [ok] | Truncated and damaged property, authentication, control reference and public key templates are refused, or what is written from the reading reads the same; no panic | P2 §3.1.1, §3.2.4, §3.3.2 | `crates/piv-model/tests/robust.rs::damaged_templates_are_refused_or_read_as_what_they_write` |

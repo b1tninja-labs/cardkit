@@ -20,12 +20,19 @@
 //!   [`Error`] says why a command failed.
 //!
 //! * [`parameters_from_atr`] and [`Reader::set_parameters_from_atr`] derive the T=0 / T=1 `SetParameters`
-//!   structure from a parsed ATR and send it unless the reader negotiates by itself.
+//!   structure from a parsed ATR and send it unless the reader negotiates by itself. Neither that
+//!   nor the PPS names an `Fi`, `Di` the reader cannot run. Where the PPS is the host's, that method
+//!   sends `Fd`, `Dd` to a card in negotiable mode and is not for after an agreed PPS.
 //!
-//! Only the short and extended APDU levels are supported; a TPDU or character level reader needs a
-//! T=0 and T=1 engine (ISO/IEC 7816-3:2006 clauses 10 and 11) and is refused with
-//! [`SetupError::UnsupportedExchangeLevel`]. ICCD readers are refused with
-//! [`SetupError::IccdInterface`].
+//! [`Reader`] exchanges APDUs at the short and extended APDU levels. A TPDU level reader
+//! ([`ReaderInfo::from_tpdu_configuration`]) is driven for a T=0 card by [`T0Reader`], which maps
+//! each APDU onto TPDUs with [`apdu_exchange::t0_driver`], and for a T=1 card by [`T1Reader`],
+//! which runs the engine of [`apdu_exchange::t1`]; [`Reader::negotiate_pps`] performs the PPS
+//! such a reader may leave to the host. Character level readers are not supported.
+//!
+//! [`Reader`] refuses ICCD devices with [`SetupError::IccdInterface`]; they have their own types
+//! (USB-ICC ICCD Rev 1.0, cited `ICCD 1.0 §x`): [`IccdReader`] over the bulk pipes and
+//! [`IccdControl`] over the default control pipe ([`UsbClassControl`], versions A and B).
 #![no_std]
 
 #[cfg(test)]
@@ -34,17 +41,32 @@ extern crate std;
 mod atr_params;
 mod bulk;
 mod error;
+mod iccd;
+mod iccd_control;
 mod info;
+mod pps;
 mod queue;
 mod reader;
 mod slots;
+mod speed;
+mod t0_reader;
+mod t1_reader;
 
 pub use atr_params::{AtrParametersError, FiDiChoice, parameters_from_atr, select_protocol};
-pub use bulk::{UsbBulk, UsbControl, UsbControlIn, UsbInterrupt};
+pub use bulk::{
+    UsbBulk, UsbClassControl, UsbClassInterrupt, UsbControl, UsbControlIn, UsbInterrupt,
+};
 pub use error::{Error, SetupError};
+pub use iccd::{IccdPresence, IccdReader};
+pub use iccd_control::{
+    DEFAULT_MAX_POLLS, IccdControl, IccdControlInfo, IccdError, IccdSlotStatus, IccdVersion,
+};
 pub use info::{ApduLevel, EndpointInfo, ReaderInfo};
+pub use pps::PpsOutcome;
 pub use reader::{
     AtrParametersOutcome, Completed, DEFAULT_MAX_TIME_EXTENSIONS, DataRateAndClock, Reader,
     SlotReport,
 };
 pub use slots::{ChangedSlots, SlotEvent, SlotTracker};
+pub use t0_reader::T0Reader;
+pub use t1_reader::T1Reader;

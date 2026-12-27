@@ -8,7 +8,9 @@
 //! `pdftotext -raw`.
 
 use crate::fcp::LifeCycle;
-use crate::historical::{CardServiceData, CompactObject, ObjectKind};
+use crate::historical::{
+    CapabilityTables, CardCapabilities, CardServiceData, CompactObject, ObjectKind,
+};
 use crate::initial::{InitialAccess, InitialAccessError};
 use crate::tlv::{Tlv, TlvError, tlv_objects};
 
@@ -73,6 +75,30 @@ impl<'a> EfAtr<'a> {
             .map_while(Result::ok)
             .filter_map(|t| t.to_compact())
             .find(|c| c.kind() == kind)
+    }
+
+    /// The software function tables of the first card capabilities data object (tag `47`, one to three value
+    /// bytes). A malformed object ends the search.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §8.1.1.2.7, §8.1.1.1 (a `4X`-`0Y` object in EF.ATR is the compact `XY`).
+    #[must_use]
+    pub fn capability_tables(&self) -> Option<CapabilityTables> {
+        self.objects()
+            .map_while(Result::ok)
+            .filter_map(|t| t.to_compact())
+            .find_map(|c| c.capability_tables())
+    }
+
+    /// The third software function table stated in EF.ATR (tag `47` of three value bytes). Combine it with
+    /// the historical bytes' by [`StatedCapabilities`](crate::StatedCapabilities).
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1, §5.1.1.1, §8.1.1.2.7 (Table 88).
+    #[must_use]
+    pub fn card_capabilities(&self) -> Option<CardCapabilities> {
+        self.objects()
+            .map_while(Result::ok)
+            .filter_map(|t| t.to_compact())
+            .find_map(|c| c.capability_tables()?.capabilities)
     }
 
     /// The card service data byte (tag `43`, one byte).

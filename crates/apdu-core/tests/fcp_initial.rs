@@ -620,3 +620,26 @@ fn a_country_indicator_is_three_decimal_quartets_and_national_data() {
         None
     );
 }
+
+/// §8.1.1.1 and §8.1.1.2.7: the card capabilities in EF.ATR are a tag `47` object of one to three bytes.
+#[test]
+fn ef_atr_states_the_software_function_tables() {
+    let content = [0x43, 0x01, 0xB8, 0x47, 0x03, 0x80, 0x01, 0xD4];
+    let ef = EfAtr::new(&content);
+    let tables = ef.capability_tables().unwrap();
+    assert_eq!(tables.selection_methods.0, 0x80);
+    assert_eq!(tables.data_coding.map(|d| d.0), Some(0x01));
+    assert_eq!(ef.card_capabilities().map(|c| c.third_table), Some(0xD4));
+    // One or two tables state no third table.
+    for short in [&[0x47, 0x01, 0x80][..], &[0x47, 0x02, 0x80, 0x01][..]] {
+        let ef = EfAtr::new(short);
+        assert!(ef.capability_tables().is_some());
+        assert_eq!(ef.card_capabilities(), None);
+    }
+    // No such object, and a length the header does not allow.
+    assert_eq!(EfAtr::new(&[0x43, 0x01, 0xB8]).capability_tables(), None);
+    assert_eq!(
+        EfAtr::new(&[0x47, 0x04, 1, 2, 3, 4]).capability_tables(),
+        None
+    );
+}

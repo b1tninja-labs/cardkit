@@ -4,7 +4,8 @@
 //!
 //! It does no I/O and keeps no clock. The caller sends the bytes it is handed, reads one character when
 //! told to, and reports what happened as an [`Event`]. It sits below [`Transmit`](crate::Transmit), like
-//! [`t1`](crate::t1), and is not wired to a reader.
+//! [`t1`](crate::t1). This crate does not wire it to a reader; `ccid-usb` reaches it through
+//! [`t0_driver`](crate::t0_driver).
 //!
 //! # What belongs to this engine and what does not
 //!

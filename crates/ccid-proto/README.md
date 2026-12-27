@@ -52,20 +52,22 @@ assert_eq!(Command::parse(&buf[..n], &Limits::default()).unwrap(), cmd);
     owning variant. `present` and `changed` return `false` beyond the bytes (the spec says unused slots read 00b).
 11. **Control-pipe constants** `ABORT_BM_REQUEST_TYPE` and `ABORT_B_REQUEST` are exported next to
     `abort_request_wvalue` and `abort_request_setup`.
-12. **No `check_ins` helper** for the optional Secure INS 20h/24h check (S14): the codec does not enforce
-    device-side rules, and a test proves that it does not.
+12. **The device-side rules are optional.** The sketch had none. `check_pin_apdu_ins` and
+    `PinOperation::check_ins` check the Secure INS (S14), and `SlotState` applies the busy slot, Abort and power
+    rules of one slot (CCID 1.1 §3.1.3, §5.3.1, §6.1.1). No parser calls either, and a test proves that
+    `Command::parse` accepts any INS.
 13. **Check order of `parse`**: header present, type known and in this direction, `dwLength` against the
     message's own rule (`BadLength`), against `Limits` (`TooLong`), then `Truncated`, `TrailingBytes`, then the
     fields. This makes every proper prefix of a valid message `Truncated`.
 
 Not in scope (and not tested): the zero length packet after a Bulk-IN transfer that is a multiple of
-`wMaxPacketSize` (CCID 1.1 §3.1.3) belongs to the USB layer, and the device state machine (busy slots,
-`CMD_SLOT_BUSY`, power sequencing) is not a codec matter.
+`wMaxPacketSize` (CCID 1.1 §3.1.3) belongs to the USB layer. `SlotState` does not model the
+`bMaxCCIDBusySlots` limit, the `CMD_ABORTED` window of a control pipe ABORT or the unpowered time of a slot.
 
 ## Mutation record ("a test that cannot fail is not a test")
 
 Each row is a deliberate one-line break of the implementation, run with `cargo test -p ccid-proto`, followed by
-a revert. All 98 broke at least one test; the full lists of failing tests were checked by script. Selected rows:
+a revert. All 118 broke at least one test; the full lists of failing tests were checked by script. Selected rows:
 
 | Id | Break | Failed |
 |---|---|---|
@@ -95,6 +97,26 @@ a revert. All 98 broke at least one test; the full lists of failing tests were c
 | B43 | `XfrBlock` parse drops `bBWI` (A5) | `bwi_is_carried_by_xfr_block_and_secure`, `xfr_block_level_parameter_little_endian` |
 | B44 | `pin_digit_limits` minimum and maximum swapped (A7 interpretation) | `pin_digit_limits_interpretation` |
 | B45 | `extern crate std;` made unconditional in `lib.rs` | `cargo build --target thumbv7em-none-eabi` fails with E0463 (a build, not a test) |
+| B46 | `SlotState`: the busy check is skipped | `a_command_to_a_busy_slot_is_refused_with_cmd_slot_busy` and 1 more |
+| B47 | `SlotState`: `Abort` is refused like any command on a busy slot | `abort_is_admitted_to_a_busy_slot_and_takes_its_place` |
+| B48 | `SlotState`: a time extension ends the command | `a_time_extension_does_not_end_the_command` |
+| B49 | `SlotState`: the response `bSeq` is not compared | `only_the_response_type_and_seq_of_the_pending_command_end_it` and 1 more |
+| B50 | `SlotState`: the response message type is not compared | `only_the_response_type_and_seq_of_the_pending_command_end_it` |
+| B51 | `SlotState`: the 00h rule applies without automatic activation | `automatic_activation_requires_00h_in_the_first_power_on` and 5 more |
+| B52 | `SlotState`: an accepted `IccPowerOn` is not remembered | `only_the_first_power_on_since_insertion_or_resume_is_bound_to_00h` |
+| B53 | `SlotState`: removal does not reset "first" | the same and `a_response_reporting_no_icc_counts_as_removal` |
+| B54 | `SlotState`: voltage comparison inverted | `an_active_slot_keeps_its_voltage_until_powered_off` and 2 more |
+| B55 | `SlotState`: an inactive status does not deactivate | `an_active_slot_keeps_its_voltage_until_powered_off` and 1 more |
+| B56 | `SlotState`: a failed `IccPowerOn` records its voltage | `a_failed_power_on_records_no_voltage` |
+| B57 | `SlotState`: deactivation keeps the voltage | `deactivation_by_the_device_allows_a_new_voltage` and 2 more |
+| B58 | `SlotState`: resume keeps the pending command | `a_busy_slot_is_reported_before_a_power_rule_and_resume_frees_it` |
+| B59 | `SlotState`: "no ICC" only deactivates | `a_response_reporting_no_icc_counts_as_removal` |
+| B60 | `SlotBusy` reports `CMD_ABORTED` | `a_command_to_a_busy_slot_is_refused_with_cmd_slot_busy` |
+| B61 | the INS helper refuses 24h | `only_ins_20h_and_24h_pass`, `the_operation_checks_the_apdu_it_carries` |
+| B62 | the INS helper reads byte 0 | `only_ins_20h_and_24h_pass` and 2 more |
+| B63 | `check_ins` takes the whole Modify tail as the APDU | `nothing_is_said_where_the_apdu_cannot_be_located`, `the_operation_checks_the_apdu_it_carries` |
+| B64 | `tail_layout` leaves out `bNumberMessage` 02h | `secure_pin_modification_two_messages_puts_the_prologue_at_26` and 1 more |
+| B65 | `SlotState`: the 00h rule is checked before the busy slot | `a_busy_slot_is_reported_before_a_power_rule_and_resume_frees_it` |
 | C1-C15 | constants, `outcome`, bit accessors, `EntryValidation::contains`, 2-wire acceptance, protocol/length agreement | at least one named test each |
 
 M6 is not caught by `set_parameters_t0`: `bProtocolNum` is 00h for T=0 and the bytes at offsets 7 and 8 are both

@@ -163,7 +163,8 @@ impl<'a> InterfaceView<'a> {
 }
 
 impl CcidDescriptor<'_> {
-    /// Compares the descriptor with the values ICCD 1.0 §5.1 Table 5.1-1 fixes. `protocol` is
+    /// Compares the descriptor with the values ICCD 1.0 §5.1 Table 5.1-1 fixes, `bLength`
+    /// included (the typed view tolerates a longer descriptor, the table does not). `protocol` is
     /// the interface's `bInterfaceProtocol`: 00h is bulk transfers, 01h and 02h control
     /// transfers, which only moves the `dwMaxCCIDMessageLength` range; for another value that
     /// range is not checked.
@@ -184,7 +185,8 @@ impl CcidDescriptor<'_> {
         let protocols = u32_at(b, 6);
         let features = u32_at(b, 40);
         let (low, level) = ((features & 0xFFFF) as u16, (features >> 16) as u16);
-        let fixed: [(&'static str, u32, u32); 14] = [
+        let fixed: [(&'static str, u32, u32); 15] = [
+            ("bLength", u32::from(b[0]), 0x36),
             ("bcdCCID", u32::from(u16_at(b, 2)), 0x0110),
             ("bMaxSlotIndex", u32::from(b[4]), 0),
             ("bVoltageSupport", u32::from(b[5]), 1),

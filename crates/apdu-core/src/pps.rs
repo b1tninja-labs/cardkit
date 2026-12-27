@@ -4,9 +4,9 @@
 //! interface device sends the request and the card may answer, and what to do on a time-out or a refusal
 //! (§9.1: deactivate) is the caller's.
 //!
-//! Not built: the check that `PPS1` lies "from Fd to Fi and from Dd to Di" (§9.2). The range is stated in
-//! words only and the order of the `Fi` codes is not the order of their values, so no reading of it is
-//! settled; [`Pps::fi_di`] decodes the byte and applies no range.
+//! The frame does not know the card, so [`Pps::fi_di`] decodes `PPS1` and applies no range. The check that it
+//! lies "from Fd to Fi and from Dd to Di" (§9.2), a range of values and not of codes, is made against an
+//! Answer-to-Reset by `apdu-exchange` (`PpsExchange::for_atr`).
 
 use core::fmt;
 

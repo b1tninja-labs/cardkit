@@ -55,6 +55,14 @@ pub enum Error {
         /// The chunk length supplied.
         len: usize,
     },
+    /// A BER-TLV data object needs more than one ENVELOPE `C3`, which takes command chaining, and the class
+    /// byte is not interindustry, where no chaining bit is defined.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.2 (an unchained odd-INS data field is BER-TLV by itself), §5.1.1.1.
+    ChainingClass {
+        /// The class byte supplied.
+        cla: u8,
+    },
 }
 
 impl fmt::Display for Error {
@@ -71,6 +79,12 @@ impl fmt::Display for Error {
             Self::BadCommandLength => f.write_str("command APDU body matches no ISO case"),
             Self::ResponseTooShort => f.write_str("response APDU shorter than its 2 status bytes"),
             Self::InvalidChunkLen { len } => write!(f, "chunk length {len} is outside 1..=255"),
+            Self::ChainingClass { cla } => {
+                write!(
+                    f,
+                    "class {cla:02X} has no chaining bit to split the data object with"
+                )
+            }
         }
     }
 }

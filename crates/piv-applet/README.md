@@ -1,0 +1,40 @@
+# piv-applet
+
+The card side of the PIV Card Application of NIST SP 800-73-5 Part 2: one command APDU in, one response APDU out.
+`#![no_std]`, no allocation, no keys, `unsafe` forbidden by the workspace lint table. Specified by
+`docs/design/piv-applet.md`; the status of every obligation is in `ROADMAP.md`.
+
+This is rung V3: SELECT of the PIV application; GET DATA under each object's read rule; VERIFY of the PIV Card
+Application PIN (key reference `80`) with its retry counter and security status; GENERAL AUTHENTICATE with the
+asymmetric keys, with command chaining; GENERATE ASYMMETRIC KEY PAIR; and GET RESPONSE of a response over 256 bytes.
+MANAGE CHANNEL opens and closes logical channels 1 to 19 (ISO/IEC 7816-4:2005 §7.1.2; SP 800-73-5 says nothing of
+them), each with its own selection and security status over one card-wide PIN retry counter. A host uses them only if
+the Answer-to-Reset or EF.ATR says so: put `CHANNEL_CAPABILITY_BITS` in the third software function table, which this
+crate does not write.
+The private keys are behind the `KeyBackend` trait (`with_backend`), which the crate does not implement beyond
+`NoKeys`. There is no administrator authentication, so GENERATE is always refused with `69 82`. CHANGE REFERENCE DATA,
+RESET RETRY COUNTER and PUT DATA are refused with `6A 81`, secure messaging with `68 82`, an unknown instruction with
+`6D 00`. No CCID side.
+
+The retry counter lives in the applet value: keep the value for as long as the card is meant to remember it.
+`reset` is a card reset; it clears the security status and keeps the counter. To remember it longer, store
+`pin_retries_left` yourself and give it back with `with_pin_retries_left`; 0 is a blocked PIN.
+
+## Dependencies
+
+`apdu-core` (`Command::parse`, `Response::encode_into`, and `CardChannels` for logical channels) and `piv-model` (the AID, the object table, the per-command
+CLA and INS values, the status words, and the `7C`, `AC` and `7F49` templates). The dev-dependency `apdu-exchange` is the host peer of the tests: the real
+`exchange` loop talks to the applet over an in-memory `Transmit`. No TPM, no `tpmkit`.
+
+## Use
+
+The PIN below is a made-up test value.
+
+```rust
+use piv_applet::PivApplet;
+let mut applet = PivApplet::new().with_pin(b"000000", 3).unwrap();
+let mut out = [0u8; piv_applet::MAX_RESPONSE_LEN];
+let n = applet.process(&[0x00, 0xCB, 0x3F, 0xFF, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02, 0x00], &mut out).unwrap();
+// not selected yet: 6A 82
+assert_eq!(&out[..n], [0x6A, 0x82]);
+```

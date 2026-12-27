@@ -5,8 +5,7 @@
 /// Source: CCID 1.1 §5.1 (`dwMaxCCIDMessageLength`: "between 261 + 10 (header) and 65544 + 10"
 /// for the extended APDU level, so the largest short command APDU is 261 bytes and the largest
 /// extended one 65544); CCID 1.1 §5.1 `dwFeatures` (exchange level: character, TPDU, short APDU,
-/// extended APDU), which is the source of [`reader_resolves`](Self::reader_resolves); CCID 1.1
-/// §7.3 (at the APDU level the reader performs GET RESPONSE itself, shown for T=0 case 4).
+/// extended APDU).
 ///
 /// [`Capabilities::default`] is the conservative one: a short-APDU transport that does NOT
 /// resolve `61xx` and `6Cxx`, so the host does.
@@ -18,25 +17,25 @@ pub struct Capabilities {
     pub max_command: usize,
     /// Largest response APDU the transport returns, in bytes (data and `SW1 SW2`).
     ///
+    /// GET RESPONSE asks for at most this less two bytes.
+    ///
     /// Source: CCID 1.1 §5.1; 258 is 256 data bytes and the status word.
     pub max_response: usize,
     /// Whether the transport carries extended-length APDUs (`00` + two-byte Lc and Le).
     ///
     /// Source: CCID 1.1 §3.2.2 and §5.1 (`dwFeatures` extended APDU level); the encoding is
     /// ISO/IEC 7816-4:2005 §5.1 and ISO/IEC 7816-3:2006 §12.1.3, implemented by `apdu-core`. The standard allows extended fields
-    /// only for a card that states the capability (historical bytes or EF.ATR); that card
-    /// capability is not checked here, only the transport's.
+    /// only for a card that states the capability (historical bytes or EF.ATR); that is not the
+    /// transport's to know, see [`Policy::for_card`](crate::Policy::for_card).
     pub extended: bool,
     /// Whether the reader itself resolves `61xx` (GET RESPONSE) and `6Cxx` (wrong Le), so the
     /// host must NOT repeat it.
     ///
-    /// True for a CCID at the short or extended APDU level (CCID 1.1 §7.3, T=0 case 4: the reader
-    /// sends GET RESPONSE and the host receives the data and `9000`; `bClassGetResponse` of §5.1
-    /// is the class byte the reader uses). False at the TPDU level, where the host sends
-    /// `CLA C0 00 00 Le` itself (CCID 1.1 §7.3, T=0 TPDU sequences). Through PC/SC the level is
-    /// not exposed to the application, so a PC/SC transport cannot know and leaves this false:
-    /// the host loop is then a no-op when the reader already resolved the status (it sees `9000`).
-    /// That PC/SC does not expose the level is PC/SC (not in corpus).
+    /// True only where the transport is known to hand up neither status. A CCID at an APDU level is not
+    /// such a case: it may resolve them (CCID 1.1 §7.3, T=0 case 4) but passes a T=1 card's `61xx` on
+    /// (ISO/IEC 7816-3:2006 §12.3.5). Leaving this false costs nothing when the reader already resolved
+    /// the status, because the host then sees `9000` and sends nothing more. The same holds through PC/SC,
+    /// which does not expose the level to the application (PC/SC, not in corpus).
     pub reader_resolves: bool,
 }
 
