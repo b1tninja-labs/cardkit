@@ -487,6 +487,38 @@ fn a_bad_template_is_6a80_and_uses_no_key() {
     }
 }
 
+/// `piv-model` reads all of these as a `7C` template (it does not check which objects a protocol needs); the
+/// applet refuses them.
+///
+/// SP 800-73-5 Part 2 §3.2.4, Table 7. CONSTRUCTED.
+#[test]
+fn what_the_template_parser_allows_and_the_applet_does_not_is_6a80() {
+    let hash = tlv(0x81, &EC_HASH);
+    let peer = tlv(0x85, &point(65));
+    let empty_response: &[u8] = &[0x82, 0x00];
+    let join = |parts: &[&[u8]]| tlv(0x7C, &parts.concat());
+    let cases: Vec<(u8, Vec<u8>)> = vec![
+        // no object at all
+        (0x9A, join(&[])),
+        // an empty request beside a full one
+        (0x9A, join(&[empty_response, &hash, &[0x85, 0x00]])),
+        (0x9D, join(&[empty_response, &[0x81, 0x00], &peer])),
+        // a witness with a value
+        (0x9A, join(&[&[0x80, 0x01, 0x00], empty_response, &hash])),
+        // an object Table 7 does not list
+        (0x9A, join(&[empty_response, &hash, &[0x83, 0x00]])),
+    ];
+    for (p2, data) in cases {
+        let mut c = verified();
+        assert_eq!(
+            ga(&mut c, 0x11, p2, &data).1,
+            StatusWord(0x6A80),
+            "{p2:02X} {data:02X?}"
+        );
+        assert_eq!(c.applet.backend().calls, []);
+    }
+}
+
 #[test]
 fn algorithm_and_key_reference_words() {
     let data = template(0x81, &EC_HASH);
