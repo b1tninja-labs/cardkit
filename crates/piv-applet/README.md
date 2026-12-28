@@ -30,6 +30,10 @@ The Discovery Object is served only if asked for (`with_discovery`) and only wit
 whose PIN Usage Policy is `40 00`: the PIV Card Application PIN alone, no Global PIN, OCC, pairing code or VCI. It is
 optional for a card with none of those (SP 800-73-5 Part 1 §3.3.2); put it under your Security Object if you serve it.
 
+For Yubico's clients (libykpiv, yubikey-manager, piv-go), `with_yubikey_compatibility([5, 2, 4])` adds, off by
+default, the 5-byte AID, GET VERSION and the key policies of GENERATE that match what the applet enforces. No client
+has been run against it.
+
 ## Dependencies
 
 `apdu-core` (`Command::parse`, `Response::encode_into`, and `CardChannels` for logical channels) and `piv-model` (the AID, the object table, the per-command

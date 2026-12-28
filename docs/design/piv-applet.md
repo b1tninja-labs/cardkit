@@ -242,6 +242,20 @@ DATA of `7E` stays `6A 81`. A host that finds no Discovery Object learns the sam
 The BIT Group Template `7F61` is not served. Part 1 §3.3.6 lets a card without OCC have one that contains no BITs,
 but gives no encoding of it; SP 800-76-2 §5.5.1 Table 7 profiles two.
 
+### 4.7 YubiKey compatibility, opt-in
+
+`with_yubikey_compatibility(version)` is for Yubico's clients, which go beyond SP 800-73-5. It is off by default and
+changes no security rule.
+
+| What | Why |
+|---|---|
+| SELECT of `A0 00 00 03 08` | libykpiv, yubikey-manager and piv-go select PIV by these five bytes |
+| GET VERSION `00 FD 00 00`, three bytes | the same three clients need it to connect. The version is the caller's: from 5.3.0 clients expect GET METADATA, below 5.7.0 two of them refuse to generate RSA 3072 |
+| `AA` and `AB` in GENERATE | piv-go always sends both. Only values that say what is enforced are taken, so a caller is never told a stricter or looser policy was set |
+
+The client behaviour was read from their sources through a summarizing fetcher; none was run. The bytes are from
+Yubico's SDK manual, which is not a standard.
+
 ## 5. The `KeyBackend` seam
 
 The applet holds no key and does no cryptography; it decides who may use a key, and the backend uses it.

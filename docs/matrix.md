@@ -4,7 +4,7 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 1013. Placed under a clause: 919. Not placed (listed under Unanchored): 94.
+Rows read: 1019. Placed under a clause: 921. Not placed (listed under Unanchored): 98.
 
 ## Summary by module
 
@@ -14,11 +14,11 @@ Rows read: 1013. Placed under a clause: 919. Not placed (listed under Unanchored
 | apdu-exchange | 195 | 12 | 31 | 238 | 403 | 219 | 19 |
 | ccid-proto | 83 | 1 | 12 | 96 | 89 | 88 | 8 |
 | ccid-usb | 148 | 14 | 11 | 173 | 256 | 158 | 15 |
-| piv-applet | 115 | 0 | 77 | 192 | 235 | 173 | 19 |
+| piv-applet | 120 | 0 | 78 | 198 | 240 | 175 | 23 |
 | piv-model | 67 | 1 | 2 | 70 | 90 | 64 | 6 |
 | usb-descriptors | 68 | 4 | 1 | 73 | 116 | 59 | 14 |
 | (across the modules) | 5 | 1 | 4 | 10 | 3 | 5 | 5 |
-| **Total** | 825 | 35 | 153 | 1013 | 1459 | 919 | 94 |
+| **Total** | 830 | 35 | 154 | 1019 | 1464 | 921 | 98 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -32,7 +32,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | apdu-exchange | 195 / 195 | 12 / 12 | 31 / 31 | 425 / 403 **differs** |
 | ccid-proto | 83 / 83 | 1 / 1 | 12 / 12 | 97 / 89 **differs** |
 | ccid-usb | 148 / 148 | 14 / 14 | 11 / 11 | 266 / 256 **differs** |
-| piv-applet | 115 / 115 | 0 / 0 | 77 / 77 | 236 / 235 **differs** |
+| piv-applet | 120 / 120 | 0 / 0 | 78 / 78 | 241 / 240 **differs** |
 | piv-model | 67 / 67 | 1 / 1 | 2 / 2 | 119 / 90 **differs** |
 | usb-descriptors | 68 / 68 | 4 / 4 | 1 / 1 | 121 / 116 **differs** |
 
@@ -46,8 +46,8 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | ISO/IEC 13239:2002 | 4 | 2 | 1 | 1 | 0 |
 | ISO/IEC 7816-3:2006 | 82 | 284 | 239 | 20 | 25 |
 | ISO/IEC 7816-4:2005 | 68 | 197 | 151 | 3 | 43 |
-| SP 800-73-5 Part 1 | 37 | 56 | 47 | 0 | 9 |
-| SP 800-73-5 Part 2 | 67 | 190 | 135 | 1 | 54 |
+| SP 800-73-5 Part 1 | 37 | 57 | 48 | 0 | 9 |
+| SP 800-73-5 Part 2 | 67 | 191 | 136 | 1 | 54 |
 | SP 800-78-5 | 11 | 12 | 6 | 1 | 5 |
 | USB 2.0 | 13 | 36 | 33 | 2 | 1 |
 | USB 3.2 | 3 | 4 | 4 | 0 | 0 |
@@ -1452,6 +1452,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §5.1 | `9E` is used without the PIN | piv-applet | `[ok]` | general_authenticate::the_card_authentication_key_needs_no_pin [broke: PIN asked; failed] |
 | §5.1 | `9A`, `9D` and the retired keys need a verified PIN, and then serve any number of operations; else `69 82` and no key is used | piv-applet | `[ok]` | general_authenticate::keys_that_need_the_pin_are_6982_until_it_is_verified, general_authenticate::a_verified_pin_serves_the_authentication_key_again, general_authenticate::a_wrong_or_reset_pin_closes_the_signature_key [broke: access check off; PIN ignored; each failed] |
 | §5.1 | The key reference is used only over the contact interface; the VCI rules of the contactless column, and OCC, are not modelled | piv-applet | `[open]` | none: no contactless interface is built |
+| §5.1 | GENERATE takes `AA` and `AB` that state what is enforced: `AA 01 01` for `9E`, `02` for `9A` and `9D`, `03` for `9C`; `AB 01 01` | piv-applet | `[ok]` | yubikey::a_policy_that_says_what_is_enforced_is_taken [broke: policies not removed; failed] |
 | §5.1 | Over random command sequences, whole, chained and damaged, a key is used only with the application selected and the PIN state the key asks for; after every command the open channels, the selection and security status of each, and the retry counter are as SELECT's, MANAGE CHANNEL's and VERIFY's rules say (only the right PIN verifies; a wrong one, verified or not, costs one retry and ends the status; a blocked PIN stays blocked until the PUK unblocks it; CHANGE REFERENCE DATA and RESET RETRY COUNTER leave the PIN, the PUK and both counters as their rules say; no other command moves them); the buffer after the response is untouched, and an error writes nothing | piv-applet | `[ok]` | `crates/piv-applet/tests/robust.rs::arbitrary_command_sequences_never_reach_a_key_without_its_pin_state` |
 | §5.1 Tables 4, 5 | Key references (`04`, `82`-`95`, `9A`-`9E`) and authentication references (`00`, `80`, `81`, `96`-`98`) are separate spaces | piv-model | `[ok]` | `references::key_references_and_auth_references_are_separate_spaces` |
 | §5.1 | Every defined reference has b7 and b6 clear | piv-model | `[ok]` | `references::every_defined_reference_has_b7_and_b6_clear` |
@@ -1480,6 +1481,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | Table 5 | `9E` is used without the PIN | piv-applet | `[ok]` | general_authenticate::the_card_authentication_key_needs_no_pin [broke: PIN asked; failed] |
 | Table 5 | `9A`, `9D` and the retired keys need a verified PIN, and then serve any number of operations; else `69 82` and no key is used | piv-applet | `[ok]` | general_authenticate::keys_that_need_the_pin_are_6982_until_it_is_verified, general_authenticate::a_verified_pin_serves_the_authentication_key_again, general_authenticate::a_wrong_or_reset_pin_closes_the_signature_key [broke: access check off; PIN ignored; each failed] |
 | Table 5 | The key reference is used only over the contact interface; the VCI rules of the contactless column, and OCC, are not modelled | piv-applet | `[open]` | none: no contactless interface is built |
+| Table 5 | GENERATE takes `AA` and `AB` that state what is enforced: `AA 01 01` for `9E`, `02` for `9A` and `9D`, `03` for `9C`; `AB 01 01` | piv-applet | `[ok]` | yubikey::a_policy_that_says_what_is_enforced_is_taken [broke: policies not removed; failed] |
 | Table 5 | Over random command sequences, whole, chained and damaged, a key is used only with the application selected and the PIN state the key asks for; after every command the open channels, the selection and security status of each, and the retry counter are as SELECT's, MANAGE CHANNEL's and VERIFY's rules say (only the right PIN verifies; a wrong one, verified or not, costs one retry and ends the status; a blocked PIN stays blocked until the PUK unblocks it; CHANGE REFERENCE DATA and RESET RETRY COUNTER leave the PIN, the PUK and both counters as their rules say; no other command moves them); the buffer after the response is untouched, and an error writes nothing | piv-applet | `[ok]` | `crates/piv-applet/tests/robust.rs::arbitrary_command_sequences_never_reach_a_key_without_its_pin_state` |
 | Table 6 | Public key template `7F49` for the mechanism asked for: RSA `81` modulus of exactly 256 or 384 bytes and non-empty `82`; ECC `86` of 65 or 97 bytes starting `04`; objects of the other family refused | piv-model | `[ok]` | `templates::constructed_public_keys_of_every_mechanism`, `templates::constructed_public_keys_that_do_not_fit_the_mechanism` |
 | Table 6 | Control reference template of GENERATE ASYMMETRIC KEY PAIR, built and parsed: `AC` with `80` (mandatory, one of the four mechanisms) and `81` (the parameter: an RSA public exponent, big-endian; the ECC mechanisms take none). Crate policy: either order is read and `80 81` is written; a missing, repeated or unlisted object, an unknown mechanism, and a `81` that is empty or goes with ECC are refused, and the builder writes neither of the last two. The exponent's value is not checked | piv-model | `[ok]` | `templates::constructed_control_references_of_every_mechanism`, `templates::constructed_control_references_that_are_refused`, `templates::control_references_that_would_not_be_read_back_are_not_written` [M580 to M591, M596] |
@@ -1551,6 +1553,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §3.1.1 | A command refused with `68 82` or `67 00` leaves the selection | piv-applet | `[ok]` | host_peer::a_refused_class_or_a_malformed_apdu_leaves_the_selection [broke: each path deselects; failed] |
 | §3.1.1 | `reset` returns to "nothing selected" (what it does to the PIN and to a pending response is in their own rows) | piv-applet | `[ok]` | host_peer::reset_deselects [broke: `reset` a no-op; failed] |
 | §3.1.1 | SELECT of PIV again, or of an AID the card does not have, leaves the status | piv-applet | `[ok]` | verify::selecting_piv_again_or_an_unknown_aid_keeps_the_status [broke: SELECT clears it; failed] |
+| §3.1.1 | Without the setting the 5-byte AID is `6A 82`, GET VERSION is `6D 00` and a policy in GENERATE is `6A 80` | piv-applet | `[ok]` | yubikey::without_the_setting_the_short_aid_and_get_version_are_unknown, yubikey::without_the_setting_a_policy_is_6a80 [broke: policies taken without the setting; failed] |
 | §3.1.1 | A host reads and writes the templates with `piv-model`, and the applet reads `7C` and `AC` and writes `7C` and `7F49` with the same types: the SELECT answer, the `7C` of GENERAL AUTHENTICATE both ways, the `AC` of GENERATE and its `7F49` answer. Each is also spelt out as literal bytes, so a mistake shared by the two crates shows. `7F49` is spelt out in the applet's unit tests | piv-applet | `[ok]` | e2e::the_templates_are_these_bytes_on_the_wire, e2e::direct_short_apdus_complete_the_whole_flow, keys/tests.rs::a_host_using_piv_model_generates_every_mechanism, keys/tests.rs::an_ecc_key_pair_is_answered_in_tag_7f49_and_86 [broke: the test's challenge request without its `82 00` (M592); in `piv-model`, `86` for `85` (M593); `78` for `79` (M594); `87` for `86` (M595); `AD` for `AC` (M580); `83` for `80` (M596); each failed] |
 | §3.1.1 | The AID anchor is P1 §2.2, not Part 2 (claim 1 of the old piv-card ROADMAP: the bytes are right, the anchor was wrong; P2 §3.1.1 only refers to P1 §2.2) | piv-model | `[ok]` | `wire::aid_rid_and_truncated_aid` (the doc comment of `PIV_AID` carries the anchor) |
 | §3.1.1 | Per-command status sets differ (SELECT, GET DATA, VERIFY, CHANGE, RESET, GA, PUT, GENERATE, key establishment) | piv-model | `[ok]` | `status::per_command_sets_differ` |
@@ -1686,6 +1689,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §3.3.2 | The `80` and `81` of the `AC` template are accepted in either order, and padding bytes `00` and `FF` may surround the template | piv-applet | `[open]` | keys/tests.rs::the_template_is_read_in_either_order_and_between_padding [broke: in `piv-model`, `81` before `80` refused (M787); leading padding not skipped (M788); each failed] pins the choice |
 | §3.3.2 | A CLA `10` chain of GENERATE is collected as that of GENERAL AUTHENTICATE | piv-applet | `[open]` | keys/tests.rs::a_chained_generate_is_collected; the table's chaining column was extracted with its cells shifted |
 | §3.3.2 | The response table's second meaning of `6A 86` (the mechanism differs from that of the key reference) is left to the backend (`KeyError::Algorithm`) | piv-applet | `[open]` | keys/tests.rs::a_backend_error_or_a_wrong_length_is_a_status_word |
+| §3.3.2 | Without the setting the 5-byte AID is `6A 82`, GET VERSION is `6D 00` and a policy in GENERATE is `6A 80` | piv-applet | `[ok]` | yubikey::without_the_setting_the_short_aid_and_get_version_are_unknown, yubikey::without_the_setting_a_policy_is_6a80 [broke: policies taken without the setting; failed] |
 | §3.3.2 | A host reads and writes the templates with `piv-model`, and the applet reads `7C` and `AC` and writes `7C` and `7F49` with the same types: the SELECT answer, the `7C` of GENERAL AUTHENTICATE both ways, the `AC` of GENERATE and its `7F49` answer. Each is also spelt out as literal bytes, so a mistake shared by the two crates shows. `7F49` is spelt out in the applet's unit tests | piv-applet | `[ok]` | e2e::the_templates_are_these_bytes_on_the_wire, e2e::direct_short_apdus_complete_the_whole_flow, keys/tests.rs::a_host_using_piv_model_generates_every_mechanism, keys/tests.rs::an_ecc_key_pair_is_answered_in_tag_7f49_and_86 [broke: the test's challenge request without its `82 00` (M592); in `piv-model`, `86` for `85` (M593); `78` for `79` (M594); `87` for `86` (M595); `AD` for `AC` (M580); `83` for `80` (M596); each failed] |
 | §3.3.2 | Only `04`, `9A`, `9C`, `9D`, `9E` can be generated | piv-model | `[ok]` | `references::only_five_references_can_be_generated` |
 | §3.3.2 Table 13 | ECC point length 65 (P-256) and 97 (P-384); RSA modulus 128/256/384 bytes | piv-model | `[ok]` | `algorithms::point_lengths_and_modulus_lengths` |
@@ -1828,6 +1832,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | Table 7 | The data field is one `7C` with one empty `82` and one non-empty `81` or `85`, in either order; anything else is `6A 80`. Padding bytes `00` and `FF` are accepted around the `7C` and refused inside it (and likewise for `AC`). Requests for a challenge or witness (`80`, `81 00`) are not built | piv-applet | `[open]` | general_authenticate::padding_may_surround_the_template_but_not_lie_inside_it, general_authenticate::a_bad_template_is_6a80_and_uses_no_key, general_authenticate::the_template_may_name_the_request_before_the_response, general_authenticate::what_the_template_parser_allows_and_the_applet_does_not_is_6a80 [broke: `82` with a value; two `82`; two requests; an empty request; an unknown tag; no `82`; bytes after `7C`; padding inside accepted; only trailing padding accepted; each failed. After the move to `piv-model`: a witness ignored, any `82` value, an empty second request ignored, an unknown tag skipped (M781 to M785, M791); each failed] |
 | Table 7 | Dynamic authentication template, command and response: tag `7C` with `80`, `81`, `82`, `85`, an empty one being a request. Table 7 prescribes no order; `write` follows the examples of Appendix A.1 to A.5 (`82 00` before `81` or `85` when there is no witness) | piv-model | `[ok]` | `templates::standard_administration_key_exchanges`, `templates::standard_signature_and_ecdh_templates`, `templates::constructed_orders_with_a_challenge_and_an_exponentiation`, `templates::constructed_authentication_templates_that_are_refused_or_tolerated` |
 | Table 11 | The `80` and `81` of the `AC` template are accepted in either order, and padding bytes `00` and `FF` may surround the template | piv-applet | `[open]` | keys/tests.rs::the_template_is_read_in_either_order_and_between_padding [broke: in `piv-model`, `81` before `80` refused (M787); leading padding not skipped (M788); each failed] pins the choice |
+| Table 11 | Without the setting the 5-byte AID is `6A 82`, GET VERSION is `6D 00` and a policy in GENERATE is `6A 80` | piv-applet | `[ok]` | yubikey::without_the_setting_the_short_aid_and_get_version_are_unknown, yubikey::without_the_setting_a_policy_is_6a80 [broke: policies taken without the setting; failed] |
 | Table 11 | Control reference template of GENERATE ASYMMETRIC KEY PAIR, built and parsed: `AC` with `80` (mandatory, one of the four mechanisms) and `81` (the parameter: an RSA public exponent, big-endian; the ECC mechanisms take none). Crate policy: either order is read and `80 81` is written; a missing, repeated or unlisted object, an unknown mechanism, and a `81` that is empty or goes with ECC are refused, and the builder writes neither of the last two. The exponent's value is not checked | piv-model | `[ok]` | `templates::constructed_control_references_of_every_mechanism`, `templates::constructed_control_references_that_are_refused`, `templates::control_references_that_would_not_be_read_back_are_not_written` [M580 to M591, M596] |
 | Tables 11 to 13 | `AC { 80 mechanism }` for `9A`, `9C`, `9D` or `9E` returns `7F49 { 86 point }` (ECC) or `7F49 { 81 modulus, 82 010001 }` (RSA) | piv-applet | `[ok]` | keys/tests.rs::an_ecc_key_pair_is_answered_in_tag_7f49_and_86, keys/tests.rs::an_rsa_public_key_has_81_and_82_and_needs_get_response [broke: tag `81` for `86`; another exponent; each failed] |
 | Tables 12, 13 | Public key template `7F49` for the mechanism asked for: RSA `81` modulus of exactly 256 or 384 bytes and non-empty `82`; ECC `86` of 65 or 97 bytes starting `04`; objects of the other family refused | piv-model | `[ok]` | `templates::constructed_public_keys_of_every_mechanism`, `templates::constructed_public_keys_that_do_not_fit_the_mechanism` |
@@ -1938,7 +1943,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 
 ## Unanchored
 
-94 rows have no recognisable clause in their Anchor cell. They are listed in full with the Anchor as written and the reason.
+98 rows have no recognisable clause in their Anchor cell. They are listed in full with the Anchor as written and the reason.
 
 | Module | Status | What the code does | Anchor as written | Test | Reason |
 |---|---|---|---|---|---|
@@ -2012,6 +2017,10 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | piv-applet | `[ok]` | The witness and the decrypted response are compared over every byte with no early exit. That the compiler keeps it so is not tested | crate rule | admin::a_wrong_witness_gets_nothing_encrypted, admin::a_challenge_is_used_once_whatever_the_answer [broke: only the first byte; all but the last; comparison off; each failed] | refers to the repository's own notes |
 | piv-applet | `[ok]` | A buffer too small uses no random bytes and changes nothing | crate rule | admin::a_buffer_too_small_changes_nothing [broke: room not checked before drawing; state not restored; each failed] | refers to the repository's own notes |
 | piv-applet | `[ok]` | A call whose buffer cannot hold the status word writes nothing, neither to the store nor over the data of a chain it leaves in place | crate rule | put_data::a_buffer_too_small_commits_nothing [broke: check off; failed]; put_data::a_call_that_fails_leaves_the_data_of_another_channels_chain [broke: the buffer written before the room was asked; failed] | refers to the repository's own notes |
+| piv-applet | `[ok]` | SELECT also accepts `A0 00 00 03 08` and answers the same template, with the full AID | Yubico, PIV commands and APDU pages (SDK manual, not a standard) | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: AID not accepted; failed] | no recognisable clause |
+| piv-applet | `[ok]` | GET VERSION `00 FD 00 00` answers the three configured bytes once PIV is selected: not selected `6D 00`, P1-P2 not zero `6A 86`, short Le `6C 03` | Yubico, PIV commands and APDU pages (SDK manual, not a standard), version page | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: command not known; failed] | no recognisable clause |
+| piv-applet | `[ok]` | Any other value, `00` (default) included, a repeated policy or a bad length is `6A 80` | Yubico, PIV commands and APDU pages (SDK manual, not a standard) | yubikey::a_policy_the_applet_would_not_keep_is_6a80 [broke: any value taken; failed] | no recognisable clause |
+| piv-applet | `[open]` | A real client connects and generates keys. Not covered: the other Yubico instructions (metadata, attestation, set management key and the rest), and whether OpenSC signs with `9C` after VERIFY | none | none: no client run | no anchor |
 | piv-applet | `[ok]` | A response that does not fit the caller's buffer is an error, not a panic or a truncated write | design: `piv-applet.md` §4 | host_peer::a_buffer_too_small_for_the_response_is_an_error_not_a_panic [broke: the size check in `Response::encode_into` removed; the test panicked] | refers to the repository's own notes |
 | piv-applet | `[open]` | The applet is checked against a real card trace or a real PIV client | none | none: every vector is constructed from the syntax tables | no anchor |
 | piv-applet | `[open]` | The bytes of the standard were read from a rendered page | none | none: read through the `nist_*` text tools only; the GET DATA table came out with cells shifted between rows and was reassembled by row order (re-read 2026-12-15: the VERIFY and GENERAL AUTHENTICATE tables extracted cleanly); no page image was viewed | no anchor |

@@ -291,6 +291,11 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
             // Secure messaging is not built, and Table 10 lists only the cipher suites for `04`.
             return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
         }
+        let mut plain = [0; MAX_PLAIN_TEMPLATE_LEN];
+        let data = match self.yubikey {
+            Some(_) => without_policies(data, key, &mut plain).unwrap_or(data),
+            None => data,
+        };
         let Some(mechanism) = generation_mechanism(data) else {
             return refuse(StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0), out);
         };
@@ -413,6 +418,53 @@ fn generation_mechanism(data: &[u8]) -> Option<MechanismId> {
         .parameter
         .is_none_or(|exponent| exponent == EXPONENT_65537)
         .then_some(template.mechanism)
+}
+
+/// Room for an `AC` template with its policies taken out: a mechanism, and an exponent of three bytes.
+const MAX_PLAIN_TEMPLATE_LEN: usize = 16;
+
+/// The `AC` template of `data` without Yubico's PIN policy (`AA`) and touch policy (`AB`), if every policy in
+/// it says what the applet enforces for `key`. `None` otherwise, or for a template that is not in the short
+/// form clients send; `data` is then read as it is, so that a policy stays `6A 80`.
+///
+/// Not from SP 800-73-5: Yubico, the APDU page for generating a key pair; what is enforced is Part 1 §5.1,
+/// Table 5.
+fn without_policies<'b>(data: &[u8], key: KeyRef, plain: &'b mut [u8]) -> Option<&'b [u8]> {
+    let [0xAC, len, objects @ ..] = data else {
+        return None;
+    };
+    if usize::from(*len) != objects.len() || *len > 0x7F {
+        return None;
+    }
+    let pin = match key.security_condition().0 {
+        Access::Always => 0x01,
+        Access::PinOrOcc => 0x02,
+        Access::PinAlwaysOrOccAlways => 0x03,
+        _ => return None,
+    };
+    let (mut rest, mut at, mut seen_pin, mut seen_touch) = (objects, 2, false, false);
+    while let [tag, len, tail @ ..] = rest {
+        let (value, next) = tail.split_at_checked(usize::from(*len))?;
+        match *tag {
+            0xAA if !seen_pin && value == [pin] => seen_pin = true,
+            0xAB if !seen_touch && value == [0x01] => seen_touch = true,
+            0xAA | 0xAB => return None,
+            _ => {
+                let object = &rest[..rest.len() - next.len()];
+                plain
+                    .get_mut(at..at + object.len())?
+                    .copy_from_slice(object);
+                at += object.len();
+            }
+        }
+        rest = next;
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    plain[0] = 0xAC;
+    plain[1] = u8::try_from(at - 2).ok()?;
+    Some(&plain[..at])
 }
 
 #[cfg(test)]

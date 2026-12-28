@@ -42,6 +42,9 @@ pub const DISCOVERY_LEN: usize = 20;
 /// SP 800-73-5 Part 1 §3.3.2 and Table 1.
 const PIN_USAGE_POLICY: [u8; 2] = [0x40, 0x00];
 
+/// Yubico's GET VERSION, known only to [`PivApplet::with_yubikey_compatibility`].
+const GET_VERSION_INS: u8 = 0xFD;
+
 /// The Discovery Object GET DATA of `7E` returns from an applet given [`PivApplet::with_discovery`] and a
 /// PIN: tag `7E` holding `4F` (the PIV Card Application AID) and `5F2F` (the PIN Usage Policy, `40 00`: the
 /// PIV Card Application PIN alone). It is public so that an issuer can cover these bytes with its Security
@@ -221,6 +224,8 @@ pub struct PivApplet<'a, B = NoKeys, S = NoStore> {
     empty: &'a [DataObject],
     /// Whether the card has the Discovery Object.
     discovery: bool,
+    /// The version GET VERSION answers, if [`PivApplet::with_yubikey_compatibility`] was asked for.
+    pub(crate) yubikey: Option<[u8; 3]>,
     pub(crate) backend: B,
     pub(crate) store: S,
     /// Whether the store's buffer may hold command data.
@@ -277,6 +282,7 @@ impl<'a> PivApplet<'a, NoKeys> {
             objects: &[],
             empty: &[],
             discovery: false,
+            yubikey: None,
             backend: NoKeys,
             store: NoStore,
             staged: false,
@@ -296,6 +302,7 @@ impl<'a> PivApplet<'a, NoKeys> {
             objects: self.objects,
             empty: self.empty,
             discovery: self.discovery,
+            yubikey: self.yubikey,
             backend,
             store: self.store,
             staged: self.staged,
@@ -417,6 +424,26 @@ impl<'a> PivApplet<'a, NoKeys> {
         }
     }
 
+    /// Takes what Yubico's PIV clients send beyond SP 800-73-5. Off unless this is called; it changes three
+    /// things and no security rule:
+    ///
+    /// * SELECT also accepts the 5-byte AID [`piv_model::PIV_RID`], `A0 00 00 03 08`.
+    /// * GET VERSION, `00 FD 00 00`, answers `version` (major, minor, patch) once PIV is selected.
+    /// * GENERATE ASYMMETRIC KEY PAIR accepts a PIN policy (`AA`) and a touch policy (`AB`) that say what
+    ///   this applet enforces for the key anyway: PIN never (`01`) for `9E`, once (`02`) for `9A` and `9D`,
+    ///   always (`03`) for `9C`, and touch never (`01`). Any other value stays `6A 80`.
+    ///
+    /// The version is the caller's claim: a client decides from it which other commands to send, and this
+    /// applet has none of them. A version below 5.3.0 is advised, from which clients expect GET METADATA.
+    ///
+    /// Not from SP 800-73-5: Yubico, "PIV commands" and its APDU pages for the version and for generating a
+    /// key pair (<https://docs.yubico.com/yesdk/users-manual/application-piv/commands.html>).
+    #[must_use]
+    pub const fn with_yubikey_compatibility(mut self, version: [u8; 3]) -> Self {
+        self.yubikey = Some(version);
+        self
+    }
+
     /// Gives data objects their values; GET DATA returns each as `53 L value`, subject to the object's read
     /// rule. An object also given to [`PivApplet::with_chuid`] takes that value. Objects that are not wrapped
     /// in tag `53` are ignored: the Discovery Object is [`PivApplet::with_discovery`]'s, and the BIT Group
@@ -508,6 +535,7 @@ impl<'a, B: KeyBackend> PivApplet<'a, B, NoStore> {
             objects: self.objects,
             empty: self.empty,
             discovery: self.discovery,
+            yubikey: self.yubikey,
             backend: self.backend,
             store,
             staged: self.staged,
@@ -728,6 +756,12 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             }
             return self.manage_channel(&cmd, out);
         }
+        match self.yubikey {
+            Some(version) if cmd.ins == GET_VERSION_INS => {
+                return self.get_version(&cmd, version, out);
+            }
+            _ => {}
+        }
         let Some(known) = piv_command(cmd.ins) else {
             return refuse(word::INS_NOT_SUPPORTED, out);
         };
@@ -791,7 +825,9 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
     fn select(&mut self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
         let aid_matches = cmd.p1 == 0x04
             && cmd.p2 == 0x00
-            && (cmd.data == PIV_AID.as_slice() || cmd.data == PIV_AID_TRUNCATED.as_slice());
+            && (cmd.data == PIV_AID.as_slice()
+                || cmd.data == PIV_AID_TRUNCATED.as_slice()
+                || (self.yubikey.is_some() && cmd.data == PIV_RID.as_slice()));
         if !aid_matches {
             // Part 2 §3.1.1: an AID that is not the PIV application leaves the selection and every
             // security status indicator unchanged when PIV is selected; the only other word of the
@@ -811,6 +847,32 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             }
         }
         Ok(len)
+    }
+
+    /// GET VERSION of [`PivApplet::with_yubikey_compatibility`]. Not a command of SP 800-73-5: an applet that
+    /// is not selected does not know it.
+    fn get_version(
+        &mut self,
+        cmd: &Command<'_>,
+        version: [u8; 3],
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        if indicates_secure_messaging(cmd.cla) {
+            return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
+        }
+        if on_basic_channel(cmd.cla) != header::CLA_PLAIN {
+            return refuse(word::CLA_NOT_SUPPORTED, out);
+        }
+        if let Err(status) = self.state.channels.check(self.state.channel, false) {
+            return refuse(status, out);
+        }
+        if !self.state.context().selected {
+            return refuse(word::INS_NOT_SUPPORTED, out);
+        }
+        if (cmd.p1, cmd.p2) != (0x00, 0x00) {
+            return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);
+        }
+        answer(&version, cmd.le, out)
     }
 
     /// GET DATA, SP 800-73-5 Part 2 §3.1.2.

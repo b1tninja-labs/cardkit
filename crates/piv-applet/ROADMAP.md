@@ -222,6 +222,20 @@ the test backend (`tests/common/admin.rs`) adds a key byte and is not cryptograp
 | [open] | A stored value comes before a configured one. Every `53` object may be written; no value is checked against its content or the container capacities of Part 1. An Le, which the syntax says is absent, is ignored; before SELECT the word is `6A 81` | SP 800-73-5 Part 2 §3.3.1 | put_data::a_put_value_comes_before_a_configured_one [broke: configured first; failed] pins the first |
 | [ok] | A call whose buffer cannot hold the status word writes nothing, neither to the store nor over the data of a chain it leaves in place | crate rule | put_data::a_buffer_too_small_commits_nothing [broke: check off; failed]; put_data::a_call_that_fails_leaves_the_data_of_another_channels_chain [broke: the buffer written before the room was asked; failed] |
 
+## YubiKey compatibility (opt-in)
+
+`with_yubikey_compatibility(version)`. Without it nothing in this section happens. The client behaviour it answers
+was read from source through a summarizing fetcher on 2026-12-27; no client has been run.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | Without the setting the 5-byte AID is `6A 82`, GET VERSION is `6D 00` and a policy in GENERATE is `6A 80` | SP 800-73-5 Part 2 §3.1.1, §3.3.2, Table 11 | yubikey::without_the_setting_the_short_aid_and_get_version_are_unknown, yubikey::without_the_setting_a_policy_is_6a80 [broke: policies taken without the setting; failed] |
+| [ok] | SELECT also accepts `A0 00 00 03 08` and answers the same template, with the full AID | Yubico, PIV commands and APDU pages (SDK manual, not a standard) | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: AID not accepted; failed] |
+| [ok] | GET VERSION `00 FD 00 00` answers the three configured bytes once PIV is selected: not selected `6D 00`, P1-P2 not zero `6A 86`, short Le `6C 03` | Yubico, PIV commands and APDU pages (SDK manual, not a standard), version page | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: command not known; failed] |
+| [ok] | GENERATE takes `AA` and `AB` that state what is enforced: `AA 01 01` for `9E`, `02` for `9A` and `9D`, `03` for `9C`; `AB 01 01` | Yubico, PIV commands and APDU pages (SDK manual, not a standard), generate page; SP 800-73-5 Part 1 §5.1, Table 5 | yubikey::a_policy_that_says_what_is_enforced_is_taken [broke: policies not removed; failed] |
+| [ok] | Any other value, `00` (default) included, a repeated policy or a bad length is `6A 80` | Yubico, PIV commands and APDU pages (SDK manual, not a standard) | yubikey::a_policy_the_applet_would_not_keep_is_6a80 [broke: any value taken; failed] |
+| [open] | A real client connects and generates keys. Not covered: the other Yubico instructions (metadata, attestation, set management key and the rest), and whether OpenSC signs with `9C` after VERIFY | none | none: no client run |
+
 ## Everything else is refused
 
 | Status | Obligation | Anchor | Test |
