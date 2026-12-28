@@ -424,7 +424,7 @@ impl<'a> PivApplet<'a, NoKeys> {
         }
     }
 
-    /// Takes what Yubico's PIV clients send beyond SP 800-73-5. Off unless this is called; it changes three
+    /// Takes what Yubico's PIV clients send beyond SP 800-73-5. Off unless this is called; it changes four
     /// things and no security rule:
     ///
     /// * SELECT also accepts the 5-byte AID [`piv_model::PIV_RID`], `A0 00 00 03 08`.
@@ -432,12 +432,18 @@ impl<'a> PivApplet<'a, NoKeys> {
     /// * GENERATE ASYMMETRIC KEY PAIR accepts a PIN policy (`AA`) and a touch policy (`AB`) that say what
     ///   this applet enforces for the key anyway: PIN never (`01`) for `9E`, once (`02`) for `9A` and `9D`,
     ///   always (`03`) for `9C`, and touch never (`01`). Any other value stays `6A 80`.
+    /// * GET RESPONSE without Le, `00 C0 00 00`, takes up to 256 bytes instead of being `67 00`.
     ///
     /// The version is the caller's claim: a client decides from it which other commands to send, and this
-    /// applet has none of them. A version below 5.3.0 is advised, from which clients expect GET METADATA.
+    /// applet has none of them. Give a version below 5.3.0. From 5.3.0 clients send GET METADATA: some then
+    /// fail to connect or to authenticate the administrator, and `OpenSC` sends it between VERIFY and a `9C`
+    /// signature, which is then `69 82`. These clients, at a lower version, also take the `9B` key to be
+    /// 3-key Triple DES (`03`).
     ///
-    /// Not from SP 800-73-5: Yubico, "PIV commands" and its APDU pages for the version and for generating a
-    /// key pair (<https://docs.yubico.com/yesdk/users-manual/application-piv/commands.html>).
+    /// Not from SP 800-73-5: Yubico's APDU pages for the version
+    /// (<https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/version.html>) and for generating a key
+    /// pair (`generate-pair.html` beside it), and "PIV extensions"
+    /// (<https://developers.yubico.com/PIV/Introduction/Yubico_extensions.html>).
     #[must_use]
     pub const fn with_yubikey_compatibility(mut self, version: [u8; 3]) -> Self {
         self.yubikey = Some(version);

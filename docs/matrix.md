@@ -4,7 +4,7 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 1019. Placed under a clause: 921. Not placed (listed under Unanchored): 98.
+Rows read: 1020. Placed under a clause: 922. Not placed (listed under Unanchored): 98.
 
 ## Summary by module
 
@@ -14,11 +14,11 @@ Rows read: 1019. Placed under a clause: 921. Not placed (listed under Unanchored
 | apdu-exchange | 195 | 12 | 31 | 238 | 403 | 219 | 19 |
 | ccid-proto | 83 | 1 | 12 | 96 | 89 | 88 | 8 |
 | ccid-usb | 148 | 14 | 11 | 173 | 256 | 158 | 15 |
-| piv-applet | 120 | 0 | 78 | 198 | 240 | 175 | 23 |
+| piv-applet | 121 | 0 | 78 | 199 | 241 | 176 | 23 |
 | piv-model | 67 | 1 | 2 | 70 | 90 | 64 | 6 |
 | usb-descriptors | 68 | 4 | 1 | 73 | 116 | 59 | 14 |
 | (across the modules) | 5 | 1 | 4 | 10 | 3 | 5 | 5 |
-| **Total** | 830 | 35 | 154 | 1019 | 1464 | 921 | 98 |
+| **Total** | 831 | 35 | 154 | 1020 | 1465 | 922 | 98 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -32,7 +32,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | apdu-exchange | 195 / 195 | 12 / 12 | 31 / 31 | 425 / 403 **differs** |
 | ccid-proto | 83 / 83 | 1 / 1 | 12 / 12 | 97 / 89 **differs** |
 | ccid-usb | 148 / 148 | 14 / 14 | 11 / 11 | 266 / 256 **differs** |
-| piv-applet | 120 / 120 | 0 / 0 | 78 / 78 | 241 / 240 **differs** |
+| piv-applet | 121 / 121 | 0 / 0 | 78 / 78 | 242 / 241 **differs** |
 | piv-model | 67 / 67 | 1 / 1 | 2 / 2 | 119 / 90 **differs** |
 | usb-descriptors | 68 / 68 | 4 / 4 | 1 / 1 | 121 / 116 **differs** |
 
@@ -45,7 +45,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | ICCD 1.0 | 31 | 32 | 29 | 2 | 1 |
 | ISO/IEC 13239:2002 | 4 | 2 | 1 | 1 | 0 |
 | ISO/IEC 7816-3:2006 | 82 | 284 | 239 | 20 | 25 |
-| ISO/IEC 7816-4:2005 | 68 | 197 | 151 | 3 | 43 |
+| ISO/IEC 7816-4:2005 | 68 | 198 | 152 | 3 | 43 |
 | SP 800-73-5 Part 1 | 37 | 57 | 48 | 0 | 9 |
 | SP 800-73-5 Part 2 | 67 | 191 | 136 | 1 | 54 |
 | SP 800-78-5 | 11 | 12 | 6 | 1 | 5 |
@@ -1257,6 +1257,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | §7.6.1 | 256 data bytes are one APDU and 257 are two | piv-applet | `[ok]` | get_response::a_response_of_256_bytes_is_one_apdu_and_257_two [broke: always `90 00`; failed] |
 | §7.6.1 | GET RESPONSE returns at most Le bytes; so does the first part of a long object asked for with a short Le, which `6C xx` could not describe | piv-applet | `[ok]` | get_response::a_smaller_le_takes_a_smaller_part, get_response::a_short_le_on_a_long_object_gets_that_many_bytes [broke: Le ignored; `6C` for long objects; failed] |
 | §7.6.1 | GET RESPONSE with P1 P2 not `0000` is `6A 86`, with data or no Le `67 00`, and the pending response stays | piv-applet | `[ok]` | get_response::a_refused_get_response_keeps_the_pending_response [broke: each check off; the refusal discards; failed] |
+| §7.6.1 | GET RESPONSE with no Le and no data takes up to 256 bytes; without the setting it stays `67 00` | piv-applet | `[ok]` | yubikey::get_response_without_le_is_taken_only_with_the_setting [broke: Le required; taken without the setting; each failed] |
 | §7.6.1 | Over `apdu-exchange` directly: select, verify, a 1,856-byte object by `61 xx` and GET RESPONSE, signature (RSA 2048 and 3072 and ECDSA P-384), RSA key transport and ECDH, with command chaining for short APDUs, the "PIN Always" status of `9C` holding across the links of its chain, and long commands sent whole over extended ones | piv-applet | `[ok]` | e2e::direct_short_apdus_complete_the_whole_flow, e2e::direct_extended_apdus_send_long_commands_whole_and_still_fetch_long_responses, e2e::a_key_agreement_is_chained_in_small_pieces [broke: pin_fresh dropped by a link; chain length ignored; no GET RESPONSE; no chaining bit; failed] |
 | §7.6.2 | `CLA C2 00 00 [Lc data]` carries [part of] a command APDU and `CLA C3 00 00 [Lc data]` [part of] a BER-TLV data object; P1-P2 `0000`; Lc present for Nc > 0; Le absent for Ne = 0 and present for Ne > 0 (`envelope(..).with_le(..)`) | apdu-core | `[ok]` | iso7816_4::envelope_has_ins_c2_or_c3_and_p1_p2_zero [M44]; iso7816_4::envelope_without_data_has_no_lc |
 | §7.6.2 | The commands built elsewhere in the crate (GET RESPONSE `C0`, ENVELOPE `C2`/`C3`) carry the codes of Table 4 | apdu-core | `[ok]` | iso7816_4_tables::the_commands_built_elsewhere_in_the_crate_use_the_codes_of_table_4 |
@@ -1375,6 +1376,7 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | Table 81 | After `61XX` a GET RESPONSE may be issued with the same CLA and SW2 as short Le, before any other command; `get_response_for` takes the CLA as an argument and the doc says it should be the CLA of the command that produced the `61XX` | apdu-core | `[ok]` | response_status::get_response_for_takes_le_from_sw2_and_only_for_61xx; response_status::get_response_builds_00_c0_00_00_le [M10] |
 | Table 81 | A GET RESPONSE with P1 P2 not `0000` is `6A 86` while data is held, and the data stays | apdu-exchange | `[ok]` | t0_card::a_get_response_with_p1_p2_is_6a86_and_the_data_stays [M419] |
 | Table 81 | GET RESPONSE with P1 P2 not `0000` is `6A 86`, with data or no Le `67 00`, and the pending response stays | piv-applet | `[ok]` | get_response::a_refused_get_response_keeps_the_pending_response [broke: each check off; the refusal discards; failed] |
+| Table 81 | GET RESPONSE with no Le and no data takes up to 256 bytes; without the setting it stays `67 00` | piv-applet | `[ok]` | yubikey::get_response_without_le_is_taken_only_with_the_setting [broke: Le required; taken without the setting; each failed] |
 | Table 82 | `CLA C2 00 00 [Lc data]` carries [part of] a command APDU and `CLA C3 00 00 [Lc data]` [part of] a BER-TLV data object; P1-P2 `0000`; Lc present for Nc > 0; Le absent for Ne = 0 and present for Ne > 0 (`envelope(..).with_le(..)`) | apdu-core | `[ok]` | iso7816_4::envelope_has_ins_c2_or_c3_and_p1_p2_zero [M44]; iso7816_4::envelope_without_data_has_no_lc |
 | Table 82 | ENVELOPE (INS `C2`, `C3`): command construction and the T=0 split into segments; the exchange (sending the segments, reading the response) is `apdu-exchange` | apdu-core | `[ok]` | see the ENVELOPE section below |
 | Table 82 | The last ENVELOPE carries the command's Le as its own Le and nothing else carries one; the Le of the command is also inside the encapsulated APDU. Table 82 puts Le on ENVELOPE ("absent for Ne = 0, present for Ne > 0") and "[part of] a response APDU" in its response data (raw PDF text, 2026-12-25); that the two Le fields are equal is CRATE POLICY. 7816-3 §12.2.8 case 4E.1 b) instead has the interface device send GET RESPONSE after a `9000` to the last ENVELOPE, which a card that takes the Le on the ENVELOPE does not need | apdu-exchange | `[ok]` | traffic::the_last_envelope_carries_the_le_and_its_response_is_the_response [M64, M65] |
@@ -2017,9 +2019,9 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | piv-applet | `[ok]` | The witness and the decrypted response are compared over every byte with no early exit. That the compiler keeps it so is not tested | crate rule | admin::a_wrong_witness_gets_nothing_encrypted, admin::a_challenge_is_used_once_whatever_the_answer [broke: only the first byte; all but the last; comparison off; each failed] | refers to the repository's own notes |
 | piv-applet | `[ok]` | A buffer too small uses no random bytes and changes nothing | crate rule | admin::a_buffer_too_small_changes_nothing [broke: room not checked before drawing; state not restored; each failed] | refers to the repository's own notes |
 | piv-applet | `[ok]` | A call whose buffer cannot hold the status word writes nothing, neither to the store nor over the data of a chain it leaves in place | crate rule | put_data::a_buffer_too_small_commits_nothing [broke: check off; failed]; put_data::a_call_that_fails_leaves_the_data_of_another_channels_chain [broke: the buffer written before the room was asked; failed] | refers to the repository's own notes |
-| piv-applet | `[ok]` | SELECT also accepts `A0 00 00 03 08` and answers the same template, with the full AID | Yubico, PIV commands and APDU pages (SDK manual, not a standard) | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: AID not accepted; failed] | no recognisable clause |
-| piv-applet | `[ok]` | GET VERSION `00 FD 00 00` answers the three configured bytes once PIV is selected: not selected `6D 00`, P1-P2 not zero `6A 86`, short Le `6C 03` | Yubico, PIV commands and APDU pages (SDK manual, not a standard), version page | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: command not known; failed] | no recognisable clause |
-| piv-applet | `[ok]` | Any other value, `00` (default) included, a repeated policy or a bad length is `6A 80` | Yubico, PIV commands and APDU pages (SDK manual, not a standard) | yubikey::a_policy_the_applet_would_not_keep_is_6a80 [broke: any value taken; failed] | no recognisable clause |
+| piv-applet | `[ok]` | SELECT also accepts `A0 00 00 03 08` and answers the same template, with the full AID | Yubico, "PIV extensions" and APDU page `generate-pair.html` (not a standard) | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: AID not accepted; failed] | no recognisable clause |
+| piv-applet | `[ok]` | GET VERSION `00 FD 00 00` answers the three configured bytes once PIV is selected: not selected `6D 00`, P1-P2 not zero `6A 86`, short Le `6C 03` | Yubico, APDU page `version.html` (SDK manual, not a standard) | yubikey::the_short_aid_selects_and_the_version_is_answered [broke: command not known; failed] | no recognisable clause |
+| piv-applet | `[ok]` | Any other value, `00` (default) included, a repeated policy or a bad length is `6A 80` | Yubico, "PIV extensions" and APDU page `generate-pair.html` (not a standard) | yubikey::a_policy_the_applet_would_not_keep_is_6a80 [broke: any value taken; failed] | no recognisable clause |
 | piv-applet | `[open]` | A real client connects and generates keys. Not covered: the other Yubico instructions (metadata, attestation, set management key and the rest), and whether OpenSC signs with `9C` after VERIFY | none | none: no client run | no anchor |
 | piv-applet | `[ok]` | A response that does not fit the caller's buffer is an error, not a panic or a truncated write | design: `piv-applet.md` §4 | host_peer::a_buffer_too_small_for_the_response_is_an_error_not_a_panic [broke: the size check in `Response::encode_into` removed; the test panicked] | refers to the repository's own notes |
 | piv-applet | `[open]` | The applet is checked against a real card trace or a real PIV client | none | none: every vector is constructed from the syntax tables | no anchor |

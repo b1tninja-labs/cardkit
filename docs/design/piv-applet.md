@@ -251,10 +251,14 @@ changes no security rule.
 |---|---|
 | SELECT of `A0 00 00 03 08` | libykpiv, yubikey-manager and piv-go select PIV by these five bytes |
 | GET VERSION `00 FD 00 00`, three bytes | the same three clients need it to connect. The version is the caller's: from 5.3.0 clients expect GET METADATA, below 5.7.0 two of them refuse to generate RSA 3072 |
+| GET RESPONSE without Le | yubikey-manager sends `00 C0 00 00` once it has switched to extended APDUs, so any answer over 256 bytes, a certificate among them, needs it |
 | `AA` and `AB` in GENERATE | piv-go always sends both. Only values that say what is enforced are taken, so a caller is never told a stricter or looser policy was set |
 
-The client behaviour was read from their sources through a summarizing fetcher; none was run. The bytes are from
-Yubico's SDK manual, which is not a standard.
+From 5.3.0, OpenSC also sends GET METADATA between VERIFY and a `9C` signature, which clears the freshness `9C`
+needs. At 5.2.4 its sequence has nothing in between. These clients take the `9B` key to be 3-key Triple DES below 5.3.
+
+The client behaviour was read from their sources; none was run. The bytes are from Yubico's pages, which are not a
+standard.
 
 ## 5. The `KeyBackend` seam
 

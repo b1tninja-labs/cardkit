@@ -83,6 +83,36 @@ fn generate(c: &mut Card<'static, Admin, Store>, slot: u8, policies: &[u8]) -> S
     send(c, &command).1
 }
 
+/// CONSTRUCTED: an extended GET DATA of the CHUID and the GET RESPONSE of four bytes that yubikey-manager
+/// sends after it on a card it takes to be on USB.
+#[test]
+fn get_response_without_le_is_taken_only_with_the_setting() {
+    let value = [0x5A; 300];
+    let select = [
+        0x00, 0xA4, 0x04, 0x00, 0x09, 0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10, 0x00,
+    ];
+    let get = [
+        0x00, 0xCB, 0x3F, 0xFF, 0x00, 0x00, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02,
+    ];
+    let rest = [0x00, 0xC0, 0x00, 0x00];
+    for compatible in [true, false] {
+        let mut a = PivApplet::new().with_chuid(&value).unwrap();
+        if compatible {
+            a = a.with_yubikey_compatibility([5, 2, 4]);
+        }
+        assert_eq!(process(&mut a, &select).1, 0x9000);
+        let (first, sw) = process(&mut a, &get);
+        // `53 82 01 2C` and 300 bytes: 48 are left after the first 256.
+        assert_eq!((first.len(), sw), (256, 0x6130));
+        let (second, sw) = process(&mut a, &rest);
+        if compatible {
+            assert_eq!((second.len(), sw), (48, 0x9000));
+        } else {
+            assert_eq!((second.len(), sw), (0, 0x6700));
+        }
+    }
+}
+
 #[test]
 fn a_policy_that_says_what_is_enforced_is_taken() {
     for (slot, pin) in [(0x9A, 2), (0x9C, 3), (0x9D, 2), (0x9E, 1)] {
