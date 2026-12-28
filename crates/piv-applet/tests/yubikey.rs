@@ -101,7 +101,12 @@ fn get_response_without_le_is_taken_only_with_the_setting() {
             a = a.with_yubikey_compatibility([5, 2, 4]);
         }
         assert_eq!(process(&mut a, &select).1, 0x9000);
-        let (first, sw) = process(&mut a, &get);
+        // Without the setting a GET DATA with no Le gets no data, so that one is asked with an Le.
+        let mut command = get.to_vec();
+        if !compatible {
+            command.extend([0x00, 0x00]);
+        }
+        let (first, sw) = process(&mut a, &command);
         // `53 82 01 2C` and 300 bytes: 48 are left after the first 256.
         assert_eq!((first.len(), sw), (256, 0x6130));
         let (second, sw) = process(&mut a, &rest);
@@ -158,4 +163,20 @@ fn a_policy_the_applet_would_not_keep_is_6a80() {
 fn without_the_setting_a_policy_is_6a80() {
     let mut c = generator(false);
     assert_eq!(generate(&mut c, 0x9A, &[0xAA, 0x01, 0x02]), BAD_DATA);
+}
+
+/// The five-byte SELECT above and a GET DATA of the Discovery Object, both without Le: CONSTRUCTED. With the
+/// setting they are answered with their data.
+#[test]
+fn with_the_setting_select_and_get_data_without_le_return_data() {
+    let mut a = PivApplet::new()
+        .with_pin(b"000000", 3)
+        .unwrap()
+        .with_discovery()
+        .with_yubikey_compatibility([5, 2, 4]);
+    let (template, sw) = process(&mut a, &SHORT_SELECT);
+    assert_eq!((template.len(), sw), (24, 0x9000));
+    let get = [0x00, 0xCB, 0x3F, 0xFF, 0x03, 0x5C, 0x01, 0x7E];
+    let (object, sw) = process(&mut a, &get);
+    assert_eq!((object.len(), sw), (20, 0x9000));
 }

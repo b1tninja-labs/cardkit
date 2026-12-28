@@ -251,3 +251,16 @@ fn a_long_protected_object_needs_the_pin_and_then_chains() {
     assert_eq!(sw, StatusWord::SUCCESS);
     assert_eq!(data[4..], value[..]);
 }
+
+/// Extended-length responses are not built: a command with an extended Le of 65,536 gets 256 bytes and
+/// `61 xx`. CONSTRUCTED: the GET DATA above with the three byte Le of an extended command.
+#[test]
+fn an_extended_le_still_gets_parts_of_256_bytes() {
+    let value = pattern(1000);
+    let mut a = selected(&value);
+    let cmd = [
+        0x00, 0xCB, 0x3F, 0xFF, 0x00, 0x00, 0x05, 0x5C, 0x03, 0x5F, 0xC1, 0x02, 0x00, 0x00,
+    ];
+    let (data, sw) = raw(&mut a, &cmd);
+    assert_eq!((data.len(), sw), (256, 0x6100));
+}

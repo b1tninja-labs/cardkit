@@ -31,7 +31,8 @@ whose PIN Usage Policy is `40 00`: the PIV Card Application PIN alone, no Global
 optional for a card with none of those (SP 800-73-5 Part 1 §3.3.2); put it under your Security Object if you serve it.
 
 For Yubico's clients (libykpiv, yubikey-manager, piv-go), `with_yubikey_compatibility([5, 2, 4])` adds, off by
-default, the 5-byte AID, GET VERSION, GET RESPONSE without Le and the key policies of GENERATE that match what the
+default, the 5-byte AID, GET VERSION, GET RESPONSE without Le, data for a SELECT or GET DATA without Le (which without
+it is `90 00` and no data) and the key policies of GENERATE that match what the
 applet enforces. Give a version below 5.3.0 and a `9B` key of 3-key Triple DES, which these clients assume.
 yubico-piv-tool, yubikey-manager, OpenSC and piv-go were run against it once, by hand (`ROADMAP.md`, "YubiKey
 compatibility"). The ATR your transport presents matters to them: give one with historical bytes, and not one whose

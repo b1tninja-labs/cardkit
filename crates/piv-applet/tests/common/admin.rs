@@ -26,6 +26,8 @@ pub struct Admin {
     pub short: bool,
     /// Claim a whole block and write nothing: a faulty backend.
     pub silent: bool,
+    /// Give the same "random" bytes at every draw.
+    pub stuck: bool,
 }
 
 /// The low byte of `i`.
@@ -111,7 +113,9 @@ impl KeyBackend for Admin {
         if let Some(e) = self.fail_random {
             return Err(e);
         }
-        self.draws += 1;
+        if !self.stuck || self.draws == 0 {
+            self.draws += 1;
+        }
         for (i, b) in out.iter_mut().enumerate() {
             *b = self.draws.wrapping_mul(17).wrapping_add(low(i));
         }
@@ -199,6 +203,21 @@ pub fn card() -> AdminCard {
             .unwrap()
             .with_backend(Admin::default())
             .with_store(Store::new(4096)),
+        sent: Vec::new(),
+    };
+    assert_eq!(send(&mut c, &select(&PIV_AID)).1, StatusWord::SUCCESS);
+    c
+}
+
+/// As [`card`], with a backend whose "random" bytes never change.
+pub fn stuck_card() -> AdminCard {
+    let mut c = Card {
+        applet: PivApplet::new()
+            .with_backend(Admin {
+                stuck: true,
+                ..Admin::default()
+            })
+            .with_store(Store::new(0)),
         sent: Vec::new(),
     };
     assert_eq!(send(&mut c, &select(&PIV_AID)).1, StatusWord::SUCCESS);

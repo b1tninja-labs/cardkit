@@ -560,3 +560,28 @@ fn a_change_verifies_the_pin_but_is_not_the_verify_of_the_signature_key() {
     assert_eq!(sign(&mut c, 0x9C), StatusWord(0x6982));
     assert_eq!(sign(&mut c, 0x9A), OK);
 }
+
+/// SP 800-73-5 Part 1 §5.1 Table 4 leaves the number of unblocks to the issuer; this applet counts none.
+#[test]
+fn the_pin_can_be_unblocked_any_number_of_times() {
+    let mut c = card();
+    for round in 0..100 {
+        block_pin(&mut c);
+        assert_eq!(unblock(&mut c, &PUK, &OLD), OK, "round {round}");
+        assert_eq!(c.applet.pin_retries_left(), Some(3));
+    }
+    assert_eq!(c.applet.puk_retries_left(), Some(3));
+}
+
+/// Nothing is kept outside the applet value: one built after another spent its retries starts full.
+#[test]
+fn a_new_applet_starts_with_full_counters() {
+    let mut used = card();
+    verify(&mut used, &WRONG);
+    unblock(&mut used, &BAD_PUK, &NEW);
+    assert_eq!(used.applet.pin_retries_left(), Some(2));
+    assert_eq!(used.applet.puk_retries_left(), Some(2));
+    let again = card();
+    assert_eq!(again.applet.pin_retries_left(), Some(3));
+    assert_eq!(again.applet.puk_retries_left(), Some(3));
+}

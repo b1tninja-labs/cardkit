@@ -505,3 +505,57 @@ fn get_response_on_another_channel_keeps_the_challenge() {
     assert_eq!(raw(&mut c, &[0x01, 0xC0, 0x00, 0x00, 0x00]), [0x69, 0x85]);
     assert_eq!(respond(&mut c, AES128, &right(&drawn)), OK);
 }
+
+/// The Lc bytes SP 800-73-5 Part 2 Appendix A.1 and A.2 print for the second command (`0C`, `18`) are shorter
+/// than the data they head. Such a command matches no case and is `67 00`. The bytes are CONSTRUCTED.
+#[test]
+fn a_command_with_the_lc_of_tables_22_and_23_is_6700() {
+    let mut c = card();
+    for (lc, objects) in [
+        (0x0C_u8, tlv(0x82, &[0; 16])),
+        (0x18, mutual(&[0; 16], &[0; 16])),
+    ] {
+        let data = tlv(0x7C, &objects);
+        assert!(data.len() > usize::from(lc) + 1);
+        let mut command = vec![0x00, 0x87, 0x08, 0x9B, lc];
+        command.extend(data);
+        command.push(0x00);
+        assert_eq!(raw(&mut c, &command), [0x67, 0x00]);
+    }
+}
+
+/// No text read states a retry counter for `9B`.
+#[test]
+fn wrong_answers_never_lock_the_administration_key() {
+    let mut c = card();
+    for _ in 0..100 {
+        let drawn = challenge(&mut c, AES128);
+        assert_eq!(respond(&mut c, AES128, &drawn), NOT_SATISFIED);
+    }
+    authenticate(&mut c);
+}
+
+/// The applet keeps no record of earlier challenges: a backend that repeats its bytes is believed, and the
+/// same answer passes again.
+#[test]
+fn a_repeated_challenge_is_not_noticed() {
+    let mut c = stuck_card();
+    let first = challenge(&mut c, AES128);
+    assert_eq!(respond(&mut c, AES128, &right(&first)), OK);
+    assert_eq!(challenge(&mut c, AES128), first);
+    assert_eq!(respond(&mut c, AES128, &right(&first)), OK);
+}
+
+/// The symmetric Card Authentication key (`9E` with an AES or Triple DES algorithm) is not built.
+#[test]
+fn a_symmetric_algorithm_with_the_card_authentication_key_is_6a86() {
+    let mut c = card();
+    for algorithm in [0x00, 0x03, 0x08, 0x0A, 0x0C] {
+        let data = tlv(0x7C, &[0x81, 0x00]);
+        let cmd = Command::new(0x00, 0x87, algorithm, 0x9E)
+            .with_data(&data)
+            .with_le(256);
+        assert_eq!(send(&mut c, &cmd), (vec![], BAD_P1_P2));
+    }
+    assert_eq!(c.applet.backend().draws, 0);
+}
