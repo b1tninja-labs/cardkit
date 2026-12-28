@@ -110,8 +110,9 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
             (None, None, Some(response), None) if response.len() == n => {
                 self.check_response(awaited, response, out)
             }
-            // The second command of Appendix A.2: the witness, a challenge, and `82 00`.
-            (Some(witness), Some(challenge), Some([]), None)
+            // The second command of Appendix A.2: the witness and a challenge. Table 23 also shows an empty
+            // `82`, which its own `7C` length leaves out and which clients do not send: with or without it.
+            (Some(witness), Some(challenge), None | Some([]), None)
                 if witness.len() == n && challenge.len() == n =>
             {
                 self.check_witness(cmd, awaited, witness, challenge, out)

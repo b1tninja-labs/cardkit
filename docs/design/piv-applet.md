@@ -158,6 +158,9 @@ draws bytes from `KeyBackend::random`, uses `encrypt_block` or `decrypt_block` f
 early exit, and keeps the drawn value for one answer: the next command but GET RESPONSE and chain links. The status
 is FALSE from the request until a right answer (§2.4.2), per logical channel.
 
+The second mutual command is taken with the empty `82` of Table 23 or without it. The `7C` length the table prints
+covers `80` and `81` only, and the clients read (yubico-piv-tool, OpenSC, yubikey-manager, piv-go) send no `82`.
+
 PUT DATA writes to an `ObjectStore` the caller supplies (`with_store`, `NoStore` by default):
 
 ```rust

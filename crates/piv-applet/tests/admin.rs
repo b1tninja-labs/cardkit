@@ -244,25 +244,36 @@ fn a_failed_authentication_ends_the_status() {
 type Form = fn(&[u8]) -> Vec<u8>;
 
 #[test]
-fn a_mutual_answer_is_exactly_the_form_of_table_23() {
-    let without_slot = |w: &[u8]| {
+fn a_mutual_answer_has_a_witness_and_a_challenge_of_one_block() {
+    let filled_slot = |w: &[u8]| {
         let mut o = tlv(0x80, w);
         o.extend(tlv(0x81, &[1; 16]));
+        o.extend(tlv(0x82, &[0]));
         o
     };
-    let forms: [Form; 3] = [
+    let forms: [Form; 4] = [
         |w| mutual(w, &[1; 15]),
         |w| mutual(w, &[1; 32]),
         |w| mutual(&w[..15], &[1; 16]),
+        filled_slot,
     ];
     for form in forms {
         let mut c = card();
         let clear = decrypt(AES128, &witness(&mut c, AES128));
         assert_eq!(ga(&mut c, 0x08, &form(&clear)), (vec![], BAD_DATA));
     }
+}
+
+/// Constructed: the second command as clients send it, with `80` and `81` only.
+#[test]
+fn a_mutual_answer_may_leave_out_the_empty_82() {
     let mut c = card();
-    let clear = decrypt(AES128, &witness(&mut c, AES128));
-    assert_eq!(ga(&mut c, 0x08, &without_slot(&clear)), (vec![], BAD_DATA));
+    let mut objects = tlv(0x80, &decrypt(AES128, &witness(&mut c, AES128)));
+    objects.extend(tlv(0x81, &[1; 16]));
+    let (answer, sw) = ga(&mut c, 0x08, &objects);
+    assert_eq!(sw, OK);
+    assert_eq!(answer, tlv(0x7C, &tlv(0x82, &encrypt(AES128, &[1; 16]))));
+    assert!(c.applet.is_admin_authenticated());
 }
 
 #[test]
