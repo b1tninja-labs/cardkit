@@ -7,9 +7,10 @@ use TemplateError::{
     BadLength, BadTag, BadValue, Duplicate, Missing, TrailingData, Truncated, UnknownTag,
     WrongTemplate,
 };
+use piv_model::secure_messaging::CipherSuite;
 use piv_model::{
     Algorithms, ApplicationProperties, BuildError, ControlReference, DynamicAuthentication,
-    MechanismId, PIV_AID, PIV_RID, PublicKey, TemplateError,
+    MechanismId, PIV_AID, PIV_RID, PublicKey, TemplateError, rsa_exponent_in_range,
 };
 
 fn built(write: impl Fn(&mut [u8]) -> Result<usize, BuildError>) -> Vec<u8> {
@@ -758,4 +759,74 @@ fn an_empty_public_key_value_is_not_written() {
         assert_eq!(key.write(&mut out), Err(BuildError::EmptyValue));
     }
     assert_eq!(out, [0xAA; 300]);
+}
+
+/// CONSTRUCTED from the range SP 800-78-5 §3.1 prints.
+#[test]
+fn constructed_rsa_exponents_at_the_edges_of_the_range() {
+    let largest = [0xFF; 32];
+    let mut too_large = [0; 33];
+    too_large[0] = 0x01;
+    too_large[32] = 0x01;
+    let mut padded = [0; 40];
+    padded[8..].copy_from_slice(&largest);
+    let inside: [&[u8]; 6] = [
+        &[0x01, 0x00, 0x01],
+        &[0x00, 0x01, 0x00, 0x01],
+        &[0x01, 0x00, 0x03],
+        &[0x01, 0x00, 0x00, 0x01],
+        &largest,
+        &padded,
+    ];
+    for exponent in inside {
+        assert!(rsa_exponent_in_range(exponent), "{exponent:02X?}");
+    }
+    let outside: [&[u8]; 8] = [
+        &[],
+        &[0x00, 0x00],
+        &[0x03],
+        &[0xFF, 0xFF],
+        &[0x00, 0xFF, 0xFF],
+        &[0x01, 0x00, 0x00],
+        &[0x01, 0x00, 0x02],
+        &too_large,
+    ];
+    for exponent in outside {
+        assert!(!rsa_exponent_in_range(exponent), "{exponent:02X?}");
+    }
+}
+
+/// CONSTRUCTED from SP 800-73-5 Part 2 §3.1.1, Tables 3 and 5.
+#[test]
+fn constructed_secure_messaging_suite_of_the_property_template() {
+    let suite = |ids: &[u8]| {
+        ApplicationProperties {
+            aid: &PIV_AID,
+            authority_aid: &PIV_RID,
+            label: None,
+            url: None,
+            algorithms: Algorithms::from_ids(ids),
+        }
+        .secure_messaging_suite()
+    };
+    assert_eq!(suite(&[]), Ok(None));
+    assert_eq!(suite(&[0x07, 0x11, 0x99]), Ok(None));
+    assert_eq!(suite(&[0x07, 0x27]), Ok(Some(CipherSuite::Cs2)));
+    assert_eq!(suite(&[0x2E, 0x11]), Ok(Some(CipherSuite::Cs7)));
+    assert_eq!(suite(&[0x27, 0x27]), Ok(Some(CipherSuite::Cs2)));
+    assert_eq!(suite(&[0x27, 0x11, 0x2E]), Err(BadValue(0xAC)));
+    assert_eq!(suite(&[0x2E, 0x27]), Err(BadValue(0xAC)));
+
+    // The same rule on a template as a card would send it; the parser itself reads it.
+    let bytes = cat(&[
+        &[0x61, 0x21, 0x4F, 0x0B],
+        &PIV_AID,
+        &[0x79, 0x07, 0x4F, 0x05],
+        &PIV_RID,
+        &[
+            0xAC, 0x09, 0x80, 0x01, 0x27, 0x80, 0x01, 0x2E, 0x06, 0x01, 0x00,
+        ],
+    ]);
+    let read = ApplicationProperties::parse(&bytes).unwrap();
+    assert_eq!(read.secure_messaging_suite(), Err(BadValue(0xAC)));
 }

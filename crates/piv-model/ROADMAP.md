@@ -73,7 +73,10 @@ list below); `[unread]` the test passes but the anchor could not be read cleanly
 | [ok] | `00` and `FF` may surround a template and are refused inside it; a tag field is one to three bytes, with `00` to `1E` and `80` invalid as second byte | ISO/IEC 7816-4:2005 §5.2.2.1 | `templates::constructed_padding_surrounds_a_template_but_does_not_enter_it`, `templates::constructed_apt_skips_unlisted_tags_of_two_and_three_bytes` |
 | [ok] | Crate policy: length forms short and `81` to `84`, minimal or not; nothing but padding after the template. `FF` is taken as padding without looking for a card that declares it a tag | P2 §3 (silent on length forms); ISO/IEC 7816-4:2005 §5.2.2.1 | `templates::constructed_three_and_four_byte_length_fields_are_read`, `templates::constructed_authentication_templates_that_are_refused_or_tolerated` |
 | [ok] | Control reference template of GENERATE ASYMMETRIC KEY PAIR, built and parsed: `AC` with `80` (mandatory, one of the four mechanisms) and `81` (the parameter: an RSA public exponent, big-endian; the ECC mechanisms take none). Crate policy: either order is read and `80 81` is written; a missing, repeated or unlisted object, an unknown mechanism, and a `81` that is empty or goes with ECC are refused, and the builder writes neither of the last two. The exponent's value is not checked | P2 §3.3.2, Table 11; P1 §5.3, Table 6 | `templates::constructed_control_references_of_every_mechanism`, `templates::constructed_control_references_that_are_refused`, `templates::control_references_that_would_not_be_read_back_are_not_written` [M580 to M591, M596] |
-| [open] | Rules the parsers do not check: the RSA exponent's range, `27` or `2E` but not both in the property template's `AC`, the point lying on the curve, the value lengths inside `7C` | SP 800-78-5 §3.1; P2 §3.1.1, §3.2.4 | none |
+| [ok] | RSA public exponent as applications process it: odd, at least 65537, less than 2^256. A check beside the parsers, `rsa_exponent_in_range`, not a refusal: GENERATE returns the public key once, so a host that refused it would lose it. PIV keys are generated with 65537 exactly, which `piv-applet` requires of a command | SP 800-78-5 §3.1; §6.2, Table 9 | `templates::constructed_rsa_exponents_at_the_edges_of_the_range` |
+| [ok] | `27` or `2E` but not both in the property template's `AC`: `ApplicationProperties::secure_messaging_suite` refuses both. `parse` reads such a template and `write` writes it, so that a card which breaks the rule stays usable for everything but secure messaging. That `AC` is present when secure messaging is supported cannot be checked from the template | P2 §3.1.1, Tables 3 and 5; §4.1.4, Table 18 | `templates::constructed_secure_messaging_suite_of_the_property_template` |
+| [open] | The point lying on the curve: not checked. The sections read ask no parser of the GENERATE response to check it (partial public-key validation is a step of the secure messaging protocol and of the CVC signer), and it needs field arithmetic that this crate does not hold | P2 §3.3.2, Tables 12 and 13; §4.1.2 (C4), §4.1.5 | none |
+| [open] | The value lengths inside `7C`: not checked here. Table 7 states none, the lengths depend on the algorithm and key in P1 and P2, which are outside the template, and the lengths printed in Appendix A belong to worked examples. `piv-applet` checks the lengths of what it is asked | P2 §3.2.4, Table 7; App. A | none |
 
 ## Mutation proofs
 
@@ -177,6 +180,11 @@ below made at least one test fail.
   `control_references_that_would_not_be_read_back_are_not_written`, the others
   `constructed_control_references_of_every_mechanism` or the applet's
   `keys::tests::a_host_using_piv_model_generates_every_mechanism`.
+
+- Round 14, each run with `cargo test -p piv-model --test templates`: the exponent's bounds `3..=32` moved by one
+  at either end, the odd test dropped, leading `00` not skipped:
+  `constructed_rsa_exponents_at_the_edges_of_the_range`; two different suites accepted, a repeated one refused, the
+  suite found not returned: `constructed_secure_messaging_suite_of_the_property_template`.
 
 Not mutation-proven, and so not marked `[ok]` above: `KeyRef::kind`, the `names_are_distinct_and_non_empty` test and
 the `[unread]` rows' derived values.
