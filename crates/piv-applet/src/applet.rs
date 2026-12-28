@@ -424,7 +424,7 @@ impl<'a> PivApplet<'a, NoKeys> {
         }
     }
 
-    /// Takes what Yubico's PIV clients send beyond SP 800-73-5. Off unless this is called; it changes four
+    /// Takes what Yubico's PIV clients send beyond SP 800-73-5. Off unless this is called; it changes five
     /// things and no security rule:
     ///
     /// * SELECT also accepts the 5-byte AID [`piv_model::PIV_RID`], `A0 00 00 03 08`.
@@ -433,6 +433,8 @@ impl<'a> PivApplet<'a, NoKeys> {
     ///   this applet enforces for the key anyway: PIN never (`01`) for `9E`, once (`02`) for `9A` and `9D`,
     ///   always (`03`) for `9C`, and touch never (`01`). Any other value stays `6A 80`.
     /// * GET RESPONSE without Le, `00 C0 00 00`, takes up to 256 bytes instead of being `67 00`.
+    /// * SELECT and GET DATA without Le are answered with their data. Without this they are answered `90 00`
+    ///   with no data field (ISO/IEC 7816-4:2005 §5.1).
     ///
     /// The version is the caller's claim: a client decides from it which other commands to send, and this
     /// applet has none of them. Give a version below 5.3.0. From 5.3.0 clients send GET METADATA: some then
@@ -842,7 +844,12 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         }
         let apt = application_property_template();
-        let len = answer(&apt, cmd.le, out)?;
+        let data = if self.wants_no_data(cmd) {
+            &[][..]
+        } else {
+            &apt[..]
+        };
+        let len = answer(data, cmd.le, out)?;
         // The selection takes effect only when the card completes the command: a `6C xx` answer
         // means "not processed" and a buffer that is too small is an error.
         if out[..len].ends_with(&StatusWord::SUCCESS.to_bytes()) {
@@ -853,6 +860,14 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             }
         }
         Ok(len)
+    }
+
+    /// Whether SELECT or GET DATA has to answer with no data field: the command has no Le, so Ne is zero. An
+    /// applet with [`PivApplet::with_yubikey_compatibility`] sends the data all the same.
+    ///
+    /// ISO/IEC 7816-4:2005 §5.1 (Nr is at most Ne; no Le, no response data field), §7.1.1 (SELECT).
+    const fn wants_no_data(&self, cmd: &Command<'_>) -> bool {
+        cmd.le.is_none() && self.yubikey.is_none()
     }
 
     /// GET VERSION of [`PivApplet::with_yubikey_compatibility`]. Not a command of SP 800-73-5: an applet that
@@ -908,6 +923,9 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             if !self.discovery || self.pin.is_none() {
                 return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
             }
+            if self.wants_no_data(cmd) {
+                return refuse(StatusWord::SUCCESS, out);
+            }
             return answer(&DISCOVERY_OBJECT, cmd.le, out);
         }
         let stored = self.store.get(object).map(<[u8]>::len);
@@ -920,6 +938,9 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         }
         if !self.may_read(object.read_access().contact) {
             return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
+        }
+        if self.wants_no_data(cmd) {
+            return refuse(StatusWord::SUCCESS, out);
         }
         let (len, pending) = match (stored, value) {
             (Some(len), _) if len > MAX_OBJECT_VALUE_LEN => {

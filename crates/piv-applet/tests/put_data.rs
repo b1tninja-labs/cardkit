@@ -347,3 +347,36 @@ fn a_call_that_fails_leaves_the_data_of_another_channels_chain() {
         [0xAA; 4]
     );
 }
+
+/// What SP 800-73-5 Part 2 §3.3.1 does not say: an Le is ignored, and no value is checked against what its
+/// object holds (three bytes that are no CHUID are taken for one). The command bytes are CONSTRUCTED.
+#[test]
+fn an_le_is_ignored_and_no_value_is_checked() {
+    let mut c = admin();
+    let data = data_field(&CHUID, &[0xFF, 0x00, 0xFF]);
+    let cmd = Command::new(0x00, 0xDB, 0x3F, 0xFF)
+        .with_data(&data)
+        .with_le(1);
+    assert_eq!(send(&mut c, &cmd), (vec![], OK));
+    assert_eq!(read(&mut c, &CHUID).0, [0x53, 0x03, 0xFF, 0x00, 0xFF]);
+}
+
+#[test]
+fn put_data_before_select_is_6a81() {
+    let mut c = admin();
+    c.applet.reset();
+    assert_eq!(put(&mut c, &data_field(&CHUID, b"x")), NOT_BUILT);
+    assert_eq!(c.applet.store().commits, 0);
+}
+
+/// As GENERAL AUTHENTICATE, GENERATE without Le is answered with its data (ROADMAP). CONSTRUCTED.
+#[test]
+fn generate_without_le_still_returns_the_public_key() {
+    let mut c = admin();
+    let answer = raw(
+        &mut c,
+        &[0x00, 0x47, 0x00, 0x9A, 0x05, 0xAC, 0x03, 0x80, 0x01, 0x11],
+    );
+    assert!(answer.len() > 2);
+    assert_eq!(answer[..2], [0x7F, 0x49]);
+}

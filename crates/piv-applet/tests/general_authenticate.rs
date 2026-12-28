@@ -777,3 +777,32 @@ fn debug_output_has_no_key_operation_data() {
     let debug = format!("{:?}", c.applet);
     assert!(!debug.contains("90"), "{debug}");
 }
+
+/// ISO/IEC 7816-4:2005 §5.1 gives a command without Le no response data. This applet holds SELECT and GET DATA
+/// to that, not GENERAL AUTHENTICATE (ROADMAP). The command is CONSTRUCTED: an ECDSA request without Le.
+#[test]
+fn general_authenticate_without_le_still_returns_the_result() {
+    let mut c = verified();
+    let data = template(0x81, &[0x11; 32]);
+    let answer = raw(&mut c, &apdu(0x00, 0x87, 0x11, 0x9A, &data, false));
+    assert!(answer.len() > 2);
+    assert_eq!(answer[0], 0x7C);
+    assert_eq!(answer[answer.len() - 2..], [0x90, 0x00]);
+}
+
+/// The first link of a chain discards what was pending, and the roll-back of the chain does not bring it back.
+#[test]
+fn the_first_link_of_a_chain_discards_a_pending_response() {
+    let mut c = verified();
+    let data = template(0x81, &[0x11; 256]);
+    let (first, second) = data.split_at(200);
+    let link = apdu(0x10, 0x87, 0x07, 0x9A, first, false);
+    assert_eq!(raw(&mut c, &link), [0x90, 0x00]);
+    let last = apdu(0x00, 0x87, 0x07, 0x9A, second, true);
+    let answer = raw(&mut c, &last);
+    assert_eq!(answer[answer.len() - 2], 0x61, "a response is pending");
+    // A first link, then a command that rolls the chain back.
+    assert_eq!(raw(&mut c, &link), [0x90, 0x00]);
+    let get_response = [0x00, 0xC0, 0x00, 0x00, 0x00];
+    assert_eq!(raw(&mut c, &get_response), [0x69, 0x85]);
+}
