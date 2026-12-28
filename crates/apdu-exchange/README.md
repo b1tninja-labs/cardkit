@@ -23,6 +23,8 @@ and PIV meaning belongs to `piv-model` and `piv-applet`. It does not depend on e
 - Transport: `Transmit` (`type Error`, `capabilities`, `transmit`), `Capabilities` (`max_command`, `max_response`,
   `extended`, `reader_resolves`; `SHORT_APDU`, `EXTENDED_APDU`, `with_*`; `Default` is `SHORT_APDU`).
 - Procedure: `exchange`, `Buffers` (`command`, `response`).
+- Logical channels, opt-in: `LogicalChannels` (`new`, `for_card`, `from_sources`, `is_open`, `mark_open`, `mark_closed`, `reset`,
+  `check`, `check_opening`, `record`), `exchange_tracked`, `ChannelNotOpen`, `OpenRefused`.
 - Rules: `Policy` (`chaining`, `wrong_le`, `max_get_response`, `get_response_cla`, `chain_chunk_len`, `oversize`, `short_fields_only`, `channels`; `DEFAULT`, `with_*`, `for_card`, `for_stated`), `Chaining`
   (`Never`, `WhenNeeded`), `Oversize` (`Chain`, `Envelope`), `WrongLe` (`Resend`, `Report`), `GetResponseCla` (`FollowCommand`, `Fixed`),
   `DEFAULT_MAX_GET_RESPONSE`, `DEFAULT_CHAIN_CHUNK_LEN`.
@@ -592,6 +594,29 @@ with the file's test (`pps` or `card`) run, the original bytes written back.
 | M393 | nothing is recorded when the exchange errs | `a_completed_command_is_recorded_even_when_get_response_fails` |
 | M394 | the record is given no response data | `an_assigned_number_fetched_by_get_response_is_recorded` and another |
 | M395 | the command's own status is not noted | `the_record_takes_the_commands_own_status_not_get_responses` and others |
+`M830` to `M848`, applied once each to `src/channels.rs` by a script, `cargo test -p apdu-exchange --test channels` run, the original bytes written back; every mutation compiled.
+
+| Id | Mutation | Caught by (`tests/channels.rs`) |
+|---|---|---|
+| M830 | `check_opening` refuses nothing | `no_more_channels_are_opened_than_the_card_indicates` and others |
+| M831 | `exchange_tracked` does not call `check_opening` | `a_tracked_exchange_sends_nothing_for_a_refused_opening` |
+| M832 | one channel more than indicated is opened | `no_more_channels_are_opened_than_the_card_indicates` and others |
+| M833 | a number above 3 is not refused | `four_channels_or_fewer_leave_only_the_numbers_of_table_2` |
+| M834 | five channels are held to Table 2 | the same test |
+| M835 | a channel already open counts as a new one | `no_more_channels_are_opened_than_the_card_indicates` and another |
+| M836 | "no logical channel" is no limit | `a_card_with_no_logical_channel_opens_none` |
+| M837 | "eight or more" is eight | `four_channels_or_fewer_leave_only_the_numbers_of_table_2` |
+| M838 | assignment by the card is assumed | `manage_channel_keeps_to_the_assignment_the_card_states` |
+| M839 | assignment by the interface device is assumed | the same test |
+| M840 | SELECT is held to the assignment bit | the same test and another |
+| M841 | the smaller number of the two places holds | `two_places_refuse_only_what_neither_allows` |
+| M842 | both places must state assignment by the card | the same test |
+| M843 | both places must state assignment by the interface device | the same test |
+| M844 | `reset` drops the statements | `reset_keeps_what_the_card_states` |
+| M845 | no table is no limit | `a_card_with_no_logical_channel_opens_none` |
+| M846 | a table only in EF.ATR is ignored | `two_places_refuse_only_what_neither_allows` |
+| M847 | a card-assigned open is not held to the number | `no_more_channels_are_opened_than_the_card_indicates` and others |
+| M848 | twenty open channels are taken for the card's limit | `a_record_without_statements_refuses_no_opening`, `four_channels_or_fewer_leave_only_the_numbers_of_table_2` |
 
 ### The Le of GET RESPONSE
 

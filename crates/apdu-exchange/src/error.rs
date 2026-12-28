@@ -2,6 +2,8 @@
 
 use core::fmt;
 
+use crate::OpenRefused;
+
 /// Why an [`exchange`](crate::exchange) failed. `E` is the transport's own error type.
 ///
 /// A card status other than `9000` is NOT an error: it comes back in the
@@ -52,6 +54,11 @@ pub enum Error<E> {
         /// The channel number in the class byte.
         channel: u8,
     },
+    /// [`exchange_tracked`](crate::exchange_tracked) was given a command that would open a logical
+    /// channel in a way the card does not state it takes. Nothing was sent.
+    ///
+    /// Source: ISO/IEC 7816-4:2005 §5.1.1.2, §8.1.1.2.7.
+    ChannelOpenRefused(OpenRefused),
     /// The caller's output buffer cannot hold the response data received so far plus the next
     /// piece. Data already copied stays in the buffer.
     OutputFull {
@@ -109,6 +116,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Self::ChannelNotOpen { channel } => {
                 write!(f, "logical channel {channel} is not open")
             }
+            Self::ChannelOpenRefused(why) => write!(f, "channel not opened: {why}"),
             Self::OutputFull { capacity } => {
                 write!(f, "output buffer of {capacity} bytes is full")
             }

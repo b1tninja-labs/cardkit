@@ -19,7 +19,8 @@
 //!   after `6Cxx`, all under a [`Policy`] and into caller-supplied [`Buffers`]. A command too
 //!   large for one APDU is split by command chaining or, if the policy says so, by ENVELOPE.
 //! * [`LogicalChannels`] is an opt-in record of the open logical channels, and [`exchange_tracked`] is [`exchange`]
-//!   refusing a command on a channel that is not open. [`exchange`] itself keeps no such record.
+//!   refusing a command on a channel that is not open and, for a record made from the card's statements, an
+//!   opening the card does not state it takes ([`OpenRefused`]). [`exchange`] itself keeps no such record.
 //! * [`t1`] is a sans-IO T=1 engine for the interface-device side (chaining, IFSC and IFSD, waiting time
 //!   extension, error recovery) over the block framing of `apdu_core::t1`. It sits below [`Transmit`], is
 //!   not called by [`exchange`]; this crate does not wire it to a reader (`ccid-usb`'s `T1Reader` does).
@@ -95,7 +96,7 @@ pub mod timing;
 mod transmit;
 
 pub use capabilities::Capabilities;
-pub use channels::{ChannelNotOpen, LogicalChannels, exchange_tracked};
+pub use channels::{ChannelNotOpen, LogicalChannels, OpenRefused, exchange_tracked};
 pub use error::Error;
 pub use exchange::{Buffers, exchange};
 pub use policy::{
