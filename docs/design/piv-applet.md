@@ -251,7 +251,7 @@ changes no security rule.
 |---|---|
 | SELECT of `A0 00 00 03 08` | libykpiv, yubikey-manager and piv-go select PIV by these five bytes |
 | GET VERSION `00 FD 00 00`, three bytes | the same three clients need it to connect. The version is the caller's: from 5.3.0 clients expect GET METADATA, below 5.7.0 two of them refuse to generate RSA 3072 |
-| SELECT and GET DATA without Le answered with data | kept from before the standard behaviour was taken (ISO/IEC 7816-4:2005 §5.1), for a client that leaves Le out; which ones do is not established |
+| SELECT and GET DATA without Le answered with data | kept from before the standard behaviour was taken (ISO/IEC 7816-4:2005 §5.1), for a client that leaves Le out: in the runs by hand, those that select by the 5-byte AID did and OpenSC did not |
 | GET RESPONSE without Le | yubikey-manager sends `00 C0 00 00` once it has switched to extended APDUs, so any answer over 256 bytes, a certificate among them, needs it |
 | `AA` and `AB` in GENERATE | piv-go always sends both. Only values that say what is enforced are taken, so a caller is never told a stricter or looser policy was set |
 
