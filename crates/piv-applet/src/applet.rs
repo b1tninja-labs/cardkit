@@ -7,7 +7,7 @@ use apdu_core::{
     Response, SecureMessaging, StatusWord, channel_capability_bits, on_basic_channel,
 };
 use piv_model::{
-    Access, DataObject, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, ResponseWrapper,
+    Access, DataObject, KeyRef, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, PUK_LEN, ResponseWrapper,
     StatusWord as PivStatus, header,
 };
 
@@ -15,7 +15,7 @@ use crate::admin::Exchange;
 use crate::backend::{KeyBackend, NoKeys};
 use crate::keys::{Chain, MAX_CHAINED_DATA_LEN, MAX_COMPUTED_LEN};
 use crate::pending::{MAX_HEADER_LEN, MAX_RESPONSE_DATA_LEN, Pending};
-use crate::pin::{Pin, PinConfigError};
+use crate::pin::{Pin, PinConfigError, Puk, PukConfigError};
 use crate::store::{NoStore, ObjectStore};
 use crate::wipe::wipe;
 
@@ -117,6 +117,8 @@ pub(crate) struct State<'a> {
     /// this): what a "PIN Always" key asks.
     pub(crate) fresh: Option<u8>,
     pub(crate) retries_left: u8,
+    /// The retry counter of the PUK.
+    pub(crate) puk_retries_left: u8,
     /// The response data not yet fetched and the channel of the command that left it.
     pub(crate) pending: Option<(u8, Pending<'a>)>,
     pub(crate) chain: Option<Chain>,
@@ -144,7 +146,7 @@ impl State<'_> {
 ///
 /// The applet owns no I/O: [`PivApplet::process`] takes one command APDU and writes one response APDU. Its
 /// state is, for each open logical channel, whether the application is selected there and the security status;
-/// and for the whole card the PIN retry counter, one unfinished chain and the response data GET RESPONSE has
+/// and for the whole card the retry counters of the PIN and the PUK, one unfinished chain and the response data GET RESPONSE has
 /// yet to fetch. The objects it serves are borrowed from the caller: a
 /// CHUID value ([`PivApplet::with_chuid`]), other values ([`PivApplet::with_objects`]) and a list of objects
 /// that exist but are empty ([`PivApplet::with_empty_objects`]).
@@ -152,16 +154,21 @@ impl State<'_> {
 /// The private keys and the administration key are behind `B`, a [`KeyBackend`]; an applet given none has
 /// [`NoKeys`]. What PUT DATA writes is kept by `S`, an [`ObjectStore`]; an applet given none has [`NoStore`].
 ///
-/// The retry counter lives in this value only: an applet built again starts with a full counter, unless the
-/// caller kept the count and gives it back with [`PivApplet::with_pin_retries_left`]. It is deliberately not
-/// `Copy`, so that a snapshot of the counter is not taken by accident.
+/// The reference data and the retry counters live in this value only, and CHANGE REFERENCE DATA and RESET RETRY
+/// COUNTER change them: an applet built again holds what it is given and starts with full counters, unless the
+/// caller kept [`PivApplet::pin_reference_data`], [`PivApplet::puk_reference_data`] and both counts and gives
+/// them back with [`PivApplet::with_pin_retries_left`] and [`PivApplet::with_puk_retries_left`]. It is
+/// deliberately not `Copy`, so that a snapshot of a counter is not taken by accident. The reference data is not
+/// overwritten when the value is dropped.
 ///
 /// SP 800-73-5 Part 2 §2.4 (security architecture), §3 (the command interface), §3.1.1 (SELECT), §3.1.2
-/// (GET DATA), §3.2.1 (VERIFY), §3.2.4 (GENERAL AUTHENTICATE), §3.3.2 (GENERATE ASYMMETRIC KEY PAIR).
+/// (GET DATA), §3.2.1 (VERIFY), §3.2.2 (CHANGE REFERENCE DATA), §3.2.3 (RESET RETRY COUNTER), §3.2.4 (GENERAL
+/// AUTHENTICATE), §3.3.2 (GENERATE ASYMMETRIC KEY PAIR).
 #[derive(Clone)]
 pub struct PivApplet<'a, B = NoKeys, S = NoStore> {
     pub(crate) state: State<'a>,
     pub(crate) pin: Option<Pin>,
+    pub(crate) puk: Option<Puk>,
     chuid: Option<&'a [u8]>,
     objects: &'a [(DataObject, &'a [u8])],
     empty: &'a [DataObject],
@@ -189,6 +196,7 @@ impl<B: KeyBackend, S: ObjectStore> fmt::Debug for PivApplet<'_, B, S> {
                     .fold(0u32, |set, n| set | (1 << n)),
             )
             .field("pin_retries_left", &self.pin_retries_left())
+            .field("puk_retries_left", &self.puk_retries_left())
             .finish_non_exhaustive()
     }
 }
@@ -209,11 +217,13 @@ impl<'a> PivApplet<'a, NoKeys> {
                 channel: 0,
                 fresh: None,
                 retries_left: 0,
+                puk_retries_left: 0,
                 pending: None,
                 chain: None,
                 exchange: None,
             },
             pin: None,
+            puk: None,
             chuid: None,
             objects: &[],
             empty: &[],
@@ -231,6 +241,7 @@ impl<'a> PivApplet<'a, NoKeys> {
         PivApplet {
             state: self.state,
             pin: self.pin,
+            puk: self.puk,
             chuid: self.chuid,
             objects: self.objects,
             empty: self.empty,
@@ -297,6 +308,58 @@ impl<'a> PivApplet<'a, NoKeys> {
                     return Err(PinConfigError::RetriesLeft(left));
                 }
                 applet.state.retries_left = left;
+                Ok(applet)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sets the PIN Unblocking Key (key reference `81`) and its retry value, which is both the initial value of
+    /// its retry counter and the value a success restores. Without a PUK, RESET RETRY COUNTER is `6A 81` and
+    /// CHANGE REFERENCE DATA of `81` is `6A 88`. It ends nothing that is under way: no security status of this
+    /// card rests on the PUK.
+    ///
+    /// SP 800-73-5 Part 2 §2.4.3 (8 bytes of any value), §3.2.2, §3.2.3.
+    ///
+    /// # Errors
+    ///
+    /// [`PukConfigError::Retries`] if the retry value is 0 or above [`crate::MAX_PUK_RETRIES`].
+    pub const fn with_puk(
+        mut self,
+        puk: &[u8; PUK_LEN],
+        retries: u8,
+    ) -> Result<Self, PukConfigError> {
+        match Puk::new(puk, retries) {
+            Ok(puk) => {
+                self.state.puk_retries_left = puk.retries;
+                self.puk = Some(puk);
+                Ok(self)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// As [`PivApplet::with_puk`], with the retry counter at `left`: for a caller that kept the counter, as
+    /// [`PivApplet::with_pin_retries_left`]. `left` of 0 is a blocked PUK.
+    ///
+    /// SP 800-73-5 Part 2 §3.2.3 (a PUK retry counter at zero blocks the reset).
+    ///
+    /// # Errors
+    ///
+    /// [`PukConfigError`] as [`PivApplet::with_puk`], and [`PukConfigError::RetriesLeft`] if `left` is above
+    /// `retries`.
+    pub const fn with_puk_retries_left(
+        self,
+        puk: &[u8; PUK_LEN],
+        retries: u8,
+        left: u8,
+    ) -> Result<Self, PukConfigError> {
+        match self.with_puk(puk, retries) {
+            Ok(mut applet) => {
+                if left > retries {
+                    return Err(PukConfigError::RetriesLeft(left));
+                }
+                applet.state.puk_retries_left = left;
                 Ok(applet)
             }
             Err(e) => Err(e),
@@ -370,6 +433,7 @@ impl<'a, B: KeyBackend> PivApplet<'a, B, NoStore> {
         PivApplet {
             state: self.state,
             pin: self.pin,
+            puk: self.puk,
             chuid: self.chuid,
             objects: self.objects,
             empty: self.empty,
@@ -460,8 +524,42 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         }
     }
 
+    /// The PIN as it now is, without its padding, or `None` if the applet has none: what CHANGE REFERENCE DATA
+    /// or RESET RETRY COUNTER last made it, else what was configured. It is a secret, given out so that the
+    /// caller can keep it and give it back with [`PivApplet::with_pin_retries_left`]; keep it, and the counts,
+    /// before the response leaves.
+    ///
+    /// SP 800-73-5 Part 2 §2.4.3, §3.2.2, §3.2.3.
+    #[must_use]
+    pub fn pin_reference_data(&self) -> Option<&[u8]> {
+        self.pin.as_ref().map(Pin::digits)
+    }
+
+    /// The PUK as it now is, or `None` if the applet has none. A secret, as
+    /// [`PivApplet::pin_reference_data`].
+    ///
+    /// SP 800-73-5 Part 2 §2.4.3, §3.2.2.
+    #[must_use]
+    pub const fn puk_reference_data(&self) -> Option<&[u8; PUK_LEN]> {
+        match &self.puk {
+            Some(puk) => Some(puk.reference()),
+            None => None,
+        }
+    }
+
+    /// The retry counter of the PUK, or `None` if the applet has no PUK. `Some(0)` means blocked.
+    ///
+    /// SP 800-73-5 Part 2 §3.2.2, §3.2.3.
+    #[must_use]
+    pub const fn puk_retries_left(&self) -> Option<u8> {
+        match self.puk {
+            Some(_) => Some(self.state.puk_retries_left),
+            None => None,
+        }
+    }
+
     /// Returns to the state after a card reset: only the basic channel open, nothing selected, the PIN not
-    /// verified, the administrator not authenticated, no response pending, no chain or authentication begun. The retry counter is kept.
+    /// verified, the administrator not authenticated, no response pending, no chain or authentication begun. The reference data and both retry counters are kept.
     pub fn reset(&mut self) {
         self.state.channels.reset(Context::NEW);
         self.state.channel = 0;
@@ -531,7 +629,6 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         // bits of CLA are constant), and a VERIFY speaks for its own channel only.
         let chain = chain.filter(|c| c.channel() == channel);
         let pin_fresh = fresh == Some(channel);
-        let exchange = exchange.filter(|e| e.channel() == channel);
         // GET RESPONSE is not one of the eight PIV commands (Part 2 §3, Table 2).
         let is_get_response = cmd.ins == GET_RESPONSE_INS;
         if !is_get_response {
@@ -539,7 +636,8 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             self.state.pending = None;
         }
         if is_get_response {
-            // It only reads out what the last command left.
+            // It only reads out what the last command left, so an authentication begun on any channel
+            // stays.
             self.state.exchange = exchange;
             if indicates_secure_messaging(cmd.cla) {
                 return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
@@ -552,6 +650,7 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             }
             return self.get_response(&cmd, out);
         }
+        let exchange = exchange.filter(|e| e.channel() == channel);
         if cmd.ins == MANAGE_CHANNEL_INS {
             if indicates_secure_messaging(cmd.cla) {
                 return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
@@ -561,6 +660,11 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         let Some(known) = piv_command(cmd.ins) else {
             return refuse(word::INS_NOT_SUPPORTED, out);
         };
+        // A run with `9B` is under way from its first link: one that is refused, for its class byte too, or
+        // dropped, too long or out of step is aborted, and leaves the status FALSE (SP 800-73-5 Part 2 §2.4.2).
+        if known == piv_model::Command::GeneralAuthenticate && cmd.p2 == KeyRef::ADMIN.value() {
+            self.set_admin_authenticated(false);
+        }
         if indicates_secure_messaging(cmd.cla) {
             // Part 2 §4.2.7: "'68 82' - Secure messaging not supported".
             return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
@@ -579,13 +683,14 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             piv_model::Command::Select => self.select(&cmd, out),
             piv_model::Command::GetData => self.get_data(&cmd, out),
             piv_model::Command::Verify => self.verify(&cmd, out),
+            piv_model::Command::ChangeReferenceData => self.change_reference_data(&cmd, out),
+            piv_model::Command::ResetRetryCounter => self.reset_retry_counter(&cmd, out),
             piv_model::Command::GeneralAuthenticate
             | piv_model::Command::GenerateKeyPair
             | piv_model::Command::PutData => {
                 self.chained(&cmd, known, chain, pin_fresh, exchange, out)
             }
-            // The other commands are not built. `6A 81` is in the response tables of §3.2.2 and §3.2.3 and
-            // in Part 1 Table 7.
+            // Key establishment is not an instruction byte of its own: `piv_command` never gives it.
             _ => refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out),
         }
     }

@@ -181,22 +181,6 @@ fn a_malformed_get_data_has_the_part_1_table_7_words() {
 }
 
 #[test]
-fn every_other_piv_command_is_6a81() {
-    let mut c = card(&[]);
-    send(&mut c, &select(&PIV_AID));
-    // CHANGE REFERENCE DATA, RESET RETRY COUNTER. PUT DATA is in tests/put_data.rs.
-    for ins in [0x24, 0x2C] {
-        let cmd = Command::new(0x00, ins, 0x00, 0x80).with_data(&[1, 2, 3]);
-        assert_eq!(send(&mut c, &cmd).1, StatusWord(0x6A81), "INS {ins:02X}");
-    }
-    // The state did not move.
-    assert_eq!(
-        send(&mut c, &get_data(&CHUID_TAG_LIST)).1,
-        StatusWord::SUCCESS
-    );
-}
-
-#[test]
 fn secure_messaging_is_6882_and_an_unknown_instruction_6d00() {
     let mut c = card(&[]);
     send(&mut c, &select(&PIV_AID));

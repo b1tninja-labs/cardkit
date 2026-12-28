@@ -9,7 +9,8 @@
 //!   tools. The 2020 edition of 7816-4 was not read.
 //!
 //! This is rung V3 of the virtual smart card ladder: SELECT of the PIV application, GET DATA under the
-//! object's read rule, VERIFY of the PIV Card Application PIN with its retry counter, GENERAL AUTHENTICATE
+//! object's read rule, VERIFY of the PIV Card Application PIN with its retry counter, CHANGE REFERENCE DATA of
+//! the PIN and the PIN Unblocking Key, RESET RETRY COUNTER with the PUK, GENERAL AUTHENTICATE
 //! with the asymmetric keys (with command chaining), GENERAL AUTHENTICATE with the administration key `9B`
 //! (the cipher and the random bytes are the backend's), PUT DATA into an [`ObjectStore`] and GENERATE
 //! ASYMMETRIC KEY PAIR behind it, and GET RESPONSE of a response longer than 256 bytes. MANAGE CHANNEL opens
@@ -54,5 +55,5 @@ pub use applet::{
 pub use backend::{KeyBackend, KeyError, NoKeys};
 pub use keys::MAX_CHAINED_DATA_LEN;
 pub use pending::MAX_RESPONSE_DATA_LEN;
-pub use pin::{MAX_PIN_RETRIES, PinConfigError};
+pub use pin::{MAX_PIN_RETRIES, MAX_PUK_RETRIES, PinConfigError, PukConfigError};
 pub use store::{NoStore, ObjectStore, StoreError};

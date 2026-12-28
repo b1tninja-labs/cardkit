@@ -276,6 +276,23 @@ fn the_card_authentication_key_needs_no_pin() {
 }
 
 #[test]
+fn an_rsa_private_operation_with_the_card_authentication_key_needs_no_pin() {
+    let mut c = card();
+    let block = [0x33; 256];
+    let (data, sw) = ga(&mut c, 0x07, 0x9E, &template(0x81, &block));
+    assert_eq!(sw, StatusWord::SUCCESS);
+    assert_eq!(data, response(&[0x5A; 256]));
+    assert_eq!(
+        c.applet.backend().calls,
+        vec![Call::Sign(
+            KeyRef::CARD_AUTH,
+            AlgorithmId::Rsa2048,
+            block.to_vec()
+        )]
+    );
+}
+
+#[test]
 fn a_verified_pin_serves_the_authentication_key_again() {
     let mut c = verified();
     let data = template(0x81, &EC_HASH);

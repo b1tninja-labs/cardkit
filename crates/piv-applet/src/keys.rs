@@ -72,11 +72,6 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
             // As VERIFY: no source read gives a word.
             return refuse(StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0), out);
         }
-        // A run with `9B` is under way from its first link: one that is dropped, too long or out of step is
-        // aborted, and leaves the status FALSE (SP 800-73-5 Part 2 §2.4.2).
-        if command == piv_model::Command::GeneralAuthenticate && cmd.p2 == KeyRef::ADMIN.value() {
-            self.set_admin_authenticated(false);
-        }
         if chain.is_some_and(|c| (c.ins, c.p1, c.p2) != (cmd.ins, cmd.p1, cmd.p2)) {
             return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);
         }
@@ -103,6 +98,15 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
         }
         // PUT DATA is collected in the store's buffer, one command or many; the others only when chained.
         let data = if put || more || chain.is_some() {
+            // Asked before the buffer is written: a call that fails puts the state back, with it the chain of
+            // another channel, and that chain's data has to be as it was. It is also the room for the answer
+            // of a PUT DATA, whose commit cannot be undone.
+            if out.len() < 2 {
+                return Err(Error::BufferTooSmall {
+                    needed: 2,
+                    available: out.len(),
+                });
+            }
             let (buffer, too_long) = if put {
                 self.staged = true;
                 (self.store.staging(), PivStatus::NOT_ENOUGH_MEMORY)

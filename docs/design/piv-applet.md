@@ -1,6 +1,6 @@
 # piv-applet: the card side of the PIV application (rung V0 design, rungs V1 to V3 built)
 
-Written 2026-12-15, V3 added 2026-12-25. Source of the idea: `tpmkit/docs/notes/virtual-smartcard.md` (a research note outside this
+Written 2026-12-15, V3 added 2026-12-25, CHANGE REFERENCE DATA and RESET RETRY COUNTER 2026-12-27. Source of the idea: `tpmkit/docs/notes/virtual-smartcard.md` (a research note outside this
 repository, ladder rungs V0 and V1) and `tpmkit/docs/notes/shared-signing-interface.md`. Nothing about a TPM is stated
 here, and `piv-applet` has no dependency on `tpmkit`.
 
@@ -14,7 +14,8 @@ it holds no key: private-key work goes through a `KeyBackend` trait (section 5) 
 Rung V1 built the skeleton: SELECT of the PIV application and GET DATA of the CHUID and of objects that exist but
 are empty. Rung V2 (section 4.1) adds VERIFY of the PIV Card Application PIN with its retry counter and security
 status, GET DATA under the object's read rule, and GET RESPONSE of a response over 256 bytes. Rung V3 (section 4.2)
-adds GENERAL AUTHENTICATE and GENERATE ASYMMETRIC KEY PAIR; a `ccid-device` crate and any reader the OS can see are later rungs and not part of this crate.
+adds GENERAL AUTHENTICATE and GENERATE ASYMMETRIC KEY PAIR; a `ccid-device` crate and any reader the OS can see are later rungs and not part of this crate. CHANGE REFERENCE DATA
+and RESET RETRY COUNTER (section 4.5) belong to no rung and are built.
 
 ## 2. What it reuses
 
@@ -56,7 +57,7 @@ The table is the V1 design as V2 left it; section 4.1 is what V2 added.
 | GET DATA (`00 CB 3F FF`, `5C L tag`) | an object with a value: `53 L value`; an object declared empty: `53 00`; a read rule the security status does not satisfy: refused | `90 00`, or `61 xx` (section 4.1); not held: `6A 82`; rule not satisfied: `69 82` (Part 2 §3.1.2 table) |
 | GET DATA, tag list length in a long BER form | read like the short form | ISO/IEC 7816-4:2005 §5.2.2.2, Table 8; Part 2 footnote 6 gives Lc `05`, the short form |
 | GET DATA, malformed | wrong P1 P2 `6A 86`, bad tag list `6A 80` | Part 1 Table 7; **not in** the GET DATA table of Part 2 §3.1.2, so open |
-| CHANGE REFERENCE DATA, RESET RETRY COUNTER | refused | `6A 81` (in the tables of §3.2.2, §3.2.3) |
+| CHANGE REFERENCE DATA, RESET RETRY COUNTER | section 4.5 | Part 2 §3.2.2, §3.2.3 |
 | an interindustry CLA that indicates secure messaging (`04`, `08`, `0C` and their variants) | refused | `68 82` (Part 2 §4.2.7; ISO/IEC 7816-4:2005 §5.1.1) |
 | any INS that is not one of the eight, nor GET RESPONSE `C0` | refused | `6D 00` (ISO/IEC 7816-3:2006 §12.2.1, Table 14) |
 | CLA the command does not allow (the channel number apart, section 4.3) | refused | `6E 00` (ISO/IEC 7816-4:2005 §5.1.3, Table 5; its use for a disallowed CLA is this crate's reading, and **open**: §5.1.1.1 gives `68 84` for chaining that is not supported) |
@@ -104,7 +105,7 @@ snapshotted by accident, and its `Debug` omits the PIN.
 Where this design and the standard differed, the standard is followed: V1 answered `6D 00` to `C0`, which Part 2 uses
 (§3.1.2 footnote 5), and V2 answers it; the VERIFY syntax lists CLA `10`, which this applet refuses with `68 84`
 because it has no OCC. CHANGE REFERENCE DATA and RESET
-RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
+RETRY COUNTER were not in V2; they are section 4.5.
 
 ### 4.2 V3: keys, GENERAL AUTHENTICATE, GENERATE
 
@@ -115,6 +116,12 @@ RETRY COUNTER are not in V2 (no rung names them; a blocked PIN stays blocked).
 | access | `9E` always; `9A`, `9D`, `82` to `95` after VERIFY; `9C` needs a VERIFY with no command between but chain links | Part 1 §3.2.1, §5.1 Table 5 |
 | CLA `10` links | collected (512 bytes at most); another INS, P1 or P2, any other command or a reset drops them; a link with no data is `6A 80` (crate choice: it could keep a chain and a VERIFY alive for ever) | Part 2 §3.2.4; ISO/IEC 7816-4:2005 §5.1.1.1 |
 | GENERATE `00 47 00 key`, `AC { 80 mechanism }` | `7F49` with `86`, or `81` and `82`; needs the administrator's status (section 4.4) | Part 2 §3.3.2 |
+
+With RSA the `81` request on `9E` is the raw private operation, without the PIN: the applet cannot tell a challenge
+to sign from a block encrypted to the `9E` public key. No source read forbids this. The "Exponentiation SHALL NOT"
+sentence of Part 2 §3.2.4 is about the object `85` (Table 7), and the same `81` request is how `9E` authenticates the
+card (SP 800-85A-4 App. C.2.4.1). Keeping `9E` to signatures is left to the key's assignment (Part 2 §3.2.4) and its
+certificate's key usage (SP 800-85B §7.4.1), neither of which this applet can enforce.
 
 The `7C` and `AC` templates may be surrounded by padding bytes `00` or `FF` and may hold none (ISO/IEC 7816-4:2005
 §5.2.2.1). An ECDSA signature is at most 72 bytes (P-256) or 104 (P-384). Buffers that held a result are zeroed, best
@@ -151,6 +158,9 @@ draws bytes from `KeyBackend::random`, uses `encrypt_block` or `decrypt_block` f
 early exit, and keeps the drawn value for one answer: the next command but GET RESPONSE and chain links. The status
 is FALSE from the request until a right answer (§2.4.2), per logical channel.
 
+The second mutual command is taken with the empty `82` of Table 23 or without it. The `7C` length the table prints
+covers `80` and `81` only, and the clients read (yubico-piv-tool, OpenSC, yubikey-manager, piv-go) send no `82`.
+
 PUT DATA writes to an `ObjectStore` the caller supplies (`with_store`, `NoStore` by default):
 
 ```rust
@@ -164,6 +174,51 @@ pub trait ObjectStore {
 The applet allocates nothing and its own chain buffer is 512 bytes, so the store lends the room for the data field.
 Nothing changes until `commit`, so an interrupted chain has no effect. The words chosen where the text names none are
 `[open]` rows of the ROADMAP.
+
+### 4.5 CHANGE REFERENCE DATA and RESET RETRY COUNTER
+
+The PIN Unblocking Key (PUK, key reference `81`) is configuration: `with_puk(puk, retries)`, 8 bytes of any value
+(Part 2 §2.4.3), retry value 1 to 15. Both commands take 16 data bytes, two 8-byte values, and return only a status
+word.
+
+| Case | Behaviour | Source |
+|---|---|---|
+| CHANGE REFERENCE DATA `00 24 00 80` or `81`, current value right, new one well formed | the reference data is replaced, its counter is the retry value again, and for `80` the PIN status is TRUE; `90 00` | Part 2 §3.2.2 |
+| the same, current value wrong, both well formed | `63 CX`, one retry of that reference spent; for `80` the status is FALSE | §3.2.2 |
+| counter 0 | `69 83`, nothing compared or changed, whatever the data | §3.2.2 |
+| not 16 bytes, or a PIN value (current or new) not in the §2.4.3 form | `6A 80`, nothing changed and nothing compared | §3.2.2, footnote 10. For a wrong current value with a bad new one `63 CX` is allowed too |
+| `00`, or any other key reference, or one not configured | `6A 88` | §3.2.2; the Global PIN is not built |
+| RESET RETRY COUNTER `00 2C 00 80`, PUK right, new PIN well formed | the PIN is replaced, its counter and the PUK's are their retry values; the PIN status is left as it is | Part 2 §3.2.3 (restoring the PUK counter is a MAY) |
+| the same, PUK wrong | `63 CX` with the PUK retries left, one spent; the PIN status is FALSE; the PIN and its counter are unchanged | §3.2.3 |
+| PUK counter 0 | `69 83` | §3.2.3 |
+| not 16 bytes, or a new PIN out of form | `6A 80`, nothing changed, the PUK not compared | §3.2.3, footnote 12 |
+| P2 not `80` | `6A 88` | §3.2.3 |
+| a PIN and no PUK | `6A 81` | **open** |
+| P1 not `00`; not selected | `6A 86`; `6A 81` | **open**: neither is in the tables (Part 1 Table 7) |
+| CLA `10`; secure messaging | `6E 00`; `68 82` | §3 Table 2 footnote 3 (chaining only for OCC); §4.2.7 |
+
+**The security condition is the value in the command.** No earlier VERIFY is asked for. Part 2 §3 Table 2 prints "PIN
+or OCC" for CHANGE REFERENCE DATA; §3.2.2 states no such precondition and compares the current value itself, and
+FIPS 201-3 §2.9.3 says cardholders may change the PIN "at any time by providing the current PIN and the new PIN
+values". This is a reading, marked **open**.
+
+Choices: a changed PIN does not count as the VERIFY a "PIN Always" key asks for; a change sets the status of its own
+logical channel and leaves the others; the status of `81`, which §3.2.2 sets to TRUE and §2.4.2 calls an application
+status, is not held, since no rule of this card reads it; there is no limit on the number of unblocks ("Issuer
+Specific" in Part 1 Table 4). The contactless rules of §3.2.2 are not built.
+
+**State and persistence.** The PIN, the PUK and both counters live in the applet value. `pin_reference_data` (the PIN
+without padding), `puk_reference_data`, `pin_retries_left` and `puk_retries_left` give them to the caller, and
+`with_pin_retries_left` and `with_puk_retries_left` take them back. A caller that persists them has to keep all of
+them before the response leaves: a new PIN kept without its counter, or the reverse, is a different card. The getters
+return secrets.
+
+The reference data is not part of the state `process` puts back after `BufferTooSmall`, so both commands ask for the
+two bytes of the status word before they change anything. They are not chained, discard a pending response and an
+unfinished chain like any command, and `reset` keeps what they set. Comparison is over all eight bytes with no early
+exit (`black_box`, best effort). The new value is copied straight from the command over the old one; the applet keeps
+no other copy. The caller's command buffer holds both values and is the caller's to wipe, and the applet does not
+overwrite its reference data when it is dropped.
 
 ## 5. The `KeyBackend` seam
 
@@ -217,6 +272,9 @@ with that date, on 2026-12-25:
   §3.1.4, §3.2.1, §3.2.2, §5.1 to §5.3; SP 800-78-5 §3.1; ISO/IEC 7816-4:2005 §5.1.1.1, §5.1.3, §5.2.2.1.
 * For section 4.4: SP 800-73-5 Part 2 §2.4.1 to §2.4.3, §3 (Table 2), §3.2.4, §3.3.1, Appendix A.1 and A.2; SP 800-78-5
   §3.1, §6.1 to §6.3 and Table 7; SP 800-38B Appendix B through a `nist_search` snippet.
+* For section 4.5, on 2026-12-27: SP 800-73-5 Part 2 §2.4.2, §2.4.3, §3 (Table 2), §3.2.1, §3.2.2, §3.2.3; Part 1
+  §5.1 (Table 4); FIPS 201-3 §2.9.2 and §2.9.3. Table 2 and Table 4 were read from the PDF text (`pdftotext`, raw and
+  layout) of the corpus copies as well as through the tools.
 * Not read: SP 800-76 (the CHUID signature and the BIT group).
 * The response tables of Part 2 §3.1.2 and §3.2.4 were first extracted with their SW1 and SW2 cells shifted between
   rows; the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns (§3.2.4 read cleanly since).
@@ -239,6 +297,6 @@ None of them is needed by V1. The note's own list, recorded here so that the des
 
 ## 8. What this design does not settle
 
-Persistence of objects and of the retry counter across power cycles (PUT DATA writes to the caller's store); CHANGE REFERENCE
-DATA and RESET RETRY COUNTER; the Global PIN, OCC and pairing code; extended-length responses; secure messaging; the contactless
+Persistence of objects, reference data and retry counters across power cycles (PUT DATA writes to the caller's store);
+the Global PIN, OCC and pairing code; extended-length responses; secure messaging; the contactless
 interface; the Discovery Object; sharing a security status between logical channels. Each is a later row, not a gap in V1.
