@@ -16,6 +16,22 @@ const POINT: u32 = tag::EC_POINT as u32;
 /// SP 800-73-5 Part 2 §3.3.2, Table 13.
 const UNCOMPRESSED_POINT: u8 = 0x04;
 
+/// Whether an RSA public exponent, encoded big-endian, is one SP 800-78-5 asks applications to process: odd,
+/// at least 65537 and less than 2^256. Leading `00` bytes do not count towards the value.
+///
+/// No parser of this crate applies it: GENERATE ASYMMETRIC KEY PAIR returns a public key once, and a host
+/// that could not read it would lose it. A card's PIV keys are generated with 65537 exactly (§3.1), which
+/// is narrower than this range; a caller that requires that compares the bytes.
+///
+/// SP 800-78-5 §3.1; §6.2, Table 9 (`05`, `06`, `07`).
+#[must_use]
+pub fn rsa_exponent_in_range(exponent: &[u8]) -> bool {
+    let zeros = exponent.iter().take_while(|&&b| b == 0).count();
+    let value = &exponent[zeros..];
+    // An odd value of three significant bytes or more is at least 65537, and 32 bytes end below 2^256.
+    (3..=32).contains(&value.len()) && value.last().is_some_and(|b| b & 1 == 1)
+}
+
 /// The public key in tag `7F49`.
 ///
 /// SP 800-73-5 Part 2 §3.3.2, Table 12.
@@ -25,7 +41,8 @@ pub enum PublicKey<'a> {
     Rsa {
         /// `81`: the modulus.
         modulus: &'a [u8],
-        /// `82`: the public exponent. Its range (SP 800-78-5 §3.1) is not checked.
+        /// `82`: the public exponent. [`PublicKey::parse`] does not check its range (SP 800-78-5 §3.1):
+        /// see [`rsa_exponent_in_range`].
         exponent: &'a [u8],
     },
     /// An elliptic curve key.

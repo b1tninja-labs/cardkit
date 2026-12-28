@@ -20,8 +20,9 @@ pub struct ControlReference<'a> {
     /// `80`: the cryptographic mechanism identifier (mandatory).
     pub mechanism: MechanismId,
     /// `81`: the parameter (conditional). For an RSA mechanism, the public exponent encoded big-endian
-    /// (Part 1 §5.3, Table 6); the ECC mechanisms take none. The exponent's range (SP 800-78-5 §3.1) is
-    /// not checked.
+    /// (Part 1 §5.3, Table 6); the ECC mechanisms take none. The exponent's value is not checked here:
+    /// SP 800-78-5 §3.1 has PIV keys generated with 65537, and [`crate::rsa_exponent_in_range`] tests the
+    /// wider range that applications process.
     pub parameter: Option<&'a [u8]>,
 }
 

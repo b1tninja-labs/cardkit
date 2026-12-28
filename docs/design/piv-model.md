@@ -501,7 +501,18 @@ but must not be mistaken for a known one. `ALL` tables are `const` arrays, so a 
   §3.4.2 says the cryptographic mechanism is in "Part 1, Table 7" (Table 7 is the status words; the mechanism identifiers are
   Table 6).
 
-### 2.10 Test vectors
+### 2.10 Rules checked beside the parsers
+
+The template parsers check the shape of what they read. Two rules of value are functions a caller applies, so that a
+card with one wrong item is still readable.
+
+- `rsa_exponent_in_range`: odd, at least 65537, less than 2^256 (SP 800-78-5 §3.1, the range applications should
+  process; §6.2, Table 9). Generation itself uses 65537 exactly (§3.1).
+- `ApplicationProperties::secure_messaging_suite`: `27` or `2E` in `AC`, not both (SP 800-73-5 Part 2 §3.1.1).
+
+Not checked: that an ECC point is on its curve, and the value lengths inside `7C` (Part 2 §3.2.4, Table 7 states none).
+
+### 2.11 Test vectors
 
 Marked T = taken from the text as printed; C = constructed by me from the text's rules. Each lists the mistake it catches.
 
