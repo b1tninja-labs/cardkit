@@ -4,7 +4,8 @@ The card side of the PIV Card Application of NIST SP 800-73-5 Part 2: one comman
 `#![no_std]`, no allocation, no keys, `unsafe` forbidden by the workspace lint table. Specified by
 `docs/design/piv-applet.md`; the status of every obligation is in `ROADMAP.md`.
 
-This is rung V3: SELECT of the PIV application; GET DATA under each object's read rule; VERIFY of the PIV Card
+This is rung V3: SELECT of the PIV application; GET DATA under each object's read rule, and of the Discovery Object
+(`7E`); VERIFY of the PIV Card
 Application PIN (key reference `80`) with its retry counter and security status; CHANGE REFERENCE DATA of the PIN and
 of the PIN Unblocking Key (PUK, `81`), and RESET RETRY COUNTER, which unblocks the PIN with the PUK; GENERAL AUTHENTICATE with the
 asymmetric keys, with command chaining; authentication of the PIV Card Application Administrator with key `9B`, and
@@ -24,6 +25,10 @@ statuses and keeps the reference data and counters. To remember them longer, sto
 `puk_reference_data`, `pin_retries_left` and `puk_retries_left` yourself after each command, before the response leaves,
 and give them back with `with_pin_retries_left` and `with_puk_retries_left`; a count of 0 is blocked. The first two are
 secrets.
+
+The Discovery Object is served only if asked for (`with_discovery`) and only with a PIN. It is `DISCOVERY_OBJECT`,
+whose PIN Usage Policy is `40 00`: the PIV Card Application PIN alone, no Global PIN, OCC, pairing code or VCI. It is
+optional for a card with none of those (SP 800-73-5 Part 1 §3.3.2); put it under your Security Object if you serve it.
 
 ## Dependencies
 

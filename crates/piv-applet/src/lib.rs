@@ -9,7 +9,7 @@
 //!   tools. The 2020 edition of 7816-4 was not read.
 //!
 //! This is rung V3 of the virtual smart card ladder: SELECT of the PIV application, GET DATA under the
-//! object's read rule, VERIFY of the PIV Card Application PIN with its retry counter, CHANGE REFERENCE DATA of
+//! object's read rule and of the Discovery Object (`7E`, if configured), VERIFY of the PIV Card Application PIN with its retry counter, CHANGE REFERENCE DATA of
 //! the PIN and the PIN Unblocking Key, RESET RETRY COUNTER with the PUK, GENERAL AUTHENTICATE
 //! with the asymmetric keys (with command chaining), GENERAL AUTHENTICATE with the administration key `9B`
 //! (the cipher and the random bytes are the backend's), PUT DATA into an [`ObjectStore`] and GENERATE
@@ -49,8 +49,8 @@ mod store;
 mod wipe;
 
 pub use applet::{
-    APT_LEN, CHANNEL_CAPABILITY_BITS, LOGICAL_CHANNELS, MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN,
-    ObjectTooLong, PivApplet,
+    APT_LEN, CHANNEL_CAPABILITY_BITS, DISCOVERY_LEN, DISCOVERY_OBJECT, LOGICAL_CHANNELS,
+    MAX_OBJECT_VALUE_LEN, MAX_RESPONSE_LEN, ObjectTooLong, PivApplet,
 };
 pub use backend::{KeyBackend, KeyError, NoKeys};
 pub use keys::MAX_CHAINED_DATA_LEN;
