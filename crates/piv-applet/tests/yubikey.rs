@@ -1,7 +1,7 @@
 //! What `with_yubikey_compatibility` adds: the 5-byte AID, GET VERSION and the policies of GENERATE.
 //!
 //! The command bytes are CONSTRUCTED from Yubico's APDU pages for the version and for generating a key pair;
-//! no real client has been run.
+//! none is a recording of a client. `ROADMAP.md` says which clients were run by hand.
 
 mod common;
 

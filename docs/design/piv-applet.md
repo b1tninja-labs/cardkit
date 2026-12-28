@@ -257,8 +257,10 @@ changes no security rule.
 From 5.3.0, OpenSC also sends GET METADATA between VERIFY and a `9C` signature, which clears the freshness `9C`
 needs. At 5.2.4 its sequence has nothing in between. These clients take the `9B` key to be 3-key Triple DES below 5.3.
 
-The client behaviour was read from their sources; none was run. The bytes are from Yubico's pages, which are not a
-standard.
+The client behaviour was read from their sources, and the clients were then run by hand (the results are in the
+crate's `ROADMAP.md`). The GET RESPONSE without Le was not exercised: yubikey-manager sends it only to a card it
+takes for a USB one, and it refused to connect to such a card on a reader that is not a YubiKey. The bytes are from
+Yubico's pages, which are not a standard.
 
 ## 5. The `KeyBackend` seam
 

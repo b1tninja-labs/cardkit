@@ -225,7 +225,24 @@ the test backend (`tests/common/admin.rs`) adds a key byte and is not cryptograp
 ## YubiKey compatibility (opt-in)
 
 `with_yubikey_compatibility(version)`. Without it nothing in this section happens. The client behaviour it answers
-was read from source through a summarizing fetcher on 2026-12-27; no client has been run.
+was first read from source through a summarizing fetcher on 2026-12-27.
+
+The same day four clients were run by hand against the code of commit `928cae7`, inside a Debian container, through
+a throwaway card program on the `vpcd` virtual reader, with software keys, version `[5, 2, 4]`, a 3-key Triple DES
+`9B` and test PINs. No test in this repository repeats the run.
+
+| Client | Seen to work | Seen to fail |
+|---|---|---|
+| yubico-piv-tool 2.7.1 | generate (ECC P-256 `9A`, RSA 2048 `9D`), self-sign, import and read a certificate, test signature and decipher, change PIN and PUK, unblock | nothing |
+| ykman 5.7.1 | info, generate (RSA 2048 `9C`, ECC P-256 `9E`), make and export certificates, change PIN | nothing |
+| OpenSC 0.26.1 | read certificates, ECDSA with `9A` and `9E`, RSA signature with `9C` through the PKCS#11 module | nothing |
+| piv-go 2.7.0 | generate, sign (ECC P-256 and P-384, RSA 2048), RSA decryption with `9D`, ECDH with `9D`, certificates, change PIN and PUK, unblock | changing the management key (`6D 00`: a Yubico instruction, not built) |
+
+The results above are with the ATR `3B 87 80 01 63 61 72 64 6B 69 74 64` (historical bytes "cardkit"). The ATR
+changes what clients do, and why was not looked into: with `3B 80 80 01 01`, OpenSC offered no ECDSA or ECDH
+mechanism; with an ATR whose T0 high nibble is `F`, ykman refused to connect ("PID must be provided for non-NFC
+connections") while yubico-piv-tool's steps and OpenSC's `9A` steps still passed. No client sent GET RESPONSE without Le in any run.
+Not run: RSA 3072, a key-establishment key in a retired slot, T=0, Windows clients.
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
@@ -235,7 +252,7 @@ was read from source through a summarizing fetcher on 2026-12-27; no client has 
 | [ok] | GENERATE takes `AA` and `AB` that state what is enforced: `AA 01 01` for `9E`, `02` for `9A` and `9D`, `03` for `9C`; `AB 01 01` | Yubico, "PIV extensions" and APDU page `generate-pair.html` (not a standard); SP 800-73-5 Part 1 §5.1, Table 5 | yubikey::a_policy_that_says_what_is_enforced_is_taken [broke: policies not removed; failed] |
 | [ok] | Any other value, `00` (default) included, a repeated policy or a bad length is `6A 80` | Yubico, "PIV extensions" and APDU page `generate-pair.html` (not a standard) | yubikey::a_policy_the_applet_would_not_keep_is_6a80 [broke: any value taken; failed] |
 | [ok] | GET RESPONSE with no Le and no data takes up to 256 bytes; without the setting it stays `67 00` | yubikey-manager 5.7.1 source (not a standard); ISO/IEC 7816-4:2005 §7.6.1, Table 81 | yubikey::get_response_without_le_is_taken_only_with_the_setting [broke: Le required; taken without the setting; each failed] |
-| [open] | A real client connects and generates keys. Not covered: the other Yubico instructions (metadata, attestation, set management key and the rest), and whether OpenSC signs with `9C` after VERIFY | none | none: no client run |
+| [open] | Real clients connect, generate and sign: seen by hand (above), repeated by no test here. Not built: the other Yubico instructions (metadata, attestation, set management key and the rest) | none | none: run by hand only |
 
 ## Everything else is refused
 
