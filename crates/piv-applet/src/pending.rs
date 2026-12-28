@@ -137,8 +137,10 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
         if cmd.p1 != 0 || cmd.p2 != 0 {
             return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);
         }
-        // Table 81: no data field, and Le present.
-        let Some(le) = cmd.le.filter(|_| cmd.data.is_empty()) else {
+        // Table 81: no data field, and Le present. yubikey-manager, on a card it takes to be on USB, sends the
+        // four bytes without Le: with its setting that asks for all there is.
+        let le = cmd.le.or(self.yubikey.map(|_| 256));
+        let Some(le) = le.filter(|_| cmd.data.is_empty()) else {
             return refuse(word::WRONG_LENGTH, out);
         };
         // ISO/IEC 7816-4:2005 §5.1.3: GET RESPONSE is issued "with the same CLA". One on another channel

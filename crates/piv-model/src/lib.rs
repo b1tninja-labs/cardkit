@@ -77,6 +77,6 @@ pub use pin::{
     PAIRING_CODE_LEN, PIN_MAX_LEN, PIN_MIN_LEN, PIN_PAD_BYTE, PUK_LEN, PinError, PinUsagePolicy,
     PolicyError, pad_pin,
 };
-pub use public_key::PublicKey;
+pub use public_key::{PublicKey, rsa_exponent_in_range};
 pub use status::{SECURE_MESSAGING_STATUS, StatusKind, StatusPattern, StatusWord};
 pub use tlv::{BuildError, TemplateError};

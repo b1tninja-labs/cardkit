@@ -53,8 +53,8 @@ The table is the V1 design as V2 left it; section 4.1 is what V2 added.
 
 | Command | Behaviour | Status word and source |
 |---|---|---|
-| SELECT (`00 A4 04 00`, AID) | full or right-truncated AID selects; response is the application property template `61 { 4F AID, 79 { 4F RID } }`, also to a SELECT without Le | `90 00`; any other AID: `6A 82`, selection unchanged (Part 2 §3.1.1). The RID inside `79` is **unverified** (Table 4 says "See Sec. 2.2, Part 1"; ISO/IEC 7816-4:2005 §5.2.4.2 and §8.2.1.2 allow either). Data without Le is **open**: ISO/IEC 7816-4:2005 §7.1.1 says the response data field shall be absent |
-| GET DATA (`00 CB 3F FF`, `5C L tag`) | an object with a value: `53 L value`; an object declared empty: `53 00`; a read rule the security status does not satisfy: refused | `90 00`, or `61 xx` (section 4.1); not held: `6A 82`; rule not satisfied: `69 82` (Part 2 §3.1.2 table) |
+| SELECT (`00 A4 04 00`, AID) | full or right-truncated AID selects; response is the application property template `61 { 4F AID, 79 { 4F RID } }`; a SELECT without Le selects and gets no data (ISO/IEC 7816-4:2005 §5.1, §7.1.1) | `90 00`; any other AID: `6A 82`, selection unchanged (Part 2 §3.1.1). The RID inside `79` is **unverified** (Table 4 says "See Sec. 2.2, Part 1"; ISO/IEC 7816-4:2005 §5.2.4.2 and §8.2.1.2 allow either) |
+| GET DATA (`00 CB 3F FF`, `5C L tag`) | an object with a value: `53 L value`; an object declared empty: `53 00`; the Discovery Object `7E`: itself, not in `53` (section 4.6); a read rule the security status does not satisfy: refused. Without Le an object that would be served gets no data (section 4.7 has the exception) | `90 00`, or `61 xx` (section 4.1); not held: `6A 82`; rule not satisfied: `69 82` (Part 2 §3.1.2 table) |
 | GET DATA, tag list length in a long BER form | read like the short form | ISO/IEC 7816-4:2005 §5.2.2.2, Table 8; Part 2 footnote 6 gives Lc `05`, the short form |
 | GET DATA, malformed | wrong P1 P2 `6A 86`, bad tag list `6A 80` | Part 1 Table 7; **not in** the GET DATA table of Part 2 §3.1.2, so open |
 | CHANGE REFERENCE DATA, RESET RETRY COUNTER | section 4.5 | Part 2 §3.2.2, §3.2.3 |
@@ -82,7 +82,7 @@ caller).
 | P1 `FF`, no data | status FALSE, counter unchanged, `90 00` | Part 2 §3.2.1 |
 | P1 `FF` with data | `6A 80`, nothing changed | **open**: not stated |
 | P1 neither `00` nor `FF` | `6A 86` | Part 2 §3.2.1 |
-| any key reference but `80` | `6A 88` | Part 2 §3.2.1: without the Discovery Object no other reference can be verified |
+| any key reference but `80` | `6A 88` | Part 2 §3.2.1: without the Discovery Object no other reference can be verified, and the policy of section 4.6 adds none |
 | no PIN configured | `6A 88` | crate rule, **open** |
 | not selected | `6A 81` | **open**: no word found; `6A 81` is in the VERIFY table |
 | CLA `10` | `68 84` | Part 2 Table 2 footnote 2 (chaining only needed for OCC); ISO/IEC 7816-4:2005 §5.1.1.1. `68 84` is **not in** the VERIFY table |
@@ -220,6 +220,49 @@ exit (`black_box`, best effort). The new value is copied straight from the comma
 no other copy. The caller's command buffer holds both values and is the caller's to wipe, and the applet does not
 overwrite its reference data when it is dropped.
 
+### 4.6 The Discovery Object
+
+GET DATA with the tag list `5C 01 7E` answers the 20 bytes of `DISCOVERY_OBJECT` and `90 00`, with no VERIFY
+(Part 1 §3.5 Table 2: "Always"). The response data field is the `7E` TLV itself (Part 2 §3.1.2): `7E 12`, then `4F 0B`
+and the PIV Card Application AID, then `5F 2F 02` and the PIN Usage Policy (Part 1 §3.3.2). The AID and the policy
+type are `piv-model`'s.
+
+The policy is `40 00`. Bit 7 says the PIV Card Application PIN satisfies the access control rules; bits 6 (Global
+PIN), 5 (OCC), 4 (VCI) and 3 (VCI without pairing code) are zero, none being built; with bit 6 zero the second byte is
+RFU and `00`. So VERIFY of `00`, `96`, `97` and `98` stays `6A 88` (Part 2 §3.2.1).
+
+**By configuration, not by default** (`with_discovery`). Part 1 §3.3.2 says "If implemented" and requires the object
+only of a card with the VCI, the Global PIN or OCC. For this card it is optional, and the crate holds no object the
+issuer did not ask for: the Security Object, which the issuer builds, covers the Discovery Object if it is there. This
+is a choice, marked **open**. Two crate rules go with it: it is `6A 82` while no PIN is configured (bit 7 would be
+false), and the bytes are the applet's, so a value given to `with_objects` or held by the store is ignored and PUT
+DATA of `7E` stays `6A 81`. A host that finds no Discovery Object learns the same thing about the PIN from Part 2
+§3.2.1.
+
+The BIT Group Template `7F61` is not served. Part 1 §3.3.6 lets a card without OCC have one that contains no BITs,
+but gives no encoding of it; SP 800-76-2 §5.5.1 Table 7 profiles two.
+
+### 4.7 YubiKey compatibility, opt-in
+
+`with_yubikey_compatibility(version)` is for Yubico's clients, which go beyond SP 800-73-5. It is off by default and
+changes no security rule.
+
+| What | Why |
+|---|---|
+| SELECT of `A0 00 00 03 08` | libykpiv, yubikey-manager and piv-go select PIV by these five bytes |
+| GET VERSION `00 FD 00 00`, three bytes | the same three clients need it to connect. The version is the caller's: from 5.3.0 clients expect GET METADATA, below 5.7.0 two of them refuse to generate RSA 3072 |
+| SELECT and GET DATA without Le answered with data | kept from before the standard behaviour was taken (ISO/IEC 7816-4:2005 §5.1), for a client that leaves Le out: in the runs by hand, those that select by the 5-byte AID did and OpenSC did not |
+| GET RESPONSE without Le | yubikey-manager sends `00 C0 00 00` once it has switched to extended APDUs, so any answer over 256 bytes, a certificate among them, needs it |
+| `AA` and `AB` in GENERATE | piv-go always sends both. Only values that say what is enforced are taken, so a caller is never told a stricter or looser policy was set |
+
+From 5.3.0, OpenSC also sends GET METADATA between VERIFY and a `9C` signature, which clears the freshness `9C`
+needs. At 5.2.4 its sequence has nothing in between. These clients take the `9B` key to be 3-key Triple DES below 5.3.
+
+The client behaviour was read from their sources, and the clients were then run by hand (the results are in the
+crate's `ROADMAP.md`). The GET RESPONSE without Le was not exercised: yubikey-manager sends it only to a card it
+takes for a USB one, and it refused to connect to such a card on a reader that is not a YubiKey. The bytes are from
+Yubico's pages, which are not a standard.
+
 ## 5. The `KeyBackend` seam
 
 The applet holds no key and does no cryptography; it decides who may use a key, and the backend uses it.
@@ -275,7 +318,10 @@ with that date, on 2026-12-25:
 * For section 4.5, on 2026-12-27: SP 800-73-5 Part 2 §2.4.2, §2.4.3, §3 (Table 2), §3.2.1, §3.2.2, §3.2.3; Part 1
   §5.1 (Table 4); FIPS 201-3 §2.9.2 and §2.9.3. Table 2 and Table 4 were read from the PDF text (`pdftotext`, raw and
   layout) of the corpus copies as well as through the tools.
-* Not read: SP 800-76 (the CHUID signature and the BIT group).
+* For section 4.6, on 2026-12-27: SP 800-73-5 Part 1 §3.3.2 (with Table 1, whose check marks did not extract; the
+  values are `piv-model`'s), §3.3.6, §3.5 (Table 2); Part 2 §3.1.2, §3.2.1, §3.3.1; SP 800-76-2 §5.5.1 (Table 7). Part 1
+  cites SP 800-76 by name; the copy read is SP 800-76-2.
+* Not read: the rest of SP 800-76 (the CHUID signature).
 * The response tables of Part 2 §3.1.2 and §3.2.4 were first extracted with their SW1 and SW2 cells shifted between
   rows; the order was recovered by reading order, as `docs/design/piv-model.md` §0 warns (§3.2.4 read cleanly since).
   No page image was viewed.
@@ -299,4 +345,4 @@ None of them is needed by V1. The note's own list, recorded here so that the des
 
 Persistence of objects, reference data and retry counters across power cycles (PUT DATA writes to the caller's store);
 the Global PIN, OCC and pairing code; extended-length responses; secure messaging; the contactless
-interface; the Discovery Object; sharing a security status between logical channels. Each is a later row, not a gap in V1.
+interface; the BIT Group Template; sharing a security status between logical channels. Each is a later row, not a gap in V1.

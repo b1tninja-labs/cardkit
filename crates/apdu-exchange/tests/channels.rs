@@ -3,9 +3,9 @@
 
 mod common;
 
-use apdu_core::{Command, ManageChannel, Response};
+use apdu_core::{CardCapabilities, Command, ManageChannel, Response};
 use apdu_exchange::{
-    Buffers, Capabilities, ChannelNotOpen, Error, LogicalChannels, Oversize, Policy,
+    Buffers, Capabilities, ChannelNotOpen, Error, LogicalChannels, OpenRefused, Oversize, Policy,
     exchange_tracked,
 };
 use common::{Mock, MockError, Reply, h, ok, run};
@@ -415,4 +415,188 @@ fn a_split_whose_last_piece_is_completed_is_recorded() {
     assert_eq!(send(&mut channels, &mut mock, &select), Ok(0x6283));
     assert_eq!(open_channels(channels), [0, 1]);
     mock.done();
+}
+
+// A record held to the card's statements. Third software function tables, all constructed: `1x` is
+// assignment by the card, `0x08` by the interface device, the low three bits the number less one.
+
+const fn table(third_table: u8) -> CardCapabilities {
+    CardCapabilities { third_table }
+}
+
+fn select(cla: u8) -> Command<'static> {
+    Command::new(cla, 0xA4, 0x04, 0x00)
+}
+
+fn holding(third_table: u8, open: &[u8]) -> LogicalChannels {
+    let mut channels = LogicalChannels::for_card(table(third_table));
+    for &n in open {
+        channels.mark_open(n);
+    }
+    channels
+}
+
+#[test]
+fn no_more_channels_are_opened_than_the_card_indicates() {
+    // Three channels, the basic one included, either side assigning.
+    let channels = holding(0x1A, &[1, 2]);
+    let full = Err(OpenRefused::Full { maximum: 3 });
+    assert_eq!(channels.check_opening(&select(0x03)), full);
+    assert_eq!(
+        channels.check_opening(&manage(ManageChannel::Open(3), 0x00)),
+        full
+    );
+    assert_eq!(
+        channels.check_opening(&manage(ManageChannel::OpenAssigned, 0x00)),
+        full
+    );
+    // What opens nothing new goes to the card.
+    for command in [
+        select(0x02),
+        manage(ManageChannel::Open(2), 0x00),
+        manage(ManageChannel::Close(1), 0x00),
+        read(0x00),
+        select(0x80),
+    ] {
+        assert_eq!(channels.check_opening(&command), Ok(()), "{command:?}");
+    }
+    // One fewer open: room again.
+    let channels = holding(0x1A, &[1]);
+    assert_eq!(channels.check_opening(&select(0x03)), Ok(()));
+    assert_eq!(
+        channels.check_opening(&manage(ManageChannel::OpenAssigned, 0x00)),
+        Ok(())
+    );
+}
+
+#[test]
+fn four_channels_or_fewer_leave_only_the_numbers_of_table_2() {
+    for third_table in [0x19, 0x1B] {
+        let channels = holding(third_table, &[]);
+        let outside = Err(OpenRefused::OutsideFirstInterindustry { channel: 4 });
+        assert_eq!(
+            channels.check_opening(&manage(ManageChannel::Open(4), 0x00)),
+            outside
+        );
+        assert_eq!(channels.check_opening(&select(0x40)), outside);
+        assert_eq!(
+            channels.check_opening(&manage(ManageChannel::Open(3), 0x00)),
+            Ok(())
+        );
+    }
+    // Five: the numbers are not bounded, only how many are open.
+    let channels = holding(0x1C, &[]);
+    assert_eq!(
+        channels.check_opening(&manage(ManageChannel::Open(19), 0x00)),
+        Ok(())
+    );
+    // Eight or more bounds nothing.
+    let channels = holding(0x1F, &(1..19).collect::<Vec<_>>());
+    assert_eq!(channels.check_opening(&select(0x4F)), Ok(()));
+    let channels = holding(0x1F, &(1..20).collect::<Vec<_>>());
+    assert_eq!(
+        channels.check_opening(&manage(ManageChannel::OpenAssigned, 0x00)),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_card_with_no_logical_channel_opens_none() {
+    // Both assignment bits clear, whatever the number says; and no table at all.
+    for channels in [
+        LogicalChannels::for_card(table(0x07)),
+        LogicalChannels::from_sources(None, None),
+    ] {
+        for command in [
+            select(0x01),
+            manage(ManageChannel::Open(1), 0x00),
+            manage(ManageChannel::OpenAssigned, 0x00),
+        ] {
+            assert_eq!(
+                channels.check_opening(&command),
+                Err(OpenRefused::Full { maximum: 1 }),
+                "{command:?}"
+            );
+        }
+        assert_eq!(channels.check_opening(&select(0x00)), Ok(()));
+    }
+}
+
+#[test]
+fn manage_channel_keeps_to_the_assignment_the_card_states() {
+    let numbered = manage(ManageChannel::Open(1), 0x00);
+    let assigned = manage(ManageChannel::OpenAssigned, 0x00);
+    let by_card = holding(0x13, &[]);
+    assert_eq!(by_card.check_opening(&assigned), Ok(()));
+    assert_eq!(
+        by_card.check_opening(&numbered),
+        Err(OpenRefused::NotAssignedByInterfaceDevice { channel: 1 })
+    );
+    // SELECT is not held to the assignment bits.
+    assert_eq!(by_card.check_opening(&select(0x01)), Ok(()));
+    let by_device = holding(0x0B, &[]);
+    assert_eq!(by_device.check_opening(&numbered), Ok(()));
+    assert_eq!(
+        by_device.check_opening(&assigned),
+        Err(OpenRefused::NotAssignedByCard)
+    );
+}
+
+#[test]
+fn two_places_refuse_only_what_neither_allows() {
+    // By the card with two channels in one place, by the interface device with three in the other.
+    for (historical, ef_atr) in [(0x11, 0x0A), (0x0A, 0x11)] {
+        let mut channels =
+            LogicalChannels::from_sources(Some(table(historical)), Some(table(ef_atr)));
+        channels.mark_open(1);
+        assert_eq!(
+            channels.check_opening(&manage(ManageChannel::Open(2), 0x00)),
+            Ok(())
+        );
+        assert_eq!(
+            channels.check_opening(&manage(ManageChannel::OpenAssigned, 0x00)),
+            Ok(())
+        );
+        channels.mark_open(2);
+        assert_eq!(
+            channels.check_opening(&select(0x03)),
+            Err(OpenRefused::Full { maximum: 3 })
+        );
+    }
+    let ef_atr_only = LogicalChannels::from_sources(None, Some(table(0x1A)));
+    assert_eq!(ef_atr_only, LogicalChannels::for_card(table(0x1A)));
+}
+
+#[test]
+fn a_record_without_statements_refuses_no_opening() {
+    // All twenty open: the card answers what comes next.
+    let channels = with_open(&(1..20).collect::<Vec<_>>());
+    for command in [
+        select(0x4F),
+        manage(ManageChannel::Open(19), 0x00),
+        manage(ManageChannel::OpenAssigned, 0x00),
+    ] {
+        assert_eq!(channels.check_opening(&command), Ok(()), "{command:?}");
+    }
+}
+
+#[test]
+fn a_tracked_exchange_sends_nothing_for_a_refused_opening() {
+    let mut channels = LogicalChannels::for_card(table(0x19));
+    let mut mock = card(&[("00 70 00 00 01", "01 90 00")]);
+    let open = manage(ManageChannel::OpenAssigned, 0x00);
+    assert_eq!(send(&mut channels, &mut mock, &open), Ok(0x9000));
+    assert_eq!(
+        send(&mut channels, &mut mock, &open),
+        Err(Error::ChannelOpenRefused(OpenRefused::Full { maximum: 2 }))
+    );
+    mock.done();
+}
+
+#[test]
+fn reset_keeps_what_the_card_states() {
+    let mut channels = holding(0x19, &[1]);
+    channels.reset();
+    assert_eq!(channels, LogicalChannels::for_card(table(0x19)));
+    assert_eq!(open_channels(channels), [0]);
 }

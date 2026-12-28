@@ -119,4 +119,6 @@ Seeded pseudo-random sweeps. Each row failed when the code it covers was deliber
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
+| [ok] | `Configuration::association_issues` costs one walk for the interface numbers plus one step per claimed number: a 65535-byte configuration of associations that each claim 255 absent interfaces is reported in seconds, not minutes | USB 3.2 §9.6.4; USB 2.0 §9.6.3 (`wTotalLength` is 16 bits) | `crates/usb-descriptors/tests/standard.rs::association_issues_of_a_full_size_configuration_end_in_linear_time` (failed before the fix: 59136 of 2088450 issues after 30 s) |
+| [ok] | A type 0x21 descriptor that follows a malformed interface descriptor is not typed as the smart card descriptor of the interface before it | USB 2.0 §9.5; design §5.3, A4 (the scoping is this crate's reading) | `crates/usb-descriptors/tests/standard.rs::a_class_descriptor_after_a_malformed_interface_is_not_typed_by_the_one_before` (failed before the fix) |
 | [ok] | No walker panics on a valid smart-card configuration that was then damaged: flipped, cut, lengthened, repeated, or with a `bLength` or `wTotalLength` that lies | USB 2.0 §9.5, §9.6.3; CCID 1.1 §5.1 | `crates/usb-descriptors/tests/fuzz.rs::damaged_valid_configurations_never_panic_the_walkers` |

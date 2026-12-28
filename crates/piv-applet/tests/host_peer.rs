@@ -250,6 +250,7 @@ fn a_buffer_too_small_for_the_response_is_an_error_not_a_panic() {
     let mut out = [0u8; 10];
     let mut select_bytes = vec![0x00, 0xA4, 0x04, 0x00, 0x0B];
     select_bytes.extend_from_slice(&PIV_AID);
+    select_bytes.push(0x00);
     assert_eq!(
         a.process(&select_bytes, &mut out),
         Err(apdu_core::Error::BufferTooSmall {
@@ -296,6 +297,7 @@ fn a_select_that_did_not_complete_does_not_select() {
     cmd.extend_from_slice(&PIV_AID);
     let mut short_le = cmd.clone();
     short_le.push(0x01);
+    cmd.push(0x00);
     let mut out = [0u8; MAX_RESPONSE_LEN];
     let n = a.process(&short_le, &mut out).unwrap();
     assert_eq!(&out[..n], [0x6C, 24]);
@@ -416,4 +418,47 @@ fn a_chuid_declared_empty_and_given_no_value_is_53_00() {
     let (data, sw) = send(&mut c, &get_data(&CHUID_TAG_LIST));
     assert_eq!(sw, StatusWord::SUCCESS);
     assert_eq!(data, [0x53, 0x00]);
+}
+
+/// ISO/IEC 7816-4:2005 §5.1 and §7.1.1: a command without Le is answered with no data field. The SELECT still
+/// takes effect. The commands are CONSTRUCTED: those of the tests above without their Le.
+#[test]
+fn without_le_select_and_get_data_return_no_data() {
+    let long = [0x5A; 300];
+    let mut c = Card {
+        applet: PivApplet::new()
+            .with_chuid(&long)
+            .unwrap()
+            .with_pin(b"000000", 3)
+            .unwrap()
+            .with_discovery(),
+        sent: Vec::new(),
+    };
+    let select = Command::new(0x00, 0xA4, 0x04, 0x00).with_data(&PIV_AID);
+    assert_eq!(send(&mut c, &select), (vec![], StatusWord::SUCCESS));
+    assert!(c.applet.is_selected());
+    for tags in [&CHUID_TAG_LIST[..], &[0x5C, 0x01, 0x7E][..]] {
+        let get = Command::new(0x00, 0xCB, 0x3F, 0xFF).with_data(tags);
+        assert_eq!(send(&mut c, &get), (vec![], StatusWord::SUCCESS));
+    }
+    // Nothing is left to fetch of the long object.
+    let get_response = Command::new(0x00, 0xC0, 0x00, 0x00).with_le(256);
+    let _ = send(
+        &mut c,
+        &Command::new(0x00, 0xCB, 0x3F, 0xFF).with_data(&CHUID_TAG_LIST),
+    );
+    assert_eq!(send(&mut c, &get_response).1, StatusWord(0x6985));
+    // An object the card does not hold is still said not to be found.
+    let other = Command::new(0x00, 0xCB, 0x3F, 0xFF).with_data(&PIV_AUTH_CERT_TAG_LIST);
+    assert_eq!(send(&mut c, &other).1, StatusWord(0x6A82));
+}
+
+/// SP 800-73-5 Part 2 §3.1.2 states no order for the two refusals. The card holds no fingerprints (`5FC103`,
+/// read with the PIN) here, and says they are not found, not that the PIN is wanted.
+#[test]
+fn an_absent_object_that_would_need_the_pin_is_6a82() {
+    let mut c = card(&[]);
+    send(&mut c, &select(&PIV_AID));
+    let (_, sw) = send(&mut c, &get_data(&[0x5C, 0x03, 0x5F, 0xC1, 0x03]));
+    assert_eq!(sw, StatusWord(0x6A82));
 }

@@ -266,7 +266,20 @@ impl<'a> Configuration<'a> {
     ///
     /// [`descriptors`]: Self::descriptors
     pub fn association_issues(&self) -> impl Iterator<Item = Issue> + use<'a> {
-        let cfg = *self;
+        // Where each interface number first appears, from one walk: the device chooses how many
+        // associations there are and how many numbers each claims, so a walk per number would
+        // cost the product of the three.
+        let mut first_at: [Option<u16>; 256] = [None; 256];
+        for d in self.raw_descriptors().filter_map(Result::ok) {
+            if d.descriptor_type != DescriptorType::INTERFACE {
+                continue;
+            }
+            if let Ok(i) = InterfaceDescriptor::parse(d) {
+                // an offset inside `wTotalLength` fits 16 bits
+                let at = u16::try_from(d.offset).unwrap_or(u16::MAX);
+                first_at[usize::from(i.number())].get_or_insert(at);
+            }
+        }
         self.raw_descriptors()
             .filter_map(Result::ok)
             .filter(|d| d.descriptor_type == DescriptorType::INTERFACE_ASSOCIATION)
@@ -275,34 +288,9 @@ impl<'a> Configuration<'a> {
                 let first = a.first_interface();
                 let end = u16::from(first) + u16::from(a.interface_count());
                 let range =
-                    (u16::from(first)..end).filter_map(move |n| cfg.placement(at, first, n));
+                    (u16::from(first)..end).filter_map(move |n| placement(&first_at, at, first, n));
                 a.issues().chain(range)
             })
-    }
-
-    /// Where the first interface descriptor numbered `n` sits relative to the association at
-    /// offset `at`: `None` when it follows, an issue when it is absent or comes first.
-    fn placement(&self, at: usize, first: u8, n: u16) -> Option<Issue> {
-        let found = u8::try_from(n).ok().and_then(|n8| {
-            self.raw_descriptors()
-                .filter_map(Result::ok)
-                .find(|d| {
-                    d.descriptor_type == DescriptorType::INTERFACE
-                        && InterfaceDescriptor::parse(*d).is_ok_and(|i| i.number() == n8)
-                })
-                .map(|d| (n8, d.offset))
-        });
-        match found {
-            None => Some(Issue::AssociationInterfaceMissing {
-                first_interface: first,
-                number: n,
-            }),
-            Some((number, offset)) if offset < at => Some(Issue::AssociationFollowsInterface {
-                first_interface: first,
-                number,
-            }),
-            Some(_) => None,
-        }
     }
 
     /// The interfaces, one item per (interface, alternate setting), each with its run of
@@ -314,6 +302,26 @@ impl<'a> Configuration<'a> {
             association: None,
             done: false,
         }
+    }
+}
+
+/// Where the first interface descriptor numbered `n` sits relative to the association at
+/// offset `at`: `None` when it follows, an issue when it is absent or comes first.
+/// `first_at` holds the offset of the first interface descriptor of each number.
+fn placement(first_at: &[Option<u16>; 256], at: usize, first: u8, n: u16) -> Option<Issue> {
+    let found = u8::try_from(n)
+        .ok()
+        .and_then(|n8| first_at[usize::from(n8)].map(|offset| (n8, usize::from(offset))));
+    match found {
+        None => Some(Issue::AssociationInterfaceMissing {
+            first_interface: first,
+            number: n,
+        }),
+        Some((number, offset)) if offset < at => Some(Issue::AssociationFollowsInterface {
+            first_interface: first,
+            number,
+        }),
+        Some(_) => None,
     }
 }
 
@@ -364,10 +372,14 @@ impl<'a> Iterator for Descriptors<'a> {
             Err(e) => return Some(Err(e)),
         };
         Some(match raw.descriptor_type {
-            DescriptorType::INTERFACE => InterfaceDescriptor::parse(raw).map(|i| {
-                self.interface_class = Some(i.class());
-                Descriptor::Interface(i)
-            }),
+            DescriptorType::INTERFACE => {
+                // what follows a malformed interface is not the previous interface's
+                self.interface_class = None;
+                InterfaceDescriptor::parse(raw).map(|i| {
+                    self.interface_class = Some(i.class());
+                    Descriptor::Interface(i)
+                })
+            }
             DescriptorType::INTERFACE_ASSOCIATION => {
                 InterfaceAssociation::parse(raw).map(Descriptor::InterfaceAssociation)
             }

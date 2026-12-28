@@ -7,8 +7,8 @@ use apdu_core::{
     Response, SecureMessaging, StatusWord, channel_capability_bits, on_basic_channel,
 };
 use piv_model::{
-    Access, DataObject, KeyRef, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, PUK_LEN, ResponseWrapper,
-    StatusWord as PivStatus, header,
+    Access, DISCOVERY_AID_LEN, DataObject, KeyRef, PIV_AID, PIV_AID_TRUNCATED, PIV_RID, PUK_LEN,
+    PinUsagePolicy, ResponseWrapper, StatusWord as PivStatus, header, tag::discovery,
 };
 
 use crate::admin::Exchange;
@@ -28,6 +28,56 @@ pub const MAX_OBJECT_VALUE_LEN: usize = 0xFFFF;
 /// The length of the application property template this applet returns: `61 16`, `4F 0B` and the 11-byte
 /// AID, `79 07`, `4F 05` and the 5-byte RID.
 pub const APT_LEN: usize = 24;
+
+/// The length of [`DISCOVERY_OBJECT`]: `7E 12`, `4F 0B` and the 11-byte AID, `5F 2F 02` and the two bytes
+/// of the PIN Usage Policy.
+///
+/// SP 800-73-5 Part 1 §3.3.2 (the encoding, `7E 12`).
+pub const DISCOVERY_LEN: usize = 20;
+
+/// The PIN Usage Policy of this applet, `40 00`. First byte: only bit 7, the PIV Card Application PIN
+/// satisfies the access control rules; bits 6 (Global PIN), 5 (OCC), 4 (VCI) and 3 (VCI without pairing
+/// code) are zero because none of them is built. Second byte: RFU and `00` when bit 6 is zero.
+///
+/// SP 800-73-5 Part 1 §3.3.2 and Table 1.
+const PIN_USAGE_POLICY: [u8; 2] = [0x40, 0x00];
+
+/// Yubico's GET VERSION, known only to [`PivApplet::with_yubikey_compatibility`].
+const GET_VERSION_INS: u8 = 0xFD;
+
+/// The Discovery Object GET DATA of `7E` returns from an applet given [`PivApplet::with_discovery`] and a
+/// PIN: tag `7E` holding `4F` (the PIV Card Application AID) and `5F2F` (the PIN Usage Policy, `40 00`: the
+/// PIV Card Application PIN alone). It is public so that an issuer can cover these bytes with its Security
+/// Object.
+///
+/// SP 800-73-5 Part 1 §3.3.2 (the encoding and the policy bytes; the Security Object); Part 2 §3.1.2 (the
+/// response data field is this TLV itself, not inside `53`).
+pub const DISCOVERY_OBJECT: [u8; DISCOVERY_LEN] = discovery_object();
+
+/// Builds [`DISCOVERY_OBJECT`]. SP 800-73-5 Part 1 §3.3.2.
+const fn discovery_object() -> [u8; DISCOVERY_LEN] {
+    let Ok(policy) = PinUsagePolicy::from_bytes(PIN_USAGE_POLICY) else {
+        panic!("the reserved bits of the PIN Usage Policy are set");
+    };
+    let [first, second] = policy.bytes();
+    let [tag_high, tag_low] = discovery::PIN_USAGE_POLICY.to_be_bytes();
+    let mut object = [0; DISCOVERY_LEN];
+    object[0] = 0x7E;
+    object[1] = 0x12;
+    object[2] = discovery::AID;
+    object[3] = DISCOVERY_AID_LEN;
+    let mut i = 0;
+    while i < PIV_AID.len() {
+        object[4 + i] = PIV_AID[i];
+        i += 1;
+    }
+    object[15] = tag_high;
+    object[16] = tag_low;
+    object[17] = 2;
+    object[18] = first;
+    object[19] = second;
+    object
+}
 
 /// The largest response APDU this applet writes: 256 data bytes and the status word. A caller's output buffer
 /// of this size never causes [`apdu_core::Error::BufferTooSmall`].
@@ -172,6 +222,10 @@ pub struct PivApplet<'a, B = NoKeys, S = NoStore> {
     chuid: Option<&'a [u8]>,
     objects: &'a [(DataObject, &'a [u8])],
     empty: &'a [DataObject],
+    /// Whether the card has the Discovery Object.
+    discovery: bool,
+    /// The version GET VERSION answers, if [`PivApplet::with_yubikey_compatibility`] was asked for.
+    pub(crate) yubikey: Option<[u8; 3]>,
     pub(crate) backend: B,
     pub(crate) store: S,
     /// Whether the store's buffer may hold command data.
@@ -227,6 +281,8 @@ impl<'a> PivApplet<'a, NoKeys> {
             chuid: None,
             objects: &[],
             empty: &[],
+            discovery: false,
+            yubikey: None,
             backend: NoKeys,
             store: NoStore,
             staged: false,
@@ -245,6 +301,8 @@ impl<'a> PivApplet<'a, NoKeys> {
             chuid: self.chuid,
             objects: self.objects,
             empty: self.empty,
+            discovery: self.discovery,
+            yubikey: self.yubikey,
             backend,
             store: self.store,
             staged: self.staged,
@@ -366,9 +424,38 @@ impl<'a> PivApplet<'a, NoKeys> {
         }
     }
 
+    /// Takes what Yubico's PIV clients send beyond SP 800-73-5. Off unless this is called; it changes five
+    /// things and no security rule:
+    ///
+    /// * SELECT also accepts the 5-byte AID [`piv_model::PIV_RID`], `A0 00 00 03 08`.
+    /// * GET VERSION, `00 FD 00 00`, answers `version` (major, minor, patch) once PIV is selected.
+    /// * GENERATE ASYMMETRIC KEY PAIR accepts a PIN policy (`AA`) and a touch policy (`AB`) that say what
+    ///   this applet enforces for the key anyway: PIN never (`01`) for `9E`, once (`02`) for `9A` and `9D`,
+    ///   always (`03`) for `9C`, and touch never (`01`). Any other value stays `6A 80`.
+    /// * GET RESPONSE without Le, `00 C0 00 00`, takes up to 256 bytes instead of being `67 00`.
+    /// * SELECT and GET DATA without Le are answered with their data. Without this they are answered `90 00`
+    ///   with no data field (ISO/IEC 7816-4:2005 §5.1).
+    ///
+    /// The version is the caller's claim: a client decides from it which other commands to send, and this
+    /// applet has none of them. Give a version below 5.3.0. From 5.3.0 clients send GET METADATA: some then
+    /// fail to connect or to authenticate the administrator, and `OpenSC` sends it between VERIFY and a `9C`
+    /// signature, which is then `69 82`. These clients, at a lower version, also take the `9B` key to be
+    /// 3-key Triple DES (`03`).
+    ///
+    /// Not from SP 800-73-5: Yubico's APDU pages for the version
+    /// (<https://docs.yubico.com/yesdk/users-manual/application-piv/apdu/version.html>) and for generating a key
+    /// pair (`generate-pair.html` beside it), and "PIV extensions"
+    /// (<https://developers.yubico.com/PIV/Introduction/Yubico_extensions.html>).
+    #[must_use]
+    pub const fn with_yubikey_compatibility(mut self, version: [u8; 3]) -> Self {
+        self.yubikey = Some(version);
+        self
+    }
+
     /// Gives data objects their values; GET DATA returns each as `53 L value`, subject to the object's read
     /// rule. An object also given to [`PivApplet::with_chuid`] takes that value. Objects that are not wrapped
-    /// in tag `53` are not served.
+    /// in tag `53` are ignored: the Discovery Object is [`PivApplet::with_discovery`]'s, and the BIT Group
+    /// Template is not served.
     ///
     /// SP 800-73-5 Part 1 §3.5, Table 2 (the read rules) and Part 2 §3.1.2.
     ///
@@ -416,11 +503,29 @@ impl<'a> PivApplet<'a, NoKeys> {
     /// Declares the objects that exist with no value: GET DATA returns `53 00` for each.
     ///
     /// SP 800-73-5 Part 1 §4.1.1 ("created but not used SHALL be set to zero-length value") and Part 2
-    /// §3.1.2. Objects that are not wrapped in tag `53` (Discovery, BIT Group Template) are ignored: their
-    /// empty form is not stated by the standard.
+    /// §3.1.2. Objects that are not wrapped in tag `53` are ignored. The Discovery Object has no empty form
+    /// ([`PivApplet::with_discovery`] gives it). A BIT Group Template of a card without OCC "SHALL contain
+    /// no BITs" (Part 1 §3.3.6), but no encoding of that is given, so it is not served.
     #[must_use]
     pub const fn with_empty_objects(mut self, objects: &'a [DataObject]) -> Self {
         self.empty = objects;
+        self
+    }
+
+    /// Gives the card the Discovery Object: GET DATA of `7E` returns [`DISCOVERY_OBJECT`], without VERIFY. It
+    /// is served only while the applet also has a PIN (in either order of the two calls), since it states that
+    /// the PIV Card Application PIN satisfies the access control rules.
+    ///
+    /// It is not served by default. The object is optional for this card: only one that implements the VCI, or
+    /// lets the Global PIN or OCC satisfy the rules, must have it, and this applet does none of these. Whether
+    /// the card has it is the issuer's choice, like every other object here, and its Security Object covers
+    /// the object if it is there. The bytes are the applet's and not the caller's, so the policy cannot state
+    /// what the applet does not do.
+    ///
+    /// SP 800-73-5 Part 1 §3.3.2, §3.5 Table 2 (read rule "Always"); Part 2 §3.1.2.
+    #[must_use]
+    pub const fn with_discovery(mut self) -> Self {
+        self.discovery = true;
         self
     }
 }
@@ -437,6 +542,8 @@ impl<'a, B: KeyBackend> PivApplet<'a, B, NoStore> {
             chuid: self.chuid,
             objects: self.objects,
             empty: self.empty,
+            discovery: self.discovery,
+            yubikey: self.yubikey,
             backend: self.backend,
             store,
             staged: self.staged,
@@ -657,6 +764,12 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             }
             return self.manage_channel(&cmd, out);
         }
+        match self.yubikey {
+            Some(version) if cmd.ins == GET_VERSION_INS => {
+                return self.get_version(&cmd, version, out);
+            }
+            _ => {}
+        }
         let Some(known) = piv_command(cmd.ins) else {
             return refuse(word::INS_NOT_SUPPORTED, out);
         };
@@ -720,7 +833,9 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
     fn select(&mut self, cmd: &Command<'_>, out: &mut [u8]) -> Result<usize, Error> {
         let aid_matches = cmd.p1 == 0x04
             && cmd.p2 == 0x00
-            && (cmd.data == PIV_AID.as_slice() || cmd.data == PIV_AID_TRUNCATED.as_slice());
+            && (cmd.data == PIV_AID.as_slice()
+                || cmd.data == PIV_AID_TRUNCATED.as_slice()
+                || (self.yubikey.is_some() && cmd.data == PIV_RID.as_slice()));
         if !aid_matches {
             // Part 2 §3.1.1: an AID that is not the PIV application leaves the selection and every
             // security status indicator unchanged when PIV is selected; the only other word of the
@@ -729,7 +844,12 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         }
         let apt = application_property_template();
-        let len = answer(&apt, cmd.le, out)?;
+        let data = if self.wants_no_data(cmd) {
+            &[][..]
+        } else {
+            &apt[..]
+        };
+        let len = answer(data, cmd.le, out)?;
         // The selection takes effect only when the card completes the command: a `6C xx` answer
         // means "not processed" and a buffer that is too small is an error.
         if out[..len].ends_with(&StatusWord::SUCCESS.to_bytes()) {
@@ -740,6 +860,40 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
             }
         }
         Ok(len)
+    }
+
+    /// Whether SELECT or GET DATA has to answer with no data field: the command has no Le, so Ne is zero. An
+    /// applet with [`PivApplet::with_yubikey_compatibility`] sends the data all the same.
+    ///
+    /// ISO/IEC 7816-4:2005 §5.1 (Nr is at most Ne; no Le, no response data field), §7.1.1 (SELECT).
+    const fn wants_no_data(&self, cmd: &Command<'_>) -> bool {
+        cmd.le.is_none() && self.yubikey.is_none()
+    }
+
+    /// GET VERSION of [`PivApplet::with_yubikey_compatibility`]. Not a command of SP 800-73-5: an applet that
+    /// is not selected does not know it.
+    fn get_version(
+        &mut self,
+        cmd: &Command<'_>,
+        version: [u8; 3],
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        if indicates_secure_messaging(cmd.cla) {
+            return refuse(StatusWord(PivStatus::SM_NOT_SUPPORTED.0), out);
+        }
+        if on_basic_channel(cmd.cla) != header::CLA_PLAIN {
+            return refuse(word::CLA_NOT_SUPPORTED, out);
+        }
+        if let Err(status) = self.state.channels.check(self.state.channel, false) {
+            return refuse(status, out);
+        }
+        if !self.state.context().selected {
+            return refuse(word::INS_NOT_SUPPORTED, out);
+        }
+        if (cmd.p1, cmd.p2) != (0x00, 0x00) {
+            return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);
+        }
+        answer(&version, cmd.le, out)
     }
 
     /// GET DATA, SP 800-73-5 Part 2 §3.1.2.
@@ -763,6 +917,17 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         let Some(object) = object else {
             return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
         };
+        // Its own TLV and the applet's own bytes: neither the configured values nor the store is asked.
+        // SP 800-73-5 Part 2 §3.1.2; Part 1 §3.5 Table 2 (always readable).
+        if object == DataObject::Discovery {
+            if !self.discovery || self.pin.is_none() {
+                return refuse(StatusWord(PivStatus::NOT_FOUND.0), out);
+            }
+            if self.wants_no_data(cmd) {
+                return refuse(StatusWord::SUCCESS, out);
+            }
+            return answer(&DISCOVERY_OBJECT, cmd.le, out);
+        }
         let stored = self.store.get(object).map(<[u8]>::len);
         let value = self.value_of(object);
         if stored.is_none() && value.is_none() {
@@ -773,6 +938,9 @@ impl<'a, B: KeyBackend, S: ObjectStore> PivApplet<'a, B, S> {
         }
         if !self.may_read(object.read_access().contact) {
             return refuse(StatusWord(PivStatus::SECURITY_STATUS_NOT_SATISFIED.0), out);
+        }
+        if self.wants_no_data(cmd) {
+            return refuse(StatusWord::SUCCESS, out);
         }
         let (len, pending) = match (stored, value) {
             (Some(len), _) if len > MAX_OBJECT_VALUE_LEN => {

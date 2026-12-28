@@ -9,13 +9,13 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 
 | Crate | Source | Roadmap | `[ok]` | `[unread]` | `[open]` | Tests |
 |---|---|---|---|---|---|---|
-| `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 68 | 4 | 1 | 121 |
+| `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 70 | 4 | 1 | 127 |
 | `ccid-proto` | USB CCID 1.1 §6 | `crates/ccid-proto/ROADMAP.md` | 83 | 1 | 12 | 97 |
-| `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 67 | 1 | 2 | 119 |
+| `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 69 | 1 | 3 | 123 |
 | `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 144 | 2 | 15 | 284 |
-| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (re-read 2026-12-25 in primarysource; the 2026-12-15 reading was from a copy that was later lost); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 195 | 12 | 31 | 425 |
+| `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (re-read 2026-12-25 in primarysource; the 2026-12-15 reading was from a copy that was later lost); PC/SC (not in corpus) | `crates/apdu-exchange/ROADMAP.md` | 199 | 12 | 31 | 433 |
 | `ccid-usb` | USB CCID 1.1 §3, §5, §6, §7; ISO/IEC 7816 and a real USB backend not in corpus | `crates/ccid-usb/ROADMAP.md` | 148 | 14 | 11 | 266 |
-| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA, VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE ASYMMETRIC KEY PAIR), SP 800-78-5, FIPS 201-3 §2.9.3, ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 §5.1, §7.1, §7.6.1 (served as `iso:7816-4@2005`); ITU-T X.690 (02/2021) §8.1.3 | `crates/piv-applet/ROADMAP.md` | 112 | 0 | 74 | 224 |
+| `piv-applet` | NIST SP 800-73-5 Parts 1 and 2 (SELECT, GET DATA (the Discovery Object included), VERIFY, CHANGE REFERENCE DATA, RESET RETRY COUNTER, GENERAL AUTHENTICATE, PUT DATA, GENERATE ASYMMETRIC KEY PAIR), SP 800-78-5, SP 800-76-2 §5.5.1, FIPS 201-3 §2.9.3, ISO/IEC 7816-3:2006 §12.2.1; ISO/IEC 7816-4:2005 §5.1, §7.1, §7.6.1 (served as `iso:7816-4@2005`); ITU-T X.690 (02/2021) §8.1.3 | `crates/piv-applet/ROADMAP.md` | 122 | 0 | 79 | 257 |
 
 ## Across the crates
 

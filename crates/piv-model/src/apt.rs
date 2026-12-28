@@ -6,6 +6,7 @@
 
 use crate::tag;
 use crate::tlv::{self, BuildError, TemplateError, Writer};
+use crate::{AlgorithmId, secure_messaging::CipherSuite};
 
 const AID: u32 = tag::AID as u32;
 const AUTHORITY: u32 = tag::COEXISTENT_TAG_ALLOCATION_AUTHORITY as u32;
@@ -108,7 +109,8 @@ impl Eq for Algorithms<'_> {}
 /// The application property template, tag `61`: the answer to SELECT of the PIV Card Application.
 ///
 /// The AIDs are returned as sent and not compared with [`crate::PIV_AID`]; what to accept is the host's
-/// decision. The secure messaging rule of §3.1.1 (`27` or `2E`, not both) is not checked.
+/// decision. A template listing both `27` and `2E` is read, so that the rest of the card stays usable:
+/// the rule of §3.1.1 is applied by [`ApplicationProperties::secure_messaging_suite`].
 ///
 /// SP 800-73-5 Part 2 §3.1.1, Table 3.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -158,6 +160,28 @@ impl<'a> ApplicationProperties<'a> {
             url,
             algorithms,
         })
+    }
+
+    /// The secure messaging cipher suite the card announces: `27` (CS2) or `2E` (CS7) in `AC`, `None` if
+    /// it lists neither or has no `AC`. A card that supports secure messaging is required to list one, but
+    /// whether it does cannot be told from a template that lists none.
+    ///
+    /// SP 800-73-5 Part 2 §3.1.1 and §4.1.4, Table 18.
+    ///
+    /// # Errors
+    ///
+    /// [`TemplateError::BadValue`] of tag `AC` if it lists both, which §3.1.1 forbids ("but not both"):
+    /// a host then has no suite to choose.
+    pub fn secure_messaging_suite(&self) -> Result<Option<CipherSuite>, TemplateError> {
+        let mut found = None;
+        for id in self.algorithms.into_iter().flat_map(Algorithms::ids) {
+            let suite = AlgorithmId::from_byte(id).and_then(CipherSuite::from_algorithm_id);
+            let Some(suite) = suite else { continue };
+            if found.replace(suite).is_some_and(|other| other != suite) {
+                return Err(TemplateError::BadValue(ALGORITHMS));
+            }
+        }
+        Ok(found)
     }
 
     /// Writes the template, objects in the order of Table 3, and returns its length.

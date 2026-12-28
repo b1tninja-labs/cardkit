@@ -1087,3 +1087,39 @@ fn a_configuration_with_no_interface_has_everything_after_the_header_as_global()
     let c = Configuration::parse(&b).unwrap();
     assert_eq!(c.global_descriptors().count(), 2);
 }
+
+#[test]
+fn association_issues_of_a_full_size_configuration_end_in_linear_time() {
+    // constructed: as many associations as wTotalLength holds, each claiming 255 interfaces that
+    // are not there. A walk of the whole configuration for each claimed number takes minutes.
+    const ASSOCIATIONS: usize = (65_535 - 9) / 8;
+    let many = hex("08 0B 00 FF 0B 00 00 00").repeat(ASSOCIATIONS);
+    let b = assemble(&[&many]);
+    let c = Configuration::parse(&b).unwrap();
+    let start = std::time::Instant::now();
+    let mut found = 0;
+    for _ in c.association_issues() {
+        found += 1;
+        assert!(
+            found % 256 != 0 || start.elapsed().as_secs() < 30,
+            "{found} issues after 30 s"
+        );
+    }
+    assert_eq!(found, ASSOCIATIONS * 255);
+}
+
+#[test]
+fn a_class_descriptor_after_a_malformed_interface_is_not_typed_by_the_one_before() {
+    // constructed: a CCID interface, then an interface descriptor of bLength 5 (class unread),
+    // then a type 0x21 descriptor that belongs to it.
+    let b = assemble(&[&if_ccid(), &hex("05 04 01 00 00"), &ccid_short_apdu()]);
+    let c = Configuration::parse(&b).unwrap();
+    let items: Vec<_> = c.descriptors().collect();
+    assert_eq!(items.len(), 3);
+    assert!(items[1].is_err());
+    assert!(
+        matches!(items[2], Ok(Descriptor::Other(_))),
+        "{:?}",
+        items[2]
+    );
+}

@@ -177,8 +177,9 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
         if cmd.p1 != 0x00 && cmd.p1 != P1_RESET_STATUS {
             return refuse(StatusWord(PivStatus::INCORRECT_P1_P2.0), out);
         }
-        // Part 2 §3.2.1: without the Discovery Object, `80` is the only key reference that can be verified,
-        // and any other gets `6A 88`. An applet configured with no PIN has no reference data for `80` either.
+        // Part 2 §3.2.1: without the Discovery Object `80` is the only key reference that can be verified, and
+        // the policy of this applet's Discovery Object (bits 6, 5 and 4 zero) adds none. Any other gets
+        // `6A 88`. An applet configured with no PIN has no reference data for `80` either.
         let Some(pin) = self.pin.as_ref().filter(|_| cmd.p2 == AuthRef::PIN.value()) else {
             return refuse(StatusWord(PivStatus::REFERENCED_DATA_NOT_FOUND.0), out);
         };
