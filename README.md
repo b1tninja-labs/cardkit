@@ -121,3 +121,6 @@ Rust version and what was measured on which targets, `docs/msrv.md`.
 ## Licence
 
 Apache-2.0; see `LICENSE`.
+
+Building needs a checkout of [pcsckit](https://github.com/b1tninja-labs/pcsckit) beside this repository. The `pcsc`
+feature of `apdu-exchange` uses it to reach a card through the system's PC/SC service (Windows and Linux).

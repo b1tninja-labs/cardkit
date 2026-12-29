@@ -15,7 +15,7 @@ GENERAL AUTHENTICATE work over any `Transmit`.
 `apdu-core = { path = "../apdu-core" }`, and nothing else. Why: `exchange` is the procedure that drives
 `apdu-core`'s `Command` (encode in the short or extended form), `Response` (split data and status), `StatusWord` and
 `StatusClass` (recognise `61xx` and `6Cxx`), `Fragmenter` (the chain) and `get_response_for` (the GET RESPONSE
-command). The `t1` module uses `apdu_core::t1` (block framing, the LRC, the parameters read from an Answer-to-Reset) and nothing else. It must not depend on pcsc, USB, CCID or PIV: a transport implements `Transmit` and lives in its own crate,
+command). The `t1` module uses `apdu_core::t1` (block framing, the LRC, the parameters read from an Answer-to-Reset) and nothing else. It must not depend on USB, CCID or PIV, and without the `pcsc` feature (below) it does no I/O. Another transport implements `Transmit` and lives in its own crate,
 and PIV meaning belongs to `piv-model` and `piv-applet`. It does not depend on either.
 
 ## Public API (names)
@@ -819,3 +819,20 @@ repository and compared with `diff`.
 |---|---|---|
 | M804 | an R(N(R) = N(S)) from the card does not count toward the limit of three (`self.failures += 1` removed in `on_r`) | `t1_engine::the_third_r_n_r_equal_to_our_ns_in_a_row_makes_s_resynch_request` |
 | M805 | a WTX multiplier of `00` is raised to 1 in the S(WTX) answer (`inf[0]` to `inf[0].max(1)`) | `t1_engine::a_wtx_multiplier_of_00_is_answered_with_00_and_a_wait_of_zero` |
+
+## The `pcsc` feature
+
+Off by default. It adds `apdu_exchange::pcsc`, which implements `Transmit` for the card connections and transactions of
+[pcsckit](https://github.com/b1tninja-labs/pcsckit) and re-exports the rest of it, keypad PIN entry included. It needs
+`std` and supports Windows and Linux (building needs `libpcsclite-dev` on Debian).
+
+Dropping a `Card` **resets the card**; `disconnect` chooses otherwise. Hold a `transaction` around commands that
+depend on each other.
+
+The card tests need a running service and a card, so they are ignored by default:
+
+```sh
+CARDKIT_PCSC_READER="Virtual PCD 00 00" cargo test -p apdu-exchange --features pcsc --test pcsc_card -- --ignored --test-threads=1
+```
+
+`CARDKIT_PCSC_TEST_PIN` adds the test that verifies a PIN; set it only for a test card.

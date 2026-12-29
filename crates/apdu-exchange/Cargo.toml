@@ -14,3 +14,9 @@ workspace = true
 # The APDU types the exchange loop drives: Command, Response, StatusWord, Fragmenter and the
 # GET RESPONSE builder. Nothing else: no pcsc, USB, CCID or PIV crate.
 apdu-core = { path = "../apdu-core" }
+# Only with the `pcsc` feature: the system PC/SC calls, our own, with the unsafe code.
+pcsckit = { path = "../../../pcsckit/crates/pcsckit", optional = true }
+
+[features]
+# The system PC/SC service as a `Transmit`. Needs `std`; Windows and Linux.
+pcsc = ["dep:pcsckit"]

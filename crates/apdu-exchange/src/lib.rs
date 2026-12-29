@@ -95,6 +95,12 @@ pub mod t1_card;
 pub mod timing;
 mod transmit;
 
+/// The system PC/SC service as a transport.
+#[cfg(feature = "pcsc")]
+pub mod pcsc;
+#[cfg(feature = "pcsc")]
+extern crate std;
+
 pub use capabilities::Capabilities;
 pub use channels::{ChannelNotOpen, LogicalChannels, OpenRefused, exchange_tracked};
 pub use error::Error;
