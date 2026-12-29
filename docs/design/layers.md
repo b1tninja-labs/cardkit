@@ -6,7 +6,7 @@ lines of those pdftotext -layout files (not PDF pages). Code: A = crates/piv-car
 
 This note is kept as written. The crate map has since moved on: ISO/IEC 7816-3 and 7816-4 have been read, `piv-data` was
 built as `piv-model`, `piv-applet` (the card side) was added, `iccd-proto` became modules of `ccid-usb`, and `ccid-usb` also
-drives TPDU-level readers (`T0Reader`, `T1Reader`). `pcsc-transport` is not written. For the current state read the
+drives TPDU-level readers (`T0Reader`, `T1Reader`). `pcsc-transport` was written on 2026-12-29. For the current state read the
 roadmaps and the root README.
 
 ## 1. Requirement vs code

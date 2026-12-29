@@ -13,6 +13,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # pcsc-transport links the system's PC/SC library.
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev pkgconf
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -29,10 +31,12 @@ jobs:
           components: clippy
       # `+1.85` is its own toolchain beside the 1.85.x the action installs, so it needs clippy added.
       - run: rustup component add clippy --toolchain 1.85
+      # pcsc-transport links the system's PC/SC library.
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev pkgconf
       - run: cargo +1.85 test
       - run: cargo +1.85 clippy --all-targets -- -D warnings
   no_std:
-    # Every crate is #![no_std]; building the libraries for bare-metal targets proves nothing
+    # Every crate but pcsc-transport is #![no_std]; building the libraries for bare-metal targets proves nothing
     # reaches for std. Build only: nothing is run on a target.
     runs-on: ubuntu-latest
     strategy:
@@ -42,4 +46,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --workspace --lib --target ${{ matrix.target }}
+      - run: cargo build --workspace --exclude pcsc-transport --lib --target ${{ matrix.target }}

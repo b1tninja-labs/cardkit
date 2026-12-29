@@ -1,0 +1,21 @@
+[package]
+name = "pcsc-transport"
+description = "An apdu-exchange Transmit over PC/SC: list readers, connect to a card, carry one APDU per call"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The Transmit trait and Capabilities this crate implements.
+apdu-exchange = { path = "../apdu-exchange" }
+# The binding to the platform's PC/SC service (WinSCard, the PCSC framework, pcsc-lite). Calling it
+# directly would need `unsafe`, which this workspace forbids.
+pcsc = "2.9.0"
+
+[dev-dependencies]
+apdu-core = { path = "../apdu-core" }
