@@ -29,6 +29,8 @@ the jobs: it confirms the 1.85 `cargo test` and clippy and the two bare-metal li
 
 Notes:
 
+- `ccid-proto` has since become the module `ccid_usb::proto`; the rows and notes here name it as it was run.
+
 - Clippy 0.1.85 with `-D warnings` failed to compile `ccid-proto` (lib and lib test) on two `clippy::precedence`
   findings, `b >> (bit % 8) & 1` and `u8::from(present) | u8::from(changed) << 1` in `src/interrupt.rs`; the stable
   clippy (0.1.99) reported neither. Both expressions are now parenthesised, with the same meaning, and clippy passes on

@@ -1,6 +1,6 @@
 //! Which slots hold a card, kept from the Interrupt-IN messages.
 
-use ccid_proto::{HardwareErrorCode, Interrupt};
+use crate::proto::{HardwareErrorCode, Interrupt};
 
 /// Bytes of a bitmap with one bit for each of the 256 slots a `bSlot` can name.
 const MAP_LEN: usize = 32;

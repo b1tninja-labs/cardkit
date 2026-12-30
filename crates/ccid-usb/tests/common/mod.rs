@@ -178,12 +178,12 @@ pub fn cat(parts: &[&[u8]]) -> Vec<u8> {
     parts.iter().flat_map(|p| p.iter().copied()).collect()
 }
 
-/// The Bulk-OUT message of an `XfrBlock`, built with the `ccid-proto` encoder.
+/// The Bulk-OUT message of an `XfrBlock`, built with the `proto` encoder.
 pub fn xfr(slot: u8, seq: u8, level: u16, data: &[u8]) -> Vec<u8> {
-    encode_command(&ccid_proto::Command {
+    encode_command(&ccid_usb::proto::Command {
         slot,
         seq,
-        body: ccid_proto::CommandBody::XfrBlock {
+        body: ccid_usb::proto::CommandBody::XfrBlock {
             bwi: 0,
             level_parameter: level,
             data,
@@ -191,21 +191,21 @@ pub fn xfr(slot: u8, seq: u8, level: u16, data: &[u8]) -> Vec<u8> {
     })
 }
 
-pub fn encode_command(c: &ccid_proto::Command<'_>) -> Vec<u8> {
+pub fn encode_command(c: &ccid_usb::proto::Command<'_>) -> Vec<u8> {
     let mut v = vec![0u8; 10 + 70_000];
     let n = c.encode_into(&mut v).unwrap();
     v.truncate(n);
     v
 }
 
-/// A `RDR_to_PC_DataBlock` built with the `ccid-proto` encoder.
+/// A `RDR_to_PC_DataBlock` built with the `proto` encoder.
 pub fn data_block(slot: u8, seq: u8, status: u8, error: u8, chain: u8, data: &[u8]) -> Vec<u8> {
-    let r = ccid_proto::Response {
+    let r = ccid_usb::proto::Response {
         slot,
         seq,
-        status: ccid_proto::SlotStatus(status),
-        error: ccid_proto::SlotError(error),
-        body: ccid_proto::ResponseBody::DataBlock {
+        status: ccid_usb::proto::SlotStatus(status),
+        error: ccid_usb::proto::SlotError(error),
+        body: ccid_usb::proto::ResponseBody::DataBlock {
             chain_parameter: chain,
             data,
         },
@@ -216,15 +216,15 @@ pub fn data_block(slot: u8, seq: u8, status: u8, error: u8, chain: u8, data: &[u
     v
 }
 
-/// A `RDR_to_PC_SlotStatus` built with the `ccid-proto` encoder.
+/// A `RDR_to_PC_SlotStatus` built with the `proto` encoder.
 pub fn slot_status(slot: u8, seq: u8, status: u8, error: u8, clock: u8) -> Vec<u8> {
-    let r = ccid_proto::Response {
+    let r = ccid_usb::proto::Response {
         slot,
         seq,
-        status: ccid_proto::SlotStatus(status),
-        error: ccid_proto::SlotError(error),
-        body: ccid_proto::ResponseBody::SlotStatus {
-            clock_status: ccid_proto::ClockStatus::from_u8(clock),
+        status: ccid_usb::proto::SlotStatus(status),
+        error: ccid_usb::proto::SlotError(error),
+        body: ccid_usb::proto::ResponseBody::SlotStatus {
+            clock_status: ccid_usb::proto::ClockStatus::from_u8(clock),
         },
     };
     let mut v = vec![0u8; 10];

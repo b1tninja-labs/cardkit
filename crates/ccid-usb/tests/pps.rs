@@ -8,7 +8,7 @@ mod common;
 
 use apdu_core::{Atr, PpsError};
 use apdu_exchange::pps::PpsFailure;
-use ccid_proto::{Command, CommandBody, ProtocolParameters, T1Parameters};
+use ccid_usb::proto::{Command, CommandBody, ProtocolParameters, T1Parameters};
 use ccid_usb::{AtrParametersError, Error, FiDiChoice, PpsOutcome, Reader, ReaderInfo};
 use common::{
     MockError, Script, Step, blob_features_max, blob_with_class, class_with, data_block,
@@ -33,7 +33,7 @@ fn t1_parameters(findex_dindex: u8) -> ProtocolParameters {
         tcck_st1: 0x10,
         guard_time: 0x00,
         waiting_integers: 0x4D,
-        clock_stop: ccid_proto::ClockStop::NotAllowed,
+        clock_stop: ccid_usb::proto::ClockStop::NotAllowed,
         ifsc: 32,
         nad: 0x00,
     })
@@ -41,12 +41,12 @@ fn t1_parameters(findex_dindex: u8) -> ProtocolParameters {
 
 /// The `SetParameters` message and the reader's `Parameters` answer with the same structure.
 fn set(seq: u8, parameters: ProtocolParameters) -> [Step; 2] {
-    let answer = ccid_proto::Response {
+    let answer = ccid_usb::proto::Response {
         slot: 0,
         seq,
-        status: ccid_proto::SlotStatus(0),
-        error: ccid_proto::SlotError(0),
-        body: ccid_proto::ResponseBody::Parameters {
+        status: ccid_usb::proto::SlotStatus(0),
+        error: ccid_usb::proto::SlotError(0),
+        body: ccid_usb::proto::ResponseBody::Parameters {
             protocol: Some(parameters),
         },
     };

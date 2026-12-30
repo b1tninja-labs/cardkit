@@ -1,6 +1,6 @@
 # cardkit roadmap
 
-Seven crates for the layers under a USB smart-card reader and the two sides of the PIV application, each built from a
+Six crates for the layers under a USB smart-card reader and the two sides of the PIV application, each built from a
 primary source (`docs/design/`), with no dependencies outside the workspace except `pcsckit`, under the optional `pcsc` feature of `apdu-exchange`. The rows for each crate live in that crate's own `ROADMAP.md`, in the same
 `Status | Obligation | Anchor | Test` form; this file holds only what spans crates, so no row is written twice.
 
@@ -10,7 +10,7 @@ Status: `[ok]` the named test exists, passes, and failed when the code it covers
 | Crate | Source | Roadmap | `[ok]` | `[unread]` | `[open]` | Tests |
 |---|---|---|---|---|---|---|
 | `usb-descriptors` | USB 2.0 ch. 9, CCID 1.1 §5.1, ICCD 1.0 | `crates/usb-descriptors/ROADMAP.md` | 73 | 2 | 1 | 124 |
-| `ccid-proto` | USB CCID 1.1 §6 | `crates/ccid-proto/ROADMAP.md` | 83 | 1 | 12 | 97 |
+| `ccid-usb` module `proto` | USB CCID 1.1 §6 | `crates/ccid-usb/roadmap/ccid-proto.md` | 83 | 1 | 12 | 97 |
 | `piv-model` | NIST SP 800-73-5 Parts 1 and 2, SP 800-78-5 | `crates/piv-model/ROADMAP.md` | 70 | 0 | 3 | 124 |
 | `apdu-core` | NIST SP 800-73-5 Part 2 worked examples, CCID 1.1 §7.3; ISO/IEC 7816-4:2005 and 7816-3:2006 (read from a local copy of the text) | `crates/apdu-core/ROADMAP.md` | 147 | 3 | 16 | 285 |
 | `apdu-exchange` | NIST SP 800-73-5 Part 2 §3 and A.3, CCID 1.1 §3.2, §7.3; ISO/IEC 7816-3:2006 and 7816-4:2005 (re-read 2026-12-25 in primarysource; the 2026-12-15 reading was from a copy that was later lost); PC/SC Part 3 and Part 10 | `crates/apdu-exchange/ROADMAP.md` | 206 | 10 | 34 | 444 |

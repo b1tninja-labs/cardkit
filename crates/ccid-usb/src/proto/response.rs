@@ -1,12 +1,12 @@
 //! Bulk-IN messages, `RDR_to_PC_*`.
 
-use crate::command::Command;
-use crate::error::{Error, LengthRule};
-use crate::header::{
+use crate::proto::command::Command;
+use crate::proto::error::{Error, LengthRule};
+use crate::proto::header::{
     Direction, Frame, HEADER_LEN, Header, Limits, Seq, Slot, check_fit, message_type as mt,
 };
-use crate::params::{ProtocolParameters, T0_LEN, T1_LEN};
-use crate::status::{SlotError, SlotStatus};
+use crate::proto::params::{ProtocolParameters, T0_LEN, T1_LEN};
+use crate::proto::status::{SlotError, SlotStatus};
 
 /// `bClockStatus` of `RDR_to_PC_SlotStatus`.
 ///
@@ -125,7 +125,7 @@ impl ResponseBody<'_> {
 ///
 /// Source: CCID 1.1 §6.2. The header is `bMessageType`, `dwLength`, `bSlot`, `bSeq`,
 /// `bStatus`, `bError` and one message specific byte. `bStatus` and `bError` are kept raw;
-/// see [`crate::outcome`].
+/// see [`crate::proto::outcome`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Response<'a> {
     /// `bSlot`, the same as in the command.
@@ -275,7 +275,7 @@ impl<'a> Response<'a> {
     ///
     /// Several Bulk-IN messages (for example a time extension followed by the final answer)
     /// can answer one command, all with the same `bSeq` (CCID 1.1 §3.1.3); this does not tell
-    /// them apart, see [`crate::outcome`].
+    /// them apart, see [`crate::proto::outcome`].
     #[must_use]
     pub fn answers(&self, cmd: &Command<'_>) -> bool {
         self.slot == cmd.slot

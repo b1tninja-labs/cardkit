@@ -4,7 +4,7 @@
 //! value (strict RFU is off, so the bytes themselves may differ in RFU positions); the encoded
 //! length matches `encoded_len`; `bulk_frame_len` agrees with what `parse` accepts.
 
-use ccid_proto::{
+use ccid_usb::proto::{
     Command, Header, Interrupt, Limits, PinOperation, Response, SlotChanges, bulk_frame_len,
     pin_operation,
 };

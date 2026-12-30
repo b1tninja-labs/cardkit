@@ -7,11 +7,11 @@
 //! level engine, so this module plays the card to it: it answers the header with the procedure
 //! byte that asks for the data, sends the assembled TPDU, and feeds the reader's answer back.
 
+use crate::proto::{ErrorKind, IccStatus};
 use apdu_core::Command;
 use apdu_exchange::t0::{Event, Step};
 use apdu_exchange::t0_driver::{DriverError, T0Driver, T0Options};
 use apdu_exchange::{Capabilities, Transmit};
-use ccid_proto::{ErrorKind, IccStatus};
 
 use crate::{ApduLevel, Error, Reader, ReaderInfo, SetupError, UsbBulk};
 

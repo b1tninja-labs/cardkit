@@ -1,7 +1,7 @@
 //! What the configuration descriptor says about a reader.
 
+use crate::proto::HEADER_LEN;
 use apdu_exchange::Capabilities;
-use ccid_proto::HEADER_LEN;
 use usb_descriptors::{
     CcidContext, Configuration, Direction, EndpointDescriptor, ExchangeLevel, Features,
     InterfaceView, Profile, Protocols, SmartCardKind, TransferType, classify,

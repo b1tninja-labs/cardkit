@@ -7,7 +7,7 @@ mod common;
 
 use apdu_core::t1::Params;
 use apdu_exchange::Transmit;
-use ccid_proto::{
+use ccid_usb::proto::{
     Command, CommandBody, ConfirmPin, EntryValidation, ErrorKind, PinBlock, PinFormat,
     PinLengthFormat, PinModify, PinOperation, PinVerify,
 };

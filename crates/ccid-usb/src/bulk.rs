@@ -79,7 +79,7 @@ pub trait UsbControl: UsbBulk {
     /// (`wLength` is 0000h for ABORT, CCID 1.1 §5.3.1).
     ///
     /// The packet is `bmRequestType`, `bRequest`, `wValue`, `wIndex`, `wLength`, the last three
-    /// little endian, exactly as `ccid_proto::abort_request_setup` builds it.
+    /// little endian, exactly as `crate::proto::abort_request_setup` builds it.
     ///
     /// # Errors
     ///

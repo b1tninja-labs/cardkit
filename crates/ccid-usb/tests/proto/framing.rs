@@ -1,6 +1,6 @@
 //! Header, framing, status and control-pipe facts.
 
-use ccid_proto::{
+use ccid_usb::proto::{
     Command, CommandStatus, Error, ErrorKind, HEADER_LEN, Header, IccStatus, Limits, Response,
     SlotError, SlotStatus, abort_request_setup, abort_request_wvalue, bulk_frame_len,
 };
@@ -146,7 +146,7 @@ fn buffer_too_small() {
     let c = Command {
         slot: 0,
         seq: 0,
-        body: ccid_proto::CommandBody::Escape { data: &[1, 2, 3] },
+        body: ccid_usb::proto::CommandBody::Escape { data: &[1, 2, 3] },
     };
     let mut small = [0u8; 12];
     assert_eq!(
@@ -231,7 +231,7 @@ fn abort_control_request() {
 // constructed: bmCommandStatus 3 is RFU; bError is not interpreted as an error code then.
 #[test]
 fn outcome_rfu_command_status() {
-    use ccid_proto::{Outcome, outcome};
+    use ccid_usb::proto::{Outcome, outcome};
     assert_eq!(
         outcome(SlotStatus(0xC0), SlotError(0xFE)),
         Outcome::RfuStatus

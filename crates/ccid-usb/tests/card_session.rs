@@ -18,7 +18,7 @@ use apdu_exchange::t0::{Event, Step, T0Engine, Tpdu};
 use apdu_exchange::t0_card::Transfer;
 use apdu_exchange::t0_driver::T0Options;
 use apdu_exchange::{Buffers, Policy, Transmit, exchange};
-use ccid_proto::{CommandBody, Limits, ProtocolParameters, ResponseBody};
+use ccid_usb::proto::{CommandBody, Limits, ProtocolParameters, ResponseBody};
 use ccid_usb::{FiDiChoice, PpsOutcome, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
 
 /// The mock reader with the card in its slot.
@@ -177,7 +177,7 @@ impl UsbBulk for Device {
     type Error = common::MockError;
 
     fn bulk_out(&mut self, data: &[u8]) -> Result<(), Self::Error> {
-        let message = ccid_proto::Command::parse(data, &Limits::default()).unwrap();
+        let message = ccid_usb::proto::Command::parse(data, &Limits::default()).unwrap();
         let (slot, seq) = (message.slot, message.seq);
         let reply = match message.body {
             CommandBody::IccPowerOn { .. } => {
@@ -215,11 +215,11 @@ impl UsbBulk for Device {
                 };
                 self.protocol = protocol;
                 self.reader_speed = FiDi::from_byte(findex_dindex).unwrap();
-                let response = ccid_proto::Response {
+                let response = ccid_usb::proto::Response {
                     slot,
                     seq,
-                    status: ccid_proto::SlotStatus(0),
-                    error: ccid_proto::SlotError(0),
+                    status: ccid_usb::proto::SlotStatus(0),
+                    error: ccid_usb::proto::SlotError(0),
                     body: ResponseBody::Parameters {
                         protocol: Some(parameters),
                     },
@@ -318,7 +318,7 @@ fn round(mut reader: Reader<'_, Device>, protocol: u8, pps: bool) -> Reader<'_, 
     let before = reader.usb().processed.len();
     let mut buf = [0; MAX_ATR_LEN];
     let atr = reader
-        .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+        .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
         .unwrap();
     if pps {
         let outcome = reader
@@ -398,7 +398,7 @@ fn a_warm_reset_into_specific_mode_changes_speed_without_pps() {
         let mut reader = round(reader, 1 - protocol, false);
         let mut buf = [0; MAX_ATR_LEN];
         let atr = reader
-            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
             .unwrap();
         assert_eq!(
             reader.negotiate_pps(&atr, None, FiDiChoice::Indicated),

@@ -3,12 +3,10 @@
 //! Vectors V11a-V11e of the design document, recomputed. The specification's own examples
 //! (§8.1.1 and §8.2.2) give field values only; the message bytes are constructed.
 
-mod common;
-
-use ccid_proto::{
+use crate::common::{check_command, lim};
+use ccid_usb::proto::{
     Command, CommandBody, Error, PinFormatType, PinOperation, pin_digit_limits, pin_operation,
 };
-use common::{check_command, lim};
 
 fn secure(slot: u8, seq: u8, level: u16, data: &[u8]) -> Command<'_> {
     Command {

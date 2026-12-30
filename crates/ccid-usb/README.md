@@ -13,7 +13,7 @@ nothing here changes.
 
 Path dependencies on cardkit crates only, and nothing else:
 
-- `ccid-proto`: the message codec. Every Bulk-OUT message is built with `Command::encode_into`, every Bulk-IN message
+- [`proto`](PROTO.md): the message codec, a module of this crate. Every Bulk-OUT message is built with `Command::encode_into`, every Bulk-IN message
   parsed with `Response::parse`; the status bytes are read with `outcome`; the ABORT setup packet comes from
   `abort_request_setup`. This crate adds the protocol around the codec (sequence numbers, echo checks, time
   extension, chaining), not another codec.
@@ -90,7 +90,7 @@ through `Error::Transport` unchanged.
 - **Echo check.** Every Bulk-IN message must carry the command's `bSlot` (`SlotMismatch`), `bSeq` (`SeqMismatch`) and
   the response type of CCID 1.1 Table 6.1-1 (`UnexpectedMessage`). The slot is checked first.
 - **Status.** `bmCommandStatus` 0 is the answer; 1 is `CommandFailed { status, error, kind }` with the raw `bError`
-  kept and read through `ccid_proto::ErrorKind`; 3 is `ReservedCommandStatus`; 2 is a time extension.
+  kept and read through `proto::ErrorKind`; 3 is `ReservedCommandStatus`; 2 is a time extension.
 - **Time extension.** Not an error and not an answer: the next Bulk-IN message for the same command is read
   (CCID 1.1 §3.1.3). At most `max_time_extensions` (default 32; this crate's bound) per command, then
   `TimeExtensionLimit`.
@@ -126,7 +126,7 @@ through `Error::Transport` unchanged.
   §6.2.7) while the abort is pending is discarded like any other, not reported.
 
 - **Secure and Mechanical.** `secure(operation, out)` sends the whole `abPINOperationDataStructure` (build it with
-  `ccid_proto::PinOperation::encode_into`) as `abData` of `PC_to_RDR_Secure`, chained like an `XfrBlock` at extended
+  `proto::PinOperation::encode_into`) as `abData` of `PC_to_RDR_Secure`, chained like an `XfrBlock` at extended
   level (CCID 1.1 §6.1.11: 0001h, 0003h, ..., 0002h, and 0010h for a response in several blocks). `bPINSupport` is not
   checked: a reader without a pad answers "Command Not Supported". `mechanical(function)` sends `PC_to_RDR_Mechanical`.
 - **Queued commands.** `submit(slot, apdu)` sends one `XfrBlock` and returns; `poll_response(out)` reads Bulk-IN until
@@ -153,7 +153,7 @@ through `Error::Transport` unchanged.
 6. **Sections.** The brief placed the bulk sequence in "§3", the class requests in "§4" and the exchange levels in
    "§7"; in the corpus text they are §3.1.3, §5.3.1 and §3.2.2 / §5.1 / §7.3, and those are what the doc comments
    cite.
-7. **Slot state is tracked from the Interrupt-IN pipe.** `read_interrupt` returns the parsed `ccid_proto::Interrupt`;
+7. **Slot state is tracked from the Interrupt-IN pipe.** `read_interrupt` returns the parsed `proto::Interrupt`;
    `poll_slots` reads one message and folds it into `Reader::slot_states()`. All slots start empty (CCID 1.1 §6.3.1),
    a `NotifySlotChange` sets each slot to its reported state and lists the slots whose changed bit is set, and a
    `HardwareError` with the overcurrent bit marks its slot until the card changes or `power_on` succeeds (the mark is
@@ -187,7 +187,7 @@ Read: ISO/IEC 7816-3:2006 (§10.3.3, §10.3.4, §12.1.3, §12.2, §12.3) and ISO
 
 CCID 1.1 contains no hex dump of any message, so every byte string in `tests/` is `constructed`: assembled by hand from
 the layout tables of §6.1 and §6.2 and labelled so in a comment. Many are written twice, once as a literal string and
-once with the `ccid-proto` encoder, so a wrong offset shared by encoder and implementation cannot hide. The
+once with the `proto` encoder, so a wrong offset shared by encoder and implementation cannot hide. The
 descriptor vectors are copies of `crates/usb-descriptors/tests/common` (constructed; the vendor and product IDs are
 placeholders). Nothing here comes from a real reader.
 

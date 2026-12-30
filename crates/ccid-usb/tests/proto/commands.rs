@@ -5,13 +5,11 @@
 //! from the specification (cited); "constructed" means the values are invented. The byte
 //! assembly is constructed in both cases, and every `dwLength` was recomputed from the tables.
 
-mod common;
-
-use ccid_proto::{
+use crate::common::{check_command, lim};
+use ccid_usb::proto::{
     ClockCommand, ClockStop, Command, CommandBody, Error, LengthRule, MechanicalFunction,
     PowerSelect, ProtocolParameters, T0ApduChanges, T0Parameters, T1Parameters, message_type,
 };
-use common::{check_command, lim};
 
 fn cmd(slot: u8, seq: u8, body: CommandBody<'_>) -> Command<'_> {
     Command { slot, seq, body }

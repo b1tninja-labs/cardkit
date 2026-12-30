@@ -10,10 +10,10 @@
 //! answers between a control pipe ABORT and its `PC_to_RDR_Abort` (§5.3.1), and the minimum
 //! time a slot stays unpowered (§6.1.1), which needs a clock.
 
-use crate::command::{Command, CommandBody, PowerSelect};
-use crate::header::Seq;
-use crate::response::Response;
-use crate::status::{CommandStatus, ErrorKind, IccStatus, SlotError};
+use crate::proto::command::{Command, CommandBody, PowerSelect};
+use crate::proto::header::Seq;
+use crate::proto::response::Response;
+use crate::proto::status::{CommandStatus, ErrorKind, IccStatus, SlotError};
 
 /// A rule that a command breaks in the present state of its slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

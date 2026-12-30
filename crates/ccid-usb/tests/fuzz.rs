@@ -12,7 +12,7 @@ mod common;
 
 use apdu_core::Atr;
 use apdu_exchange::Transmit;
-use ccid_proto::{
+use ccid_usb::proto::{
     ClockCommand, Command, Header, Limits, MechanicalFunction, PowerSelect, ProtocolParameters,
     T0ApduChanges,
 };
@@ -358,13 +358,14 @@ fn hostile_replies_never_panic_overrun_or_leak_a_busy_slot() {
                     if let Ok(Some(p)) = p {
                         let _ = r.set_parameters(p);
                     }
-                    let _ = r.set_parameters(ProtocolParameters::T0(ccid_proto::T0Parameters {
-                        findex_dindex: 0x11,
-                        tcck_st0: 0,
-                        guard_time: 0,
-                        waiting_integer: 10,
-                        clock_stop: ccid_proto::ClockStop::NotAllowed,
-                    }));
+                    let _ =
+                        r.set_parameters(ProtocolParameters::T0(ccid_usb::proto::T0Parameters {
+                            findex_dindex: 0x11,
+                            tcck_st0: 0,
+                            guard_time: 0,
+                            waiting_integer: 10,
+                            clock_stop: ccid_usb::proto::ClockStop::NotAllowed,
+                        }));
                     None
                 }
                 _ => r.transmit(&input[..input.len().min(5)], &mut out).ok(),

@@ -1,9 +1,7 @@
 //! Interrupt-IN vectors, CCID 1.1 §6.3. These messages have no header and no `dwLength`.
 
-mod common;
-
-use ccid_proto::{Error, HardwareErrorCode, Interrupt, SlotChanges};
-use common::check_interrupt;
+use crate::common::check_interrupt;
+use ccid_usb::proto::{Error, HardwareErrorCode, Interrupt, SlotChanges};
 
 // V20a, constructed from the bit layout of CCID 1.1 §6.3.1: slot 0 present and changed
 // (bits 0 and 1 = 03h), slot 1 changed only, i.e. removed (bit 3 = 08h), slot 2 present with

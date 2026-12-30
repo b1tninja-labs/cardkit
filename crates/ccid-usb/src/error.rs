@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use ccid_proto::{ErrorKind, ProtocolParameters, SlotError, SlotStatus};
+use crate::proto::{ErrorKind, ProtocolParameters, SlotError, SlotStatus};
 use usb_descriptors::{CcidViolation, ExchangeLevel, SmartCardKind};
 
 /// Why a configuration descriptor does not describe a reader this crate can drive.
@@ -133,11 +133,11 @@ pub enum Error<E> {
         /// Bytes that arrived.
         have: usize,
     },
-    /// The Bulk-IN message is not a well formed CCID message (a `ccid-proto` parse error other
+    /// The Bulk-IN message is not a well formed CCID message (a [`crate::proto`] parse error other
     /// than truncation). CCID 1.1 §6.2.
-    Frame(ccid_proto::Error),
-    /// A command could not be encoded (a `ccid-proto` encode error).
-    Encode(ccid_proto::Error),
+    Frame(crate::proto::Error),
+    /// A command could not be encoded (a [`crate::proto`] encode error).
+    Encode(crate::proto::Error),
     /// The scratch buffer is too small for the message that has to go through it.
     BufferTooSmall {
         /// Bytes the message needs.

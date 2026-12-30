@@ -1,13 +1,13 @@
 //! The commands, byte for byte, against a scripted pipe. Every message is `constructed` (CCID 1.1
 //! has no hex dumps): the literal strings were assembled from the layout tables of §6.1 and §6.2,
-//! the rest is built with the `ccid-proto` encoder so that a wrong offset shared by both sides
+//! the rest is built with the `proto` encoder so that a wrong offset shared by both sides
 //! cannot hide behind the encoder alone.
 
 mod common;
 
 use apdu_core::Command as Apdu;
 use apdu_exchange::{Buffers, Policy, Transmit, exchange};
-use ccid_proto::{
+use ccid_usb::proto::{
     ClockCommand, ClockStatus, ClockStop, ErrorKind, IccStatus, Interrupt, PowerSelect,
     ProtocolParameters, SlotError, SlotStatus, T0ApduChanges, T0Parameters, T1Parameters,
 };
@@ -661,7 +661,9 @@ fn a_message_longer_than_its_dwlength_is_a_frame_error() {
     );
     assert_eq!(
         r.slot_status(),
-        Err(Error::Frame(ccid_proto::Error::TrailingBytes { extra: 1 }))
+        Err(Error::Frame(ccid_usb::proto::Error::TrailingBytes {
+            extra: 1
+        }))
     );
 }
 
@@ -1880,7 +1882,7 @@ fn a_notification_shorter_than_the_slot_count_needs_is_refused_and_changes_nothi
     assert!(r.slot_states().present(4));
     assert!(matches!(
         r.poll_slots(),
-        Err(Error::Frame(ccid_proto::Error::Truncated {
+        Err(Error::Frame(ccid_usb::proto::Error::Truncated {
             needed: 3,
             have: 2
         }))
@@ -1934,7 +1936,7 @@ fn an_overcurrent_error_marks_the_slot_until_its_card_changes() {
         Ok(Some(SlotEvent::HardwareError {
             slot: 1,
             seq: 7,
-            code: ccid_proto::HardwareErrorCode(0x01),
+            code: ccid_usb::proto::HardwareErrorCode(0x01),
         }))
     );
     assert!(r.slot_states().overcurrent(1) && !r.slot_states().overcurrent(0));

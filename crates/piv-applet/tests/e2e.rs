@@ -29,7 +29,7 @@ use apdu_exchange::t0_driver::T0Options;
 use apdu_exchange::{
     Buffers, Capabilities, LogicalChannels, Oversize, Policy, Transmit, exchange, exchange_tracked,
 };
-use ccid_proto::ProtocolParameters;
+use ccid_usb::proto::ProtocolParameters;
 use ccid_usb::{FiDiChoice, PpsOutcome, Reader, ReaderInfo, T0Reader, T1Reader, UsbBulk};
 use piv_applet::{CHANNEL_CAPABILITY_BITS, KeyBackend, KeyError, PivApplet};
 use piv_model::{
@@ -490,9 +490,9 @@ impl UsbBulk for Bench<'_> {
     type Error = ccid_common::MockError;
 
     fn bulk_out(&mut self, data: &[u8]) -> Result<(), Self::Error> {
-        use ccid_proto::{CommandBody, Limits, ResponseBody};
+        use ccid_usb::proto::{CommandBody, Limits, ResponseBody};
 
-        let message = ccid_proto::Command::parse(data, &Limits::default()).unwrap();
+        let message = ccid_usb::proto::Command::parse(data, &Limits::default()).unwrap();
         let (slot, seq) = (message.slot, message.seq);
         let reply = match message.body {
             CommandBody::IccPowerOn { .. } => {
@@ -514,11 +514,11 @@ impl UsbBulk for Bench<'_> {
                         ProtocolParameters::T1(_) => 1,
                     };
                 }
-                let response = ccid_proto::Response {
+                let response = ccid_usb::proto::Response {
                     slot,
                     seq,
-                    status: ccid_proto::SlotStatus(0),
-                    error: ccid_proto::SlotError(0),
+                    status: ccid_usb::proto::SlotStatus(0),
+                    error: ccid_usb::proto::SlotError(0),
                     body: ResponseBody::Parameters {
                         protocol: Some(parameters),
                     },
@@ -1130,7 +1130,7 @@ fn channels_over_a_t1_and_a_t0_reader() {
         let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
         let mut buf = [0; 33];
         let parsed = reader
-            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
             .unwrap();
         reader
             .set_parameters_from_atr(&parsed, FiDiChoice::Default)
@@ -1168,7 +1168,7 @@ fn a_warm_reset_closes_the_channels_over_a_t1_and_a_t0_reader() {
         let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
         let mut buf = [0; 33];
         let parsed = reader
-            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
             .unwrap();
         reader
             .set_parameters_from_atr(&parsed, FiDiChoice::Default)
@@ -1190,7 +1190,7 @@ fn a_warm_reset_closes_the_channels_over_a_t1_and_a_t0_reader() {
 
         let mut buf = [0; 33];
         reader
-            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
             .unwrap();
         let bench = reader.into_usb();
         assert_eq!(card_line(&bench).resets.last(), Some(&ResetKind::Warm));
@@ -1245,7 +1245,7 @@ fn apdu_level_flow<'a>(
     let mut reader = Reader::new(bench, info(features), &mut scratch);
     let mut atr = [0; 33];
     reader
-        .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut atr)
+        .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut atr)
         .unwrap();
     whole_flow(&mut reader, values);
     reader.into_usb()
@@ -1291,7 +1291,7 @@ fn t1_flow<'a>(
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
     let mut buf = [0; 33];
     let parsed = reader
-        .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+        .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
         .unwrap();
     reader
         .set_parameters_from_atr(&parsed, FiDiChoice::Default)
@@ -1367,7 +1367,7 @@ fn t0_flow<'a>(values: &'a Values, objects: &'a [(DataObject, &'a [u8])], null: 
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
     let mut buf = [0; 33];
     let atr = reader
-        .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+        .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
         .unwrap();
     reader
         .set_parameters_from_atr(&atr, FiDiChoice::Default)
@@ -1423,7 +1423,7 @@ fn extended_commands_reach_the_applet_over_a_t0_reader_by_envelope() {
     let mut reader = Reader::new(bench, info(TPDU), &mut scratch);
     let mut buf = [0; 33];
     let atr = reader
-        .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+        .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
         .unwrap();
     reader
         .set_parameters_from_atr(&atr, FiDiChoice::Default)
@@ -1543,7 +1543,7 @@ fn a_reader_without_its_own_pps_negotiates_with_the_card_and_completes_the_flow(
         let mut reader = Reader::new(bench, info(TPDU_HOST_PPS), &mut scratch);
         let mut buf = [0; MAX_ATR_LEN];
         let seen = reader
-            .power_on_atr(ccid_proto::PowerSelect::Automatic, &mut buf)
+            .power_on_atr(ccid_usb::proto::PowerSelect::Automatic, &mut buf)
             .unwrap();
         let outcome = reader
             .negotiate_pps(&seen, Some(protocol), FiDiChoice::Indicated)

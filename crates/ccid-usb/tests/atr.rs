@@ -7,7 +7,7 @@
 mod common;
 
 use apdu_core::AtrError;
-use ccid_proto::{ErrorKind, PowerSelect};
+use ccid_usb::proto::{ErrorKind, PowerSelect};
 use ccid_usb::{Error, Reader};
 use common::{Script, Step, blob, data_block, h};
 

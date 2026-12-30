@@ -1,6 +1,6 @@
 //! The optional INS check of `abPINApdu`, CCID 1.1 §6.1.11.7. Every message is constructed.
 
-use ccid_proto::{PinApduError, PinOperation, check_pin_apdu_ins};
+use ccid_usb::proto::{PinApduError, PinOperation, check_pin_apdu_ins};
 
 #[test]
 fn only_ins_20h_and_24h_pass() {

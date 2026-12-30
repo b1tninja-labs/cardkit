@@ -1,7 +1,7 @@
 //! Interrupt-IN messages. They have no 10 byte header and no `dwLength`.
 
-use crate::error::Error;
-use crate::header::message_type as mt;
+use crate::proto::error::Error;
+use crate::proto::header::message_type as mt;
 
 /// `bHardwareErrorCode` of `RDR_to_PC_HardwareError`.
 ///
@@ -156,7 +156,7 @@ impl<'a> Interrupt<'a> {
                     code: HardwareErrorCode(buf[3]),
                 })
             }
-            other => match crate::header::direction(other) {
+            other => match crate::proto::header::direction(other) {
                 Some(_) => Err(Error::WrongDirection(other)),
                 None => Err(Error::UnknownMessageType(other)),
             },

@@ -1,7 +1,7 @@
 //! Helpers shared by the integration tests. Public API only.
 #![allow(dead_code)]
 
-use ccid_proto::{Command, Error, Interrupt, Limits, Response};
+use ccid_usb::proto::{Command, Error, Interrupt, Limits, Response};
 
 pub fn lim() -> Limits {
     Limits::default()

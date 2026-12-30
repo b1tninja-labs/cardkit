@@ -11,7 +11,7 @@
 mod common;
 
 use apdu_core::{Atr, FiDiError};
-use ccid_proto::{
+use ccid_usb::proto::{
     ClockStop, ErrorKind, ProtocolParameters, SlotError, SlotStatus, T0Parameters, T1Parameters,
 };
 use ccid_usb::{

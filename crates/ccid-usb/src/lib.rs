@@ -9,6 +9,7 @@
 //!
 //! # Layout
 //!
+//! * [`proto`] is the message codec: it builds every Bulk-OUT message and parses what comes back.
 //! * [`UsbBulk`] is the pipe (plus the optional [`UsbInterrupt`], [`UsbControl`] and
 //!   [`UsbControlIn`]).
 //! * [`ReaderInfo`] reads the configuration descriptor: the CCID interface, its endpoints, the
@@ -45,6 +46,7 @@ mod iccd;
 mod iccd_control;
 mod info;
 mod pps;
+pub mod proto;
 mod queue;
 mod reader;
 mod slots;
