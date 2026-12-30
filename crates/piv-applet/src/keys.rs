@@ -186,6 +186,7 @@ impl<B: KeyBackend, S: ObjectStore> PivApplet<'_, B, S> {
         let incorrect_p1_p2 = StatusWord(PivStatus::INCORRECT_P1_P2.0);
         let not_built = StatusWord(PivStatus::FUNCTION_NOT_SUPPORTED.0);
         let incorrect_data = StatusWord(PivStatus::INCORRECT_COMMAND_DATA.0);
+        // SP 800-85A-4 AS05.36: an invalid algorithm reference (P1) or key reference (P2) is `6A 86`.
         let (Some(algorithm), Some(key)) = (AlgorithmId::from_byte(cmd.p1), KeyRef::new(cmd.p2))
         else {
             return refuse(incorrect_p1_p2, out);

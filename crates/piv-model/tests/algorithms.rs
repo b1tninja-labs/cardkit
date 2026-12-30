@@ -31,7 +31,8 @@ fn algorithm_bytes_match_table_9_and_reserved_values_are_rejected() {
     }
 }
 
-/// Vector 13: 65 and 97 are from the standard (Part 2 §3.3.2, Table 13); the RSA modulus lengths are
+/// Vector 13: 65 and 97 are from the standard (Part 2 §3.3.2, Table 13); 48 is the byte length of a 384-bit
+/// field element (SP 800-56A Rev. 3 Appendix C.2; SP 800-186 §G.1.3); the RSA modulus lengths are
 /// constructed (bits / 8).
 #[test]
 fn point_lengths_and_modulus_lengths() {
@@ -61,7 +62,7 @@ fn families_key_bits_and_deprecation() {
     );
     assert_eq!(AlgorithmId::CipherSuite2.key_bits(), None);
     assert_eq!(AlgorithmId::Aes192Ecb.key_bits(), Some(192));
-    // Constructed, not printed: Table 9 gives no size for "3 Key Triple DES"; three 64-bit keys are 192 bits.
+    // SP 800-67r2 (withdrawn) §2, §3.1: three keys of 64 bits each. Table 9 of SP 800-78-5 prints no size.
     assert_eq!(AlgorithmId::TripleDesEcb00.key_bits(), Some(192));
     assert_eq!(AlgorithmId::TripleDesEcb03.key_bits(), Some(192));
     assert_eq!(AlgorithmId::EccP256.key_bits(), Some(256));

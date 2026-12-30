@@ -120,8 +120,8 @@ impl AlgorithmId {
     /// The key size in bits: the RSA modulus size, the AES key size, the ECC curve size, and 192 for
     /// three-key Triple DES. `None` for the two cipher suites.
     ///
-    /// SP 800-78-5 §6.2, Table 9. The Triple DES figure is derived ("3 Key" is three 64-bit keys,
-    /// 192 bits of key material); the table does not print a size for it.
+    /// SP 800-78-5 §6.2, Table 9, which prints no size for "3 Key Triple DES". SP 800-67r2 (withdrawn) §3.1
+    /// gives three keys and §2 makes each 64 bits, 8 of them parity: 192 bits, 168 of them key bits.
     #[must_use]
     pub const fn key_bits(self) -> Option<u16> {
         match self {
@@ -165,7 +165,8 @@ impl AlgorithmId {
     /// The length of one ECC coordinate: 32 bytes for P-256, 48 for P-384.
     ///
     /// SP 800-73-5 Part 2 Appendix A.5.2.1.1 ("The length of each coordinate (X and Y) is 32 bytes",
-    /// P-256); the P-384 figure follows from the 97-byte point (1 + 2 * 48).
+    /// P-256). For P-384: Part 2 §4.1.6 converts coordinates as SP 800-56A Rev. 3 Appendix C.2 does, to the
+    /// byte length of the field size, and the P-384 prime has 384 bits (SP 800-186 §G.1.3).
     #[must_use]
     pub const fn ec_coordinate_len(self) -> Option<usize> {
         match self {
