@@ -842,7 +842,9 @@ values are the 93-byte total plus the inserted or minus the removed bytes (93+5,
 - **A4. Scoping of class-specific type codes.** The sources say class descriptors use the standard header and must
   follow the standard descriptor they extend, and (USB32 lines 19398-19402) that standard type values "shall not be
   redefined ... in any USB class specification". They do not say in so many words that 0x21 means different things in
-  different classes; that is inferred from HID and CCID both using 0x21.
+  different classes; that is inferred from HID and CCID both using 0x21. Later read: USB Common Class
+  Specification 1.0 §3.11 does say the class or vendor definition gives the low five bits their meaning (and that the
+  host ignores bit 7).
 - **A5. CCID APDU rule vs ICCD.** CCID says APDU level requires 0x02 and (0x40 or 0x80); the ICCD descriptor declares an
   APDU level with low word 0x0840 (0x40 + 0x0800, no 0x02). The two documents disagree if the ICCD descriptor is
   validated as CCID, so classification must precede validation.

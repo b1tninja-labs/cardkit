@@ -99,7 +99,7 @@ impl<'a> ConfigurationHeader<'a> {
     /// True for `OTHER_SPEED_CONFIGURATION` (type 7). USB 2.0 §9.6.4.
     #[must_use]
     pub fn is_other_speed(&self) -> bool {
-        self.0[1] == DescriptorType::OTHER_SPEED_CONFIGURATION.0
+        DescriptorType::from_received(self.0[1]) == DescriptorType::OTHER_SPEED_CONFIGURATION
     }
 
     accessors! {

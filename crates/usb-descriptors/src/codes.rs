@@ -27,6 +27,12 @@ impl DescriptorType {
     /// Table 5.1-1. The same value is HID's class descriptor type, so it is only meaningful
     /// inside an interface of class [`class::SMART_CARD`].
     pub const SMART_CARD: Self = Self(0x21);
+
+    /// The type a received `bDescriptorType` byte names. Bit 7 is reserved and the host ignores
+    /// it, USB Common Class Specification 1.0 §3.11.
+    pub(crate) const fn from_received(byte: u8) -> Self {
+        Self(byte & 0x7F)
+    }
 }
 
 /// Class codes used by this crate.
