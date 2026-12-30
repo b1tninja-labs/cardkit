@@ -512,6 +512,32 @@ fn n_numep_mismatch_is_an_issue_not_an_error() {
 }
 
 #[test]
+fn bit_7_of_a_received_descriptor_type_is_ignored() {
+    // constructed: the blob with bit 7 set in every `bDescriptorType` (Common Class 1.0 §3.11).
+    let mut b = blob();
+    for offset in [0, 9, 18, 72, 79, 86] {
+        b[offset + 1] |= 0x80;
+    }
+    let c = Configuration::parse(&b).unwrap();
+    let d: Vec<_> = c.descriptors().map(Result::unwrap).collect();
+    assert!(matches!(d[0], Descriptor::Interface(_)));
+    assert!(matches!(d[1], Descriptor::SmartCard(_)));
+    assert!(d[2..].iter().all(|x| matches!(x, Descriptor::Endpoint(_))));
+    let first = c.raw_descriptors().next().unwrap().unwrap();
+    assert_eq!(first.descriptor_type, DescriptorType::CONFIGURATION);
+    assert_eq!(first.bytes[1], 0x82);
+
+    let mut other_speed = blob();
+    other_speed[1] = 0x87;
+    assert!(
+        Configuration::parse(&other_speed)
+            .unwrap()
+            .header()
+            .is_other_speed()
+    );
+}
+
+#[test]
 fn n_hid_class_keeps_type_0x21_out_of_the_ccid_parser() {
     let mut b = blob();
     b[14] = 0x03; // bInterfaceClass = HID

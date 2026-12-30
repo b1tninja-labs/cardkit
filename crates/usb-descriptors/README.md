@@ -38,6 +38,7 @@ fn first_reader(blob: &[u8]) -> Option<u32> {
   advance), below the defined size is an error, above it is tolerated and the surplus ignored.
 - `wTotalLength` counts the configuration descriptor's own bytes. Bytes after it are exposed
   through `Configuration::trailing`, never parsed.
+- Bit 7 of `bDescriptorType` is ignored on input (Common Class 1.0 section 3.11).
 - Descriptor type 0x21 is a `CcidDescriptor` only inside an interface of class 0Bh; anywhere
   else it is `Descriptor::Other` (HID uses the same value).
 - `CcidDescriptor::parse` never judges values. `validate` reports the `dwFeatures` rules and
@@ -133,3 +134,6 @@ the ICCD checks recorded first; 6 onwards were made on 2026-12-15 against the fi
 | 41 | `src/build.rs` | `build_vec` does not truncate to the written length (run with `--features alloc`) | `build_vec_returns_exactly_the_bytes_the_slice_builder_writes`, `build_vec_with_nothing_pushed_is_the_header` |
 | 42 | `src/build.rs` | string encoded per `char` as one unit, not UTF-16 | `a_string_is_written_as_length_type_three_and_little_endian_units_without_a_terminator`, `the_limit_counts_units_not_characters` and 1 more |
 | 43 | `src/iccd.rs` | ICCD `bLength` compared with itself instead of 36h | `iccd_fixes_b_length_at_36h` |
+| 44 | `src/codes.rs` | bit 7 of a received type byte not masked | `bit_7_of_a_received_descriptor_type_is_ignored` |
+| 45 | `src/config.rs` | `is_other_speed` compares the raw type byte | `bit_7_of_a_received_descriptor_type_is_ignored` |
+| 46 | `src/config.rs` | type 0x21 typed whatever the interface class | `n_hid_class_keeps_type_0x21_out_of_the_ccid_parser`, `a_class_descriptor_after_a_malformed_interface_is_not_typed_by_the_one_before` |
