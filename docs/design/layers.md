@@ -6,7 +6,7 @@ lines of those pdftotext -layout files (not PDF pages). Code: A = crates/piv-car
 
 This note is kept as written. The crate map has since moved on: ISO/IEC 7816-3 and 7816-4 have been read, `piv-data` was
 built as `piv-model`, `piv-applet` (the card side) was added, `iccd-proto` became modules of `ccid-usb`, and `ccid-usb` also
-drives TPDU-level readers (`T0Reader`, `T1Reader`). `pcsc-transport` is not written. For the current state read the
+drives TPDU-level readers (`T0Reader`, `T1Reader`). The PC/SC transport became the `pcsc` feature of `apdu-exchange` on 2026-12-29. For the current state read the
 roadmaps and the root README.
 
 ## 1. Requirement vs code
@@ -51,7 +51,7 @@ Other findings
 | `ccid-proto` | CCID 1.1 messages (PC_to_RDR_*, RDR_to_PC_*), bSlot/bSeq, status/error registers (6.2.6), functional descriptor decode (5.1, dwFeatures, exchange level), interrupt-IN messages | host USB stack, APDU semantics (payload is opaque), PIV | CCID Rev 1.1 5.1 (C 796-1030), 6.1-6.3 (C 1306-3300) | nothing (takes descriptor bytes) |
 | `iccd-proto` (optional) | ICCD 1.0 control-transfer variants A/B (bInterfaceProtocol 01h/02h; CCID is 00h, C 760-775) | CCID bulk messages | ICCD 1.0, I 315-422 | nothing |
 | `ccid-usb` | Direct-USB transport: open interface, bulk pump, time extension, extended-APDU chunking; implements `Transmit` | PIV | CCID 3.1, 6.1.4, 6.2.1 | ccid-proto, usb-descriptors, apdu-exchange, a `UsbBulk` trait (nusb/rusb adapter behind a feature) |
-| `pcsc-transport` | `Transmit` over the `pcsc` crate (list, connect, transmit) | CCID, usb-descriptors | PC/SC Workgroup (unavailable) | apdu-exchange, pcsc |
+| `pcsc-transport` | `Transmit` over PC/SC (list, connect, transmit) | CCID, usb-descriptors | PC/SC Workgroup (unavailable) | apdu-exchange, pcsckit |
 
 Direction: app -> piv-card -> {apdu-exchange -> apdu-core, piv-data}; app -> one of {pcsc-transport, ccid-usb}; both transports -> apdu-exchange. ccid-proto and usb-descriptors are leaves. PC/SC and direct CCID are interchangeable only behind `Transmit`. Level rule: ccid-usb accepts only APDU-level readers (dwFeatures 00020000h / 00040000h) at first and refuses TPDU/character-level ones, since those need a T=0/T=1 engine from ISO 7816-3 (unavailable); this keeps an unverifiable crate off the map.
 
@@ -79,4 +79,4 @@ ROADMAP marking: add a status `[unread]` beside `[ok]`/`[open]`. Meaning: the na
 Not a crate. N3 section 2 (297-312): Part 3 is optional and NPIVP conformance testing for it is discontinued; the API is C-style call/return with caller buffers (PIV_INSUFFICIENT_BUFFER, N3 587, 737, 832, 957) and opaque handles, which Rust replaces with slices and Result. Use it for: (a) naming of piv-card's public surface: pivConnect, pivDisconnect, pivSelectCardApplication, pivEstablishSecureMessaging, pivLogIntoCardApplication, pivLogoutOfCardApplication, pivGetData, pivPutData, pivCrypt, pivGenerateKeyPair, pivMiddlewareVersion (Table 1, N3 336-358); (b) an error taxonomy (PIV_SECURITY_CONDITIONS_NOT_SATISFIED, PIV_DATA_OBJECT_NOT_FOUND, PIV_AUTHENTICATION_FAILURE, PIV_INVALID_KEYREF_OR_ALGORITHM, PIV_CARD_READER_ERROR, PIV_SM_FAILED; N3 662-737, 818-832) that piv-card maps from status words; (c) evidence that the transport is pluggable: the connection description (7F21, tag 81 = PC/SC reader name, 85 = PKCS#11, 86 = CryptoAPI; N3 456-470), which supports the `Transmit` trait. Do not implement the version strings. Part 3 gives no status-word to return-code table, so that mapping is the project's own decision and should be labelled so.
 
 ## Not verified
-ISO 7816-3/-4 and PC/SC were not available. The `pcsc` crate and the piv-card tests were not read or run; no cargo command was run. USB 2.0 chapter 9 line ranges were not checked. CCID and NIST text are layout extractions whose tables interleave columns, so field values were read from description text, not checked against the PDFs. Status tables in Part 2 (SELECT, GET DATA, GA) were read from garbled extraction; cell-to-row pairing was inferred.
+ISO 7816-3/-4 and PC/SC were not available. The piv-card tests were not read or run; no cargo command was run. USB 2.0 chapter 9 line ranges were not checked. CCID and NIST text are layout extractions whose tables interleave columns, so field values were read from description text, not checked against the PDFs. Status tables in Part 2 (SELECT, GET DATA, GA) were read from garbled extraction; cell-to-row pairing was inferred.

@@ -4,21 +4,21 @@
 
 This matrix is rebuilt from the `Status | Obligation | Anchor | Test` tables of `ROADMAP.md` and the module fragments under `crates/*/roadmap/`. Nothing in it is written by hand: each cell is copied from a ROADMAP row, and the only computed things are the counts and the split of an Anchor cell into a document and clauses. A row that cites two clauses appears under both. Status words are the ROADMAP's: `[ok]` the named test exists, passes, and failed when the code was deliberately broken; `[unread]` the test passes but the anchor could not be read cleanly; `[open]` not done.
 
-Rows read: 1031. Placed under a clause: 933. Not placed (listed under Unanchored): 98.
+Rows read: 1038. Placed under a clause: 940. Not placed (listed under Unanchored): 98.
 
 ## Summary by module
 
 | Module | `[ok]` | `[unread]` | `[open]` | Rows | Test names cited | Rows with a clause | Unanchored |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | apdu-core | 144 | 2 | 15 | 161 | 267 | 153 | 8 |
-| apdu-exchange | 199 | 12 | 31 | 242 | 411 | 223 | 19 |
+| apdu-exchange | 204 | 12 | 34 | 250 | 417 | 230 | 20 |
 | ccid-proto | 83 | 1 | 12 | 96 | 89 | 88 | 8 |
 | ccid-usb | 148 | 14 | 11 | 173 | 256 | 158 | 15 |
 | piv-applet | 122 | 0 | 79 | 201 | 257 | 178 | 23 |
 | piv-model | 69 | 1 | 3 | 73 | 92 | 67 | 6 |
 | usb-descriptors | 70 | 4 | 1 | 75 | 116 | 61 | 14 |
-| (across the modules) | 5 | 1 | 4 | 10 | 3 | 5 | 5 |
-| **Total** | 840 | 35 | 156 | 1031 | 1491 | 933 | 98 |
+| (across the modules) | 5 | 1 | 3 | 9 | 3 | 5 | 4 |
+| **Total** | 845 | 35 | 158 | 1038 | 1497 | 940 | 98 |
 
 `Test names cited` counts the distinct test names that appear in the Test cells of the module's rows. It is not a count of tests in the code: a test no row names is not counted, and a name in a Test cell that no longer exists in the code is.
 
@@ -29,7 +29,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | Module | `[ok]` stated / rows | `[unread]` stated / rows | `[open]` stated / rows | Tests stated / names cited |
 |---|---:|---:|---:|---:|
 | apdu-core | 144 / 144 | 2 / 2 | 15 / 15 | 284 / 267 **differs** |
-| apdu-exchange | 199 / 199 | 12 / 12 | 31 / 31 | 433 / 411 **differs** |
+| apdu-exchange | 204 / 204 | 12 / 12 | 34 / 34 | 439 / 417 **differs** |
 | ccid-proto | 83 / 83 | 1 / 1 | 12 / 12 | 97 / 89 **differs** |
 | ccid-usb | 148 / 148 | 14 / 14 | 11 / 11 | 266 / 256 **differs** |
 | piv-applet | 122 / 122 | 0 / 0 | 79 / 79 | 257 / 257 |
@@ -46,6 +46,7 @@ The root ROADMAP keeps its own per-module counts by hand. Where they differ from
 | ISO/IEC 13239:2002 | 4 | 2 | 1 | 1 | 0 |
 | ISO/IEC 7816-3:2006 | 82 | 285 | 239 | 20 | 26 |
 | ISO/IEC 7816-4:2005 | 68 | 204 | 157 | 3 | 44 |
+| PC/SC | 4 | 7 | 5 | 0 | 2 |
 | SP 800-73-5 Part 1 | 37 | 57 | 48 | 0 | 9 |
 | SP 800-73-5 Part 2 | 70 | 193 | 137 | 1 | 55 |
 | SP 800-78-5 | 11 | 12 | 7 | 1 | 4 |
@@ -1416,6 +1417,18 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | Table 89 | The initial access data (§8.1.2): length 1 is READ BINARY `00B0 0000` with the byte as Le; length 2 with bit 8 set is READ BINARY `00B0`, P1 = the first byte, P2 `00`, Le the second byte; with bit 8 clear READ RECORD(S) `00B2 01`, P2 = identifier in bits 8 to 4 and `110`, Le the second byte; bits 7 and 6 other than `00` reserved; five or more bytes are the command APDU; a Le byte `00` is read as 256 as in any short Le field | apdu-core | `[ok]` | fcp_initial::length_one_is_read_binary_with_the_byte_as_le; fcp_initial::length_two_with_bit_8_set_is_read_binary_by_short_ef; fcp_initial::length_two_with_bit_8_clear_is_read_record_by_short_ef [M114]; fcp_initial::reserved_first_bytes_and_undefined_lengths_are_refused [M115, M116]; fcp_initial::five_bytes_or_more_are_the_command_apdu [M116] |
 | Table 91 | An application template (tag `61`) holds one and only one application identifier (tag `4F`, 1 to 16 bytes, here and as a bare object; counted at its top level, so an AID inside a nested `61` is not its own) and optionally the objects of Table 91: label `50`, file reference `51`, command APDU `52` (several, in order), `53`/`73` discretionary, URL `5F50`; EF.DIR is a set of templates and bare `4F` objects in any order, padding skipped, and a template that does not read is an error item that does not stop the next entry | apdu-core | `[ok]` | ef_dir::a_template_has_one_and_only_one_application_identifier [M137]; ef_dir::an_application_identifier_has_one_to_sixteen_bytes [M154, M155, M156]; ef_dir::an_aid_inside_a_nested_template_is_not_the_templates_aid; ef_dir::ef_dir_is_templates_and_bare_aids_in_any_order [M147]; ef_dir::commands_to_perform_come_in_the_order_presented |
 
+### PC/SC
+
+| Clause | What the code does | Module | Status | Test |
+|---|---|---|---|---|
+| §2.2 | A reader with no keypad answers `None`, and nothing is sent to the card | apdu-exchange | `[ok]` | pcsc_card::a_reader_without_a_keypad_says_so (failed with `SCARD_E_UNSUPPORTED_FEATURE` until that status meant no feature) |
+| §3.1.2 | Card tests against a physical reader and `WinSCard`; on Windows only the missing-reader test has run | apdu-exchange | `[open]` | none |
+| §3.1.2.1.2 | A `61xx` reaches the host, and an object longer than one response is reassembled by `exchange` | apdu-exchange | `[ok]` | pcsc_card::a_long_object_is_reassembled [broke: the response one byte short; failed] |
+| §3.1.2.1.2 | A case 4 command under T=0: a reader subsystem is not required to accept one, and it is sent as given | apdu-exchange | `[open]` | none |
+| §3.2.5.2 | One `transmit` carries one command and returns the whole response of the card, data and status word | apdu-exchange | `[ok]` | pcsc_card::a_piv_card_is_selected_and_read_through_a_transaction [broke: the response one byte short; failed] |
+| §3.2.5.2 | A transaction keeps a second connection waiting until it is dropped | apdu-exchange | `[ok]` | pcsc_card::a_transaction_keeps_another_connection_waiting [broke: no transaction taken; failed] |
+| §3.2.5.2 | `disconnect(LeaveCard)` keeps a verified PIN; dropping the connection resets the card | apdu-exchange | `[ok]` | pcsc_card::leaving_the_card_keeps_the_pin_and_dropping_resets_it [broke: disconnect always reset; failed] |
+
 ### SP 800-73-5 Part 1
 
 | Clause | What the code does | Module | Status | Test |
@@ -1983,7 +1996,6 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | (across the modules) | `[ok]` | The crates build and their tests pass on Rust 1.85.0, the declared MSRV | `docs/msrv.md` | `cargo +1.85.0 test` passes for the whole workspace (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success). Clippy on 1.85.0 is a separate row in `crates/ccid-proto/ROADMAP.md`, now passing after two parenthesisations | refers to the repository's own notes |
 | (across the modules) | `[open]` | The crates are checked against bytes from a real reader and a real card trace | none | partly: `crates/ccid-usb/tests/captured.rs` and `crates/piv-model/tests/captured.rs` replay bytes from one reader and one card (descriptors, slot changes, failed power-ons, ATR against the parameters set, SELECT); every other byte string is constructed from the field tables, and of GET DATA only the CHUID (its GUID zeroed) and an empty certificate object are replayed, and no response chaining or T=1 block has been captured | no anchor |
 | (across the modules) | `[open]` | The source tables were read from a rendered page | none | none: the layout extraction shifts cells between rows, so each crate re-derived its tables from `pdftotext -raw`, which comes from the same text layer as the layout text; no page image was viewed | no anchor |
-| (across the modules) | `[open]` | `pcsc-transport`: a crate holding the PC/SC `Transmit` that now lives inside `piv-card` | `docs/design/layers.md` | not extracted; the PC/SC behaviour has no source in the corpus | refers to the repository's own notes |
 | (across the modules) | `[open]` | `piv-card` moves onto these crates and drops its own copies of the AID, object IDs and status words | `docs/design/layers.md` | not started; `piv-card` is a separate prototype outside this repository | refers to the repository's own notes |
 | apdu-core | `[ok]` | Le of 0 or above the form's maximum is `LeOutOfRange`, distinct from `DataTooLong` and `BufferTooSmall` | design: layers.md §2 (`apdu-core` row) | command_forms::le_out_of_range_is_its_own_error | refers to the repository's own notes |
 | apdu-core | `[ok]` | A buffer that is too small is `BufferTooSmall { needed, available }` and nothing is written; bytes past the returned length are untouched | design: layers.md §2 | command_forms::buffer_too_small_reports_the_need_and_writes_nothing; command_forms::a_longer_buffer_is_left_untouched_past_the_length_returned | refers to the repository's own notes |
@@ -2008,10 +2020,11 @@ Grouped by standard document, then clause. The clause cell shows what follows th
 | apdu-exchange | `[ok]` | Arbitrary events, characters and buffer sizes: no panic, and no length reported past its buffer | none | fuzz::t0_card_survives_arbitrary_events_and_buffers [M429] | no anchor |
 | apdu-exchange | `[ok]` | Arbitrary events with whole and damaged ENVELOPE strings: no panic, no length past its buffer, and strings do get through | none | fuzz::t0_card_survives_arbitrary_events_and_buffers [M500, M501, M510, M521] | no anchor |
 | apdu-exchange | `[open]` | Checked against no real interface device: the other side in every test is this crate | none | none | no anchor |
-| apdu-exchange | `[open]` | No `Transmit` has run over a real device: `ccid-usb` implements it over a caller-supplied `UsbBulk` pipe, for which no backend exists, and `pcsc-transport` is not written, so every transport in the tests is a scripted mock | design: layers.md §2 | none | refers to the repository's own notes |
+| apdu-exchange | `[open]` | No `Transmit` has run over a real device: `ccid-usb` implements it over a caller-supplied `UsbBulk` pipe, for which no backend exists, and the `pcsc` feature has run only against a virtual reader, so every transport in the default tests is a scripted mock | design: layers.md §2 | none | refers to the repository's own notes |
 | apdu-exchange | `[open]` | No trace from a real reader: every vector is constructed or taken from the standard's worked examples, whose elided bytes are filled with constructed ones | none | none: no device trace in the corpus | no anchor |
 | apdu-exchange | `[ok]` | The crate builds and its tests pass on Rust 1.85.0 (the declared MSRV) | `docs/msrv.md` | `cargo +1.85.0 test -p apdu-exchange` passes (run by hand on 2026-11-13; the `msrv` job of GitHub Actions run 43543617695 on `main`, 2026-11-14, ran `cargo test` on 1.85 for the workspace and concluded success) | refers to the repository's own notes |
-| apdu-exchange | `[ok]` | The crate is `#![no_std]` and builds for bare-metal targets: the `no_std` job of `.github/workflows/ci.yml` runs `cargo build --workspace --lib` for `thumbv7em-none-eabi` and `thumbv6m-none-eabi`, which includes this crate | `docs/layout.md` | `cargo build -p apdu-exchange --lib --target thumbv6m-none-eabi` and `--target thumbv7em-none-eabi` pass (run by hand on 2026-12-23); no mutation, a build check | refers to the repository's own notes |
+| apdu-exchange | `[ok]` | The crate is `#![no_std]` and builds for bare-metal targets: the `no_std` job of `.github/workflows/ci.yml` runs `cargo build --lib` for `thumbv7em-none-eabi` and `thumbv6m-none-eabi`, which includes this crate | `docs/layout.md` | `cargo build -p apdu-exchange --lib --target thumbv6m-none-eabi` and `--target thumbv7em-none-eabi` pass (run by hand on 2026-12-23); no mutation, a build check | refers to the repository's own notes |
+| apdu-exchange | `[open]` | CI runs the card tests; it only builds them, as no card program is in the repository | none | none | no anchor |
 | ccid-proto | `[ok]` | Surplus bytes are `TrailingBytes` | design §8 | common::check_command [M12] | refers to the repository's own notes |
 | ccid-proto | `[ok]` | Encoders report `BufferTooSmall` and never write past the length they return | design §8 | framing::buffer_too_small [B18] | refers to the repository's own notes |
 | ccid-proto | `[open]` | A20: the design document has no ambiguity numbered A20 (A19 is followed by A21); nothing to implement or test | design §9 | none | refers to the repository's own notes |

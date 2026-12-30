@@ -5,17 +5,33 @@ on:
   pull_request:
 permissions:
   contents: read
+# cardkit depends on its sibling pcsckit by path (../pcsckit), so every job checks both out side by side.
+# pcsckit is pinned to one commit in each job; move all four together.
+defaults:
+  run:
+    working-directory: cardkit
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: cardkit
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja-labs/pcsckit
+          ref: b5244ecefd1f871f5fb9beb146538342d4a8501c
+          path: pcsckit
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # The pcsc feature links the system's PC/SC library.
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
+      - run: cargo clippy -p apdu-exchange --features pcsc --all-targets -- -D warnings
+      - run: cargo test -p apdu-exchange --features pcsc
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
@@ -24,15 +40,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: cardkit
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja-labs/pcsckit
+          ref: b5244ecefd1f871f5fb9beb146538342d4a8501c
+          path: pcsckit
       - uses: dtolnay/rust-toolchain@1.85
         with:
           components: clippy
       # `+1.85` is its own toolchain beside the 1.85.x the action installs, so it needs clippy added.
       - run: rustup component add clippy --toolchain 1.85
       - run: cargo +1.85 test
+      # The pcsc feature links the system's PC/SC library.
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
+      - run: cargo +1.85 test -p apdu-exchange --features pcsc
       - run: cargo +1.85 clippy --all-targets -- -D warnings
   no_std:
-    # Every crate is #![no_std]; building the libraries for bare-metal targets proves nothing
+    # Every default crate is #![no_std]; building the libraries for bare-metal targets proves nothing
     # reaches for std. Build only: nothing is run on a target.
     runs-on: ubuntu-latest
     strategy:
@@ -40,6 +66,30 @@ jobs:
         target: [thumbv7em-none-eabi, thumbv6m-none-eabi]
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: cardkit
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja-labs/pcsckit
+          ref: b5244ecefd1f871f5fb9beb146538342d4a8501c
+          path: pcsckit
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --workspace --lib --target ${{ matrix.target }}
+      - run: cargo build --lib --target ${{ matrix.target }}
+  windows:
+    # The pcsc feature reaches a different system library on Windows.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: cardkit
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja-labs/pcsckit
+          ref: b5244ecefd1f871f5fb9beb146538342d4a8501c
+          path: pcsckit
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy -p apdu-exchange --features pcsc --all-targets -- -D warnings
+      - run: cargo test -p apdu-exchange --features pcsc

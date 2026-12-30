@@ -16,6 +16,14 @@ Run these from this directory; all four must pass before a change is done.
 `docs/matrix.md` is generated from the ROADMAP tables: after changing a ROADMAP row run `python tools/matrix.py`,
 and `python tools/matrix.py --check` exits 1 when the file is stale. Standard library only; do not edit the matrix by hand.
 
+The `pcsc` feature of `apdu-exchange` is built on [pcsckit](https://github.com/b1tninja-labs/pcsckit), a path
+dependency on a checkout beside this one (`../pcsckit`), which must be there even with the feature off.
+A git worktree under `.claude/worktrees` needs its own `pcsckit` beside it (a junction or link to the checkout). It does the I/O
+and holds the `unsafe` code. A change to the feature also needs these (Linux needs `libpcsclite-dev`):
+
+    cargo clippy -p apdu-exchange --features pcsc --all-targets -- -D warnings
+    cargo test -p apdu-exchange --features pcsc
+
 While another crate is mid-edit, scope a run with `-p <crate>`.
 
 ## Invariants

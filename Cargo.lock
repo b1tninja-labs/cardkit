@@ -11,6 +11,7 @@ name = "apdu-exchange"
 version = "0.1.0"
 dependencies = [
  "apdu-core",
+ "pcsckit",
 ]
 
 [[package]]
@@ -26,6 +27,17 @@ dependencies = [
  "ccid-proto",
  "usb-descriptors",
 ]
+
+[[package]]
+name = "pcsckit"
+version = "0.1.0"
+dependencies = [
+ "pcsckit-sys",
+]
+
+[[package]]
+name = "pcsckit-sys"
+version = "0.1.0"
 
 [[package]]
 name = "piv-applet"

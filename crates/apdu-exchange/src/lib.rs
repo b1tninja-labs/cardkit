@@ -1,4 +1,5 @@
-//! Transport-neutral APDU exchange: no I/O, no allocation, `unsafe` forbidden.
+//! Transport-neutral APDU exchange: no I/O and no allocation unless the `pcsc` feature is on; `unsafe`
+//! forbidden.
 //!
 //! Sources, cited in every item's documentation:
 //!
@@ -94,6 +95,12 @@ pub mod t1;
 pub mod t1_card;
 pub mod timing;
 mod transmit;
+
+/// The system PC/SC service as a transport.
+#[cfg(feature = "pcsc")]
+pub mod pcsc;
+#[cfg(feature = "pcsc")]
+extern crate std;
 
 pub use capabilities::Capabilities;
 pub use channels::{ChannelNotOpen, LogicalChannels, OpenRefused, exchange_tracked};
