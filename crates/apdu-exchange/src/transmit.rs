@@ -9,8 +9,8 @@ use crate::Capabilities;
 /// look at the status word. [`exchange`](crate::exchange) does that.
 ///
 /// Source: CCID 1.1 §6.1.4 and §7.3 (one `PC_to_RDR_XfrBlock` carries one command APDU and the
-/// matching `RDR_to_PC_DataBlock` one response APDU at the APDU levels); PC/SC (not in corpus)
-/// for `SCardTransmit`, which has the same shape.
+/// matching `RDR_to_PC_DataBlock` one response APDU at the APDU levels); PC/SC Part 3 §4.3.2.1
+/// (the reader handler's exchange takes one command and returns the reply with `SW1-SW2`).
 pub trait Transmit {
     /// The transport's own error. [`exchange`](crate::exchange) returns it unchanged inside
     /// [`Error::Transport`](crate::Error::Transport).

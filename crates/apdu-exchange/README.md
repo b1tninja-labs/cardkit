@@ -100,8 +100,8 @@ assert_eq!(reply.data, [1, 2]);
 - **Who resolves `61xx` and `6Cxx`.** The notes say the exchange layer "must be level-aware or idempotent". It is
   both: `reader_resolves` says what the transport knows, and the host loop does nothing on a status that is not
   `61xx`/`6Cxx`, so a reader that already resolved it looks like `9000` and costs nothing. The default is
-  host-resolves (`false`). A PC/SC transport cannot know the level (PC/SC does not expose it; `PC/SC (not in
-  corpus)`, `[unread]`) and leaves it `false`.
+  host-resolves (`false`). A PC/SC transport cannot know the level (the PC/SC capability lists have no
+  such item, PC/SC Part 3 §3.1.1.2 and Part 10 §2.6.14) and leaves it `false`.
 - **GET RESPONSE class.** The notes do not say. SP 800-73-5 Part 2 shows `00 C0 ...` in every example, including
   Table 25 and §4.2.6, where the command it follows has CLA `0C` (secure messaging). The default
   (`GetResponseCla::FollowCommand`) sends the CLA of the command unchanged, which is the rule of ISO/IEC
@@ -178,7 +178,7 @@ assert_eq!(reply.data, [1, 2]);
 
 SP 800-73-5 Part 2 and CCID 1.1 were read, and ISO/IEC 7816-4:2005 and ISO/IEC 7816-3:2006 from a
 local copy of the ISO text (7816-4 has later editions; which is current is not recorded). The PC/SC specification
-was not available: the one rule that needs it is anchored `PC/SC (not in corpus)` and is `[unread]` in the roadmap.
+was read on 2026-12-29 through the `primarysource` `pcsc` collection.
 Rows read against ISO that could not be promoted say why. The rows on chaining, `6Cxx`, GET RESPONSE and ENVELOPE
 were re-read on 2026-12-15 through the `primarysource` ISO collection (7816-4:2005 §5.1, §5.1.1, §5.1.1.1, §5.1.3,
 §7.6.1, §7.6.2, §8.1.1.2.7; 7816-3:2006 §12.2.1 to §12.2.8). Table 82 (ENVELOPE) is extracted with its labels shifted
@@ -819,6 +819,8 @@ repository and compared with `diff`.
 |---|---|---|
 | M804 | an R(N(R) = N(S)) from the card does not count toward the limit of three (`self.failures += 1` removed in `on_r`) | `t1_engine::the_third_r_n_r_equal_to_our_ns_in_a_row_makes_s_resynch_request` |
 | M805 | a WTX multiplier of `00` is raised to 1 in the S(WTX) answer (`inf[0]` to `inf[0].max(1)`) | `t1_engine::a_wtx_multiplier_of_00_is_answered_with_00_and_a_wait_of_zero` |
+| M849 | a PC/SC connection says the reader resolves (`src/pcsc.rs` `CAPABILITIES` to `with_reader_resolves(true)`) | `traffic::a_pcsc_connection_leaves_61xx_and_6cxx_to_the_host` |
+| M850 | the card side takes a GET RESPONSE only for all it holds (`serve` in `src/t0_card.rs`, `n > left` to `n != left`) | `t0_card::case_2_with_more_than_ne_bytes_sends_ne_and_61xx` and others |
 
 ## The `pcsc` feature
 

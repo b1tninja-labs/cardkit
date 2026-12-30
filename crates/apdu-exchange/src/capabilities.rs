@@ -35,7 +35,7 @@ pub struct Capabilities {
     /// such a case: it may resolve them (CCID 1.1 §7.3, T=0 case 4) but passes a T=1 card's `61xx` on
     /// (ISO/IEC 7816-3:2006 §12.3.5). Leaving this false costs nothing when the reader already resolved
     /// the status, because the host then sees `9000` and sends nothing more. The same holds through PC/SC,
-    /// which does not expose the level to the application (PC/SC, not in corpus).
+    /// whose capability list has no exchange level (PC/SC Part 3 §3.1.1.2, Part 10 §2.6.14).
     pub reader_resolves: bool,
 }
 

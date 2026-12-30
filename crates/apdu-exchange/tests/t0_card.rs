@@ -296,6 +296,18 @@ fn case_2_with_more_than_ne_bytes_sends_ne_and_61xx() {
         rig.fetch(get_response(0x00, 12)),
         outgoing(0xC0, &data[8..], 0x9000)
     );
+    // ISO/IEC 7816-3:2006 Table 14, '61XY', case 2: the card is ready for P3 = min(Nx, Ne), here min(12, 8).
+    let mut rig = Rig::new();
+    rig.header([0x00, 0xB0, 0x00, 0x00, 8], Transfer::Outgoing);
+    rig.respond(&data, 0x9000);
+    assert_eq!(
+        rig.fetch(get_response(0x00, 8)),
+        outgoing(0xC0, &data[8..16], 0x6104)
+    );
+    assert_eq!(
+        rig.fetch(get_response(0x00, 4)),
+        outgoing(0xC0, &data[16..], 0x9000)
+    );
 }
 
 #[test]
