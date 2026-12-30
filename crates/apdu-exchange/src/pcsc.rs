@@ -33,7 +33,9 @@ use crate::{Capabilities, Transmit};
 /// Source: PC/SC Part 3 §3.1.2.1.2: a reader subsystem is only required to process the ACK
 /// procedure byte and returns the card's other response bytes to the application, so a `61xx` or
 /// `6Cxx` can arrive here. One already resolved arrives as `9000`, and nothing more is sent.
-/// Extended length is off because PC/SC does not say whether the reader and card take it.
+/// Extended length is off: under T=0 only short Lc and Le are supported (§4.3.2.1). PC/SC Part 10 §2.6.14
+/// lets a reader state the largest APDU data it and its driver take, which says nothing of the card and
+/// is not read here.
 pub const CAPABILITIES: Capabilities = Capabilities::SHORT_APDU;
 
 impl Transmit for Card {
