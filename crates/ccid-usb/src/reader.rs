@@ -1271,8 +1271,8 @@ impl<U: UsbControlIn> Reader<'_, U> {
     /// `wValue` 0000h, `wIndex` the interface). Nothing is sent when the descriptor says 00h
     /// (the request need not be supported), when `out` has fewer entries than the descriptor
     /// announces, or when the scratch buffer cannot hold the data stage. Elements are decoded
-    /// little endian (USB 2.0 §8.1; CCID 1.1 names no order for these arrays). A reader that
-    /// sends fewer elements than announced yields fewer entries; that tolerance is this crate's.
+    /// little endian (CCID 1.1 §1.3). A reader that sends fewer elements than announced yields
+    /// fewer entries; that tolerance is this crate's.
     ///
     /// # Errors
     ///

@@ -1096,6 +1096,25 @@ fn a_host_resolving_transport_that_already_got_9000_sends_no_get_response() {
     assert_eq!(run(&mut m, &cmd, &D, 300).unwrap(), (a, 0x9000));
 }
 
+#[cfg(feature = "pcsc")]
+#[test]
+fn a_pcsc_connection_leaves_61xx_and_6cxx_to_the_host() {
+    // constructed. PC/SC Part 3 §3.1.2.1.2: a reader subsystem need only process the ACK procedure byte and
+    // returns the card's other response bytes to the application. §4.3.2.1: T=0 takes short Lc and Le only.
+    use apdu_exchange::pcsc::CAPABILITIES;
+    const { assert!(!CAPABILITIES.extended) };
+    let mut m = Mock::new(
+        CAPABILITIES,
+        vec![
+            (h("00 CA 01 02 00"), ok(h("6C 02"))),
+            (h("00 CA 01 02 02"), ok(h("AA 61 01"))),
+            (h("00 C0 00 00 01"), ok(h("BB 90 00"))),
+        ],
+    );
+    let cmd = Command::new(0x00, 0xCA, 0x01, 0x02).with_le(256);
+    assert_eq!(run(&mut m, &cmd, &D, 16).unwrap(), (h("AA BB"), 0x9000));
+}
+
 #[test]
 fn the_default_capabilities_leave_resolution_to_the_host() {
     assert!(!Capabilities::default().reader_resolves);

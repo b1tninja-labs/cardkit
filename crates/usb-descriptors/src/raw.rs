@@ -9,7 +9,9 @@ use crate::{DescriptorType, Error, Kind, TotalLengthProblem};
 pub struct RawDescriptor<'a> {
     /// Offset of the first byte from the start of the slice that was walked.
     pub offset: usize,
-    /// The `bDescriptorType` byte.
+    /// The `bDescriptorType` byte with bit 7 cleared: the bit is reserved and "the host ignores
+    /// the setting of this bit", USB Common Class Specification 1.0 §3.11. `bytes[1]` keeps the
+    /// byte as received.
     pub descriptor_type: DescriptorType,
     /// The whole descriptor, header included.
     pub bytes: &'a [u8],
@@ -127,7 +129,7 @@ impl<'a> Iterator for RawDescriptors<'a> {
         let (bytes, rest) = self.rest.split_at(len);
         let item = RawDescriptor {
             offset: self.offset,
-            descriptor_type: DescriptorType(bytes[1]),
+            descriptor_type: DescriptorType::from_received(bytes[1]),
             bytes,
         };
         self.rest = rest;

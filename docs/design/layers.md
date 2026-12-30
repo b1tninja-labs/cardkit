@@ -51,7 +51,7 @@ Other findings
 | `ccid-proto` | CCID 1.1 messages (PC_to_RDR_*, RDR_to_PC_*), bSlot/bSeq, status/error registers (6.2.6), functional descriptor decode (5.1, dwFeatures, exchange level), interrupt-IN messages | host USB stack, APDU semantics (payload is opaque), PIV | CCID Rev 1.1 5.1 (C 796-1030), 6.1-6.3 (C 1306-3300) | nothing (takes descriptor bytes) |
 | `iccd-proto` (optional) | ICCD 1.0 control-transfer variants A/B (bInterfaceProtocol 01h/02h; CCID is 00h, C 760-775) | CCID bulk messages | ICCD 1.0, I 315-422 | nothing |
 | `ccid-usb` | Direct-USB transport: open interface, bulk pump, time extension, extended-APDU chunking; implements `Transmit` | PIV | CCID 3.1, 6.1.4, 6.2.1 | ccid-proto, usb-descriptors, apdu-exchange, a `UsbBulk` trait (nusb/rusb adapter behind a feature) |
-| `pcsc-transport` | `Transmit` over PC/SC (list, connect, transmit) | CCID, usb-descriptors | PC/SC Workgroup (unavailable) | apdu-exchange, pcsckit |
+| `pcsc-transport` | `Transmit` over PC/SC (list, connect, transmit) | CCID, usb-descriptors | PC/SC Workgroup; built as the `pcsc` feature of apdu-exchange (2026-12-29) | apdu-exchange, pcsckit |
 
 Direction: app -> piv-card -> {apdu-exchange -> apdu-core, piv-data}; app -> one of {pcsc-transport, ccid-usb}; both transports -> apdu-exchange. ccid-proto and usb-descriptors are leaves. PC/SC and direct CCID are interchangeable only behind `Transmit`. Level rule: ccid-usb accepts only APDU-level readers (dwFeatures 00020000h / 00040000h) at first and refuses TPDU/character-level ones, since those need a T=0/T=1 engine from ISO 7816-3 (unavailable); this keeps an unverifiable crate off the map.
 
