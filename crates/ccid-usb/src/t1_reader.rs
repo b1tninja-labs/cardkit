@@ -1,9 +1,9 @@
 //! A TPDU level reader with a T=1 card: the T=1 engine over `PC_to_RDR_XfrBlock`.
 
+use crate::proto::{ErrorKind, IccStatus, PinOperation};
 use apdu_core::t1::{Block, Edc, Params, Pcb, SKind};
 use apdu_exchange::t1::{Event, Step, T1Engine, T1Error};
 use apdu_exchange::{Capabilities, Transmit};
-use ccid_proto::{ErrorKind, IccStatus, PinOperation};
 
 use crate::{ApduLevel, Error, Reader, ReaderInfo, SetupError, UsbBulk};
 
@@ -299,7 +299,7 @@ impl<U: UsbBulk> T1Reader<'_, U> {
     /// response APDU is copied into `response` and its length returned.
     ///
     /// `operation` is [`PinOperation::Verify`], or [`PinOperation::Modify`] whose
-    /// [`tail_layout`](ccid_proto::PinModify::tail_layout) can be read (`bNumberMessage` 1 to 3).
+    /// [`tail_layout`](crate::proto::PinModify::tail_layout) can be read (`bNumberMessage` 1 to 3).
     /// Its `bTeoPrologue` is replaced: the reader builds the I-block and computes its EDC, and
     /// the prologue (NAD, PCB, LEN) is this session's (CCID 1.1 §6.1.11.2, §6.1.11.7). `LEN` and
     /// the chaining follow the length of `abPINApdu`, the template the PIN is put into.

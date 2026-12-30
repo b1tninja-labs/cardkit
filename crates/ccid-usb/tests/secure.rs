@@ -1,13 +1,13 @@
 //! `PC_to_RDR_Secure` (CCID 1.1 §6.1.11) and `PC_to_RDR_Mechanical` (§6.1.12) against the scripted
 //! pipe. Every byte string is `constructed`: the standard has no hex dump of either message. The
 //! literal strings were assembled from the layout tables of §6.1.11, §6.1.11.1, §6.1.11.2 and
-//! §6.1.12; the PIN structure is also built with the `ccid-proto` encoder and compared, so a wrong
+//! §6.1.12; the PIN structure is also built with the `proto` encoder and compared, so a wrong
 //! offset shared by encoder and reader cannot hide. The values of the format fields are NOT
 //! interpreted by this crate and are arbitrary here.
 
 mod common;
 
-use ccid_proto::{
+use ccid_usb::proto::{
     Command, CommandBody, EntryValidation, ErrorKind, IccStatus, MechanicalFunction, PinBlock,
     PinFormat, PinLengthFormat, PinModify, PinOperation, PinVerify,
 };
@@ -208,7 +208,7 @@ fn a_modification_structure_larger_than_one_message_is_chained_at_extended_level
         insertion_offset_old: 0,
         insertion_offset_new: 8,
         pin_max_extra_digit: [0x08, 0x04],
-        confirm: ccid_proto::ConfirmPin(0x01),
+        confirm: ccid_usb::proto::ConfirmPin(0x01),
         entry_validation: EntryValidation(0x02),
         number_message: 0,
         lang_id: 0x0409,

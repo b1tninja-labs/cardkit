@@ -1,6 +1,6 @@
 //! The T=0 and T=1 protocol data structures of `SetParameters` and `RDR_to_PC_Parameters`.
 
-use crate::error::{Error, LengthRule};
+use crate::proto::error::{Error, LengthRule};
 
 /// `bClockStop`: ICC clock stop support, 00h..=03h.
 ///

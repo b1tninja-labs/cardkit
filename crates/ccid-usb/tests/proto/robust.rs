@@ -7,7 +7,7 @@
 // Narrowing a generated number to an index or a byte is the point of a generator.
 #![allow(clippy::cast_possible_truncation)]
 
-use ccid_proto::{
+use ccid_usb::proto::{
     Command, CommandBody, Limits, PinOperation, PowerSelect, Response, ResponseBody, SlotChanges,
     SlotError, SlotState, SlotStatus, bulk_frame_len,
 };

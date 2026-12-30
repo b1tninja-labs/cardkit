@@ -1,4 +1,6 @@
-# ccid-proto
+# `ccid_usb::proto`
+
+The CCID message codec. It was the crate `ccid-proto` until 2026-12-30; the mutation record below was made then.
 
 A codec for the messages of the USB *Smart Card CCID Specification* Rev 1.1 (22 April 2005), cited in the
 documentation as `CCID 1.1 §x.y`. No I/O, no dependencies, no allocation, `unsafe` forbidden by the workspace
@@ -9,10 +11,10 @@ lint table.
 - All 21 messages: 14 Bulk-OUT (`Command`), 5 Bulk-IN (`Response`), 2 Interrupt-IN (`Interrupt`).
 - `SlotStatus` and `SlotError` are newtypes over the raw `bStatus` and `bError` bytes, so every byte round
   trips; `outcome` and `ErrorKind` give the typed reading.
-- Source of truth: `docs/design/ccid-proto.md`. The status of every obligation is in `ROADMAP.md`.
+- Source of truth: `docs/design/ccid-proto.md`. The status of every obligation is in `roadmap/ccid-proto.md`.
 
 ```rust
-use ccid_proto::{Command, CommandBody, Limits, PowerSelect};
+use ccid_usb::proto::{Command, CommandBody, Limits, PowerSelect};
 
 let cmd = Command { slot: 1, seq: 5, body: CommandBody::IccPowerOn { power_select: PowerSelect::V3_0 } };
 let mut buf = [0u8; 10];
@@ -66,7 +68,7 @@ Not in scope (and not tested): the zero length packet after a Bulk-IN transfer t
 
 ## Mutation record ("a test that cannot fail is not a test")
 
-Each row is a deliberate one-line break of the implementation, run with `cargo test -p ccid-proto`, followed by
+Each row is a deliberate one-line break of the implementation, run with `cargo test -p ccid-usb --test proto`, followed by
 a revert. All 118 broke at least one test; the full lists of failing tests were checked by script. Selected rows:
 
 | Id | Break | Failed |

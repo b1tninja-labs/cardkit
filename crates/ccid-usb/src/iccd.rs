@@ -4,8 +4,8 @@
 //! (ICCD 1.0 §6.1, Table 6.1-1), with the same chaining values at extended APDU level (§6.1.1.3),
 //! so this is a narrow face over [`Reader`].
 
+use crate::proto::{Interrupt, PowerSelect, message_type};
 use apdu_exchange::{Capabilities, Transmit};
-use ccid_proto::{Interrupt, PowerSelect, message_type};
 
 use crate::{Error, Reader, ReaderInfo, SlotReport, UsbBulk, UsbInterrupt};
 
@@ -23,13 +23,13 @@ pub struct IccdPresence {
 /// Reads the one slot of an ICCD out of an Interrupt-IN message. ICCD 1.0 §6.3.1 defines
 /// `NotifySlotChange` only, so CCID's `HardwareError` is an unknown message here. The bits above
 /// the two, which the device shall set to zero, are ignored.
-pub(crate) fn presence(message: &Interrupt<'_>) -> Result<IccdPresence, ccid_proto::Error> {
+pub(crate) fn presence(message: &Interrupt<'_>) -> Result<IccdPresence, crate::proto::Error> {
     match message {
         Interrupt::NotifySlotChange(state) => Ok(IccdPresence {
             present: state.present(0),
             changed: state.changed(0),
         }),
-        Interrupt::HardwareError { .. } => Err(ccid_proto::Error::UnknownMessageType(
+        Interrupt::HardwareError { .. } => Err(crate::proto::Error::UnknownMessageType(
             message_type::RDR_TO_PC_HARDWARE_ERROR,
         )),
     }

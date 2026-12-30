@@ -3,9 +3,9 @@
 //! [`Reader::set_parameters_from_atr`] is for when no PPS was agreed; after one it must not be
 //! called.
 
+use crate::proto::{ErrorKind, IccStatus, ProtocolParameters};
 use apdu_core::{Atr, FiDi, Pps, PpsError};
 use apdu_exchange::pps::{PpsEvent, PpsExchange, PpsFailure, PpsStep};
-use ccid_proto::{ErrorKind, IccStatus, ProtocolParameters};
 
 use crate::speed::{default_findex_dindex, non_default_ta1, usable_findex_dindex};
 use crate::{

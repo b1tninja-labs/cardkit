@@ -2,14 +2,12 @@
 //! (the specification has no hex dump); each vector says whether its values come from the
 //! specification or are constructed.
 
-mod common;
-
-use ccid_proto::{
+use crate::common::{check_response, lim};
+use ccid_usb::proto::{
     ClockStatus, ClockStop, Command, CommandBody, CommandStatus, Error, ErrorKind, IccStatus,
     LengthRule, Outcome, PowerSelect, ProtocolParameters, Response, ResponseBody, SlotError,
     SlotStatus, T0Parameters, T1Parameters, outcome,
 };
-use common::{check_response, lim};
 
 fn rsp(slot: u8, seq: u8, status: u8, error: u8, body: ResponseBody<'_>) -> Response<'_> {
     Response {
@@ -85,7 +83,7 @@ fn data_block_slot_does_not_exist() {
     assert_eq!(
         outcome(r.status, r.error),
         Outcome::Failed(ErrorKind::BadParameterIndex(
-            ccid_proto::SLOT_DOES_NOT_EXIST_INDEX
+            ccid_usb::proto::SLOT_DOES_NOT_EXIST_INDEX
         ))
     );
 }

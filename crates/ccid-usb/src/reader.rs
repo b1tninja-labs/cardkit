@@ -1,12 +1,12 @@
 //! The reader: sequence numbers, the command and response loop, `Transmit`.
 
-use apdu_core::Atr;
-use apdu_exchange::{Capabilities, Transmit};
-use ccid_proto::{
+use crate::proto::{
     ClockCommand, ClockStatus, Command, CommandBody, HEADER_LEN, IccStatus, Interrupt, Limits,
     MechanicalFunction, Outcome, PowerSelect, ProtocolParameters, Response, ResponseBody,
     SlotChanges, T0ApduChanges, abort_request_setup, outcome,
 };
+use apdu_core::Atr;
+use apdu_exchange::{Capabilities, Transmit};
 
 use crate::queue::InFlight;
 use crate::speed::{default_findex_dindex, non_default_ta1, usable_findex_dindex};
@@ -318,7 +318,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
 
     /// `PC_to_RDR_Secure`: the reader collects the PIN from its own pad and the answer is the
     /// card's response, copied into `out`; returns its length. `operation` is the whole
-    /// `abPINOperationDataStructure` (build it with `ccid_proto::PinOperation::encode_into`). At
+    /// `abPINOperationDataStructure` (build it with `crate::proto::PinOperation::encode_into`). At
     /// extended APDU level a structure larger than one message goes out in several `Secure`
     /// messages with `wLevelParameter` 0001h, 0003h, ..., 0002h and a response in several
     /// `DataBlock`s is joined, as for [`Transmit::transmit`]; below it the structure must fit one
@@ -547,7 +547,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         })?;
         // the response parser guarantees the type, so the rate is there
         reply.rate.ok_or(Error::UnexpectedMessage {
-            expected: ccid_proto::message_type::RDR_TO_PC_DATA_RATE_AND_CLOCK_FREQUENCY,
+            expected: crate::proto::message_type::RDR_TO_PC_DATA_RATE_AND_CLOCK_FREQUENCY,
             got: 0,
         })
     }
@@ -626,7 +626,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
     fn send(&mut self, cmd: &Command<'_>) -> Result<(), Error<U::Error>> {
         let capacity = self.scratch.len();
         let n = cmd.encode_into(self.scratch).map_err(|e| match e {
-            ccid_proto::Error::BufferTooSmall { needed } => {
+            crate::proto::Error::BufferTooSmall { needed } => {
                 Error::BufferTooSmall { needed, capacity }
             }
             other => Error::Encode(other),
@@ -659,7 +659,7 @@ impl<'b, U: UsbBulk> Reader<'b, U> {
         loop {
             let n = self.read_message()?;
             let response = Response::parse(&self.scratch[..n], &limits).map_err(|e| match e {
-                ccid_proto::Error::Truncated { needed, have } => {
+                crate::proto::Error::Truncated { needed, have } => {
                     Error::Interrupted { needed, have }
                 }
                 other => Error::Frame(other),
@@ -1092,7 +1092,7 @@ impl<U: UsbBulk> Reader<'_, U> {
         loop {
             let n = self.read_message()?;
             let response = Response::parse(&self.scratch[..n], &limits).map_err(|e| match e {
-                ccid_proto::Error::Truncated { needed, have } => {
+                crate::proto::Error::Truncated { needed, have } => {
                     Error::Interrupted { needed, have }
                 }
                 other => Error::Frame(other),
@@ -1108,7 +1108,7 @@ impl<U: UsbBulk> Reader<'_, U> {
                     got: response.seq,
                 });
             }
-            let want = ccid_proto::message_type::RDR_TO_PC_DATA_BLOCK;
+            let want = crate::proto::message_type::RDR_TO_PC_DATA_BLOCK;
             let got = response.body.message_type();
             if got != want {
                 return Err(Error::UnexpectedMessage {
@@ -1187,7 +1187,7 @@ impl<U: UsbControl> Reader<'_, U> {
                 Ok(response) => response,
                 // CCID 1.1 §5.3.1: the reader may finish the response in flight or cut it short
                 // ("interrupted", §6.2.7); either way the host discards it until the SlotStatus.
-                Err(ccid_proto::Error::Truncated { .. }) => continue,
+                Err(crate::proto::Error::Truncated { .. }) => continue,
                 Err(other) => return Err(Error::Frame(other)),
             };
             if !response.answers(&cmd) {
@@ -1256,7 +1256,10 @@ impl<U: UsbInterrupt> Reader<'_, U> {
             let needed = 1 + SlotChanges::byte_len_for_slots(usize::from(self.slots.slot_count()));
             let have = 1 + state.as_bytes().len();
             if have < needed {
-                return Err(Error::Frame(ccid_proto::Error::Truncated { needed, have }));
+                return Err(Error::Frame(crate::proto::Error::Truncated {
+                    needed,
+                    have,
+                }));
             }
         }
         Ok(Some(self.slots.apply(&message)))

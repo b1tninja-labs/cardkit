@@ -17,7 +17,7 @@ use apdu_core::t1::{Edc, Params};
 use apdu_exchange::Transmit;
 use apdu_exchange::t0_driver::T0Options;
 use apdu_exchange::t1_card::{CardEvent, CardStep, T1Card};
-use ccid_proto::{Command, CommandBody, Limits};
+use ccid_usb::proto::{Command, CommandBody, Limits};
 use ccid_usb::{
     Error, FiDiChoice, IccdControl, IccdControlInfo, PpsOutcome, Reader, ReaderInfo, T0Reader,
     T1Reader, UsbBulk, UsbClassControl, UsbClassInterrupt,

@@ -5,7 +5,7 @@
 //! included: no certificate, container name, card identifier or signature.
 
 use apdu_core::Atr;
-use ccid_proto::{Command, CommandBody, ErrorKind, Interrupt, Limits, Response};
+use ccid_usb::proto::{Command, CommandBody, ErrorKind, Interrupt, Limits, Response};
 use ccid_usb::{FiDiChoice, parameters_from_atr, select_protocol};
 use usb_descriptors::{
     CcidContext, CcidViolation, Configuration, Descriptor, DeviceDescriptor, ExchangeLevel,

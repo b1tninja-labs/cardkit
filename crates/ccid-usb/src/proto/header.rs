@@ -1,6 +1,6 @@
 //! The 10 byte bulk header, the message type constants and the parser configuration.
 
-use crate::error::{Error, LengthRule};
+use crate::proto::error::{Error, LengthRule};
 
 /// Length of the Bulk-OUT and Bulk-IN header in bytes.
 ///

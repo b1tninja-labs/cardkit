@@ -7,8 +7,8 @@
 
 use core::fmt;
 
+use crate::proto::{ClockStop, ProtocolParameters, T0Parameters, T1Parameters};
 use apdu_core::{Atr, ClockStop as CardClockStop, FiDiError};
-use ccid_proto::{ClockStop, ProtocolParameters, T0Parameters, T1Parameters};
 
 use crate::speed::{DEFAULT_FINDEX_DINDEX, default_findex_dindex};
 

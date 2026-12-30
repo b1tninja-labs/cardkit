@@ -1,10 +1,10 @@
 //! Bulk-OUT messages, `PC_to_RDR_*`.
 
-use crate::error::{Error, LengthRule};
-use crate::header::{
+use crate::proto::error::{Error, LengthRule};
+use crate::proto::header::{
     Direction, Frame, HEADER_LEN, Header, Limits, Seq, Slot, check_fit, message_type as mt,
 };
-use crate::params::ProtocolParameters;
+use crate::proto::params::ProtocolParameters;
 
 /// `bPowerSelect` of `PC_to_RDR_IccPowerOn`.
 ///
@@ -152,7 +152,7 @@ impl MechanicalFunction {
 /// The message specific part of a Bulk-OUT message.
 ///
 /// Borrowed payloads point into the buffer that was parsed. The `Secure` payload is kept as
-/// raw `abData`; use [`crate::pin_operation`] for the typed view, because for
+/// raw `abData`; use [`crate::proto::pin_operation`] for the typed view, because for
 /// `wLevelParameter` 0001h and above the structure may be split over several messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandBody<'a> {

@@ -10,8 +10,8 @@
 //!   two wire bytes.
 //! * A21: what `bPINOperation` 05h carries is not stated. It is carried as raw bytes.
 
-use crate::error::Error;
-use crate::header::HEADER_LEN;
+use crate::proto::error::Error;
+use crate::proto::header::HEADER_LEN;
 
 /// `wLevelParameter` values for which `abData` starts with an `abPINOperationDataStructure`.
 const OPERATION_LEVELS: [u16; 2] = [0x0000, 0x0001];

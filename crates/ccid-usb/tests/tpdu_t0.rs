@@ -8,7 +8,7 @@ mod common;
 
 use apdu_exchange::t0_driver::{DriverError, GetResponseLe, T0Options};
 use apdu_exchange::{Capabilities, Chaining, Policy, Transmit};
-use ccid_proto::{Command, CommandBody, ErrorKind};
+use ccid_usb::proto::{Command, CommandBody, ErrorKind};
 use ccid_usb::{Error, Reader, ReaderInfo, SetupError, T0Reader};
 use common::{
     MockError, Script, Step, blob, blob_features_max, blob_with_class, data_block, encode_command,

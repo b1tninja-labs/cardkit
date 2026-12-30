@@ -29,10 +29,10 @@ fn block(pcb: u8, inf: &[u8]) -> Vec<u8> {
 
 /// The host's `XfrBlock` carrying one block, `bBWI` `bwi`, `wLevelParameter` 0000h.
 fn out(seq: u8, bwi: u8, tpdu: &[u8]) -> Step {
-    Step::Out(encode_command(&ccid_proto::Command {
+    Step::Out(encode_command(&ccid_usb::proto::Command {
         slot: 0,
         seq,
-        body: ccid_proto::CommandBody::XfrBlock {
+        body: ccid_usb::proto::CommandBody::XfrBlock {
             bwi,
             level_parameter: 0,
             data: tpdu,

@@ -531,10 +531,10 @@ fn an_abort_is_refused_unsent_while_another_slot_has_a_queued_command() {
 const TRANSFER_PIN: [u8; 1] = [0x02];
 
 fn secure(slot: u8, seq: u8, data: &[u8]) -> Vec<u8> {
-    common::encode_command(&ccid_proto::Command {
+    common::encode_command(&ccid_usb::proto::Command {
         slot,
         seq,
-        body: ccid_proto::CommandBody::Secure {
+        body: ccid_usb::proto::CommandBody::Secure {
             bwi: 0,
             level_parameter: 0,
             data,

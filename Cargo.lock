@@ -15,16 +15,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "ccid-proto"
-version = "0.1.0"
-
-[[package]]
 name = "ccid-usb"
 version = "0.1.0"
 dependencies = [
  "apdu-core",
  "apdu-exchange",
- "ccid-proto",
  "usb-descriptors",
 ]
 
@@ -45,7 +40,6 @@ version = "0.1.0"
 dependencies = [
  "apdu-core",
  "apdu-exchange",
- "ccid-proto",
  "ccid-usb",
  "piv-model",
 ]

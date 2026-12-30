@@ -5,8 +5,8 @@
 
 use core::fmt;
 
+use crate::proto::Interrupt;
 use apdu_exchange::{Capabilities, Transmit};
-use ccid_proto::Interrupt;
 use usb_descriptors::{
     Configuration, Direction, ExchangeLevel, SmartCardKind, TransferType, classify,
 };
@@ -217,7 +217,7 @@ pub enum IccdError<E> {
     /// `SLOT_STATUS` and the Interrupt-IN pipe exist in version B only.
     NotInVersionA,
     /// The Interrupt-IN message is not a whole `NotifySlotChange`. ICCD 1.0 §6.3.1.
-    Interrupt(ccid_proto::Error),
+    Interrupt(crate::proto::Error),
 }
 
 impl<E: fmt::Display> fmt::Display for IccdError<E> {

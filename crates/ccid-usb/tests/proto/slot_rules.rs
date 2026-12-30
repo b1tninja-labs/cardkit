@@ -1,7 +1,7 @@
 //! Device-side slot rules, CCID 1.1 §3.1.3, §5.3.1 and §6.1.1. Every message here is
 //! constructed.
 
-use ccid_proto::{
+use ccid_usb::proto::{
     ClockStatus, Command, CommandBody, CommandStatus, ErrorKind, IccStatus, PowerSelect, Response,
     ResponseBody, RuleViolation, SlotError, SlotState, SlotStatus,
 };

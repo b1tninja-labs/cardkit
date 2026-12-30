@@ -25,11 +25,6 @@
 //! which a codec cannot know, so they are carried raw. Parsing also enforces no device-side
 //! rule; [`check_pin_apdu_ins`] and [`SlotState`] are there for a caller that wants them.
 
-#![no_std]
-
-#[cfg(test)]
-extern crate std;
-
 mod abort;
 mod command;
 mod error;
