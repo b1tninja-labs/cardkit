@@ -1,4 +1,5 @@
-//! Transport-neutral APDU exchange: no I/O, no allocation, `unsafe` forbidden.
+//! Transport-neutral APDU exchange: no I/O and no allocation unless the `pcsc` feature is on; `unsafe`
+//! forbidden.
 //!
 //! Sources, cited in every item's documentation:
 //!

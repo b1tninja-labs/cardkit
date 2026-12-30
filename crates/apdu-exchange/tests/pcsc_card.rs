@@ -2,7 +2,10 @@
 //!
 //! Set `CARDKIT_PCSC_READER` to the name of the reader, then
 //! `cargo test -p apdu-exchange --features pcsc --test pcsc_card -- --ignored --test-threads=1`. With `CARDKIT_PCSC_TEST_PIN` set to
-//! the PIN of a **test card**, the disposition test also verifies it; a wrong value uses up a try.
+//! the PIN of a **test card**, the disposition test also verifies it. It first asks how many tries are
+//! left and verifies only if none has been used, so a wrong value costs at most one try. The count of an
+//! unused card is 3, or `CARDKIT_PCSC_TEST_TRIES`. `CARDKIT_PCSC_NO_KEYPAD=1` says the reader has no
+//! keypad and runs the test that expects that.
 
 #![cfg(feature = "pcsc")]
 
@@ -118,6 +121,20 @@ fn a_transaction_keeps_another_connection_waiting() {
     other.join().unwrap();
 }
 
+/// Whether the answer to an empty VERIFY says that all `tries` are left (`63 CX`, SP 800-73-5 Part 2
+/// §3.2.1).
+fn unused(status: u16, tries: u8) -> bool {
+    tries > 0 && tries < 16 && status == 0x63C0 | u16::from(tries)
+}
+
+#[test]
+fn a_pin_is_tried_only_on_an_unused_counter() {
+    assert!(unused(0x63C3, 3));
+    for status in [0x63C2, 0x63C0, 0x6983, 0x9000, 0x6A88] {
+        assert!(!unused(status, 3), "{status:04X}");
+    }
+}
+
 /// `disconnect(LeaveCard)` keeps a verified PIN; dropping the transport resets the card.
 #[test]
 #[ignore = "needs a test PIV card and CARDKIT_PCSC_TEST_PIN"]
@@ -133,6 +150,13 @@ fn leaving_the_card_keeps_the_pin_and_dropping_resets_it() {
 
     let mut card = Card::connect(&name).expect("connect");
     assert_eq!(select(&mut card), 0x9000);
+    let tries = std::env::var("CARDKIT_PCSC_TEST_TRIES")
+        .map_or(3, |n| n.parse().expect("CARDKIT_PCSC_TEST_TRIES"));
+    let before = run(&mut card, &ask).1;
+    assert!(
+        unused(before, tries),
+        "no PIN sent: the card answered {before:04X}, not {tries} unused tries"
+    );
     assert_eq!(run(&mut card, &verify).1, 0x9000);
     card.disconnect(Disposition::LeaveCard).expect("disconnect");
 
@@ -151,6 +175,11 @@ fn leaving_the_card_keeps_the_pin_and_dropping_resets_it() {
 #[test]
 #[ignore = "needs a PC/SC service and a card in a reader without a keypad"]
 fn a_reader_without_a_keypad_says_so() {
+    // On a reader with a keypad this would start a real PIN entry.
+    if std::env::var("CARDKIT_PCSC_NO_KEYPAD").as_deref() != Ok("1") {
+        eprintln!("skipped: CARDKIT_PCSC_NO_KEYPAD is not 1");
+        return;
+    }
     let mut card = Card::connect(&reader()).expect("connect");
     let mut held = card.transaction().expect("transaction");
     let mut response = [0; 258];

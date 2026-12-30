@@ -1,6 +1,6 @@
 [package]
 name = "apdu-exchange"
-description = "Transport-neutral APDU exchange: command chaining, GET RESPONSE (61xx) and wrong-Le (6Cxx) handling over a Transmit trait; no I/O, no allocation"
+description = "Transport-neutral APDU exchange: command chaining, GET RESPONSE (61xx) and wrong-Le (6Cxx) handling over a Transmit trait; no I/O or allocation without the pcsc feature"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

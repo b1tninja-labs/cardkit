@@ -1,6 +1,7 @@
 //! [`Transmit`] over the system PC/SC service, behind the `pcsc` feature. It needs `std` and does
-//! I/O. Readers, connections, transactions and keypad PIN entry are those of the `pcsckit` crate,
-//! re-exported here; this module adds only the trait.
+//! I/O. Readers, connections, transactions and keypad PIN entry are those of the `pcsckit` crate; this
+//! module adds only the trait. The common types are re-exported here, and the whole crate as
+//! [`pcsckit`].
 //!
 //! One [`Transmit::transmit`] is one `SCardTransmit`. [`exchange`](crate::exchange()) does the
 //! chaining, GET RESPONSE and the retry after `6Cxx`.
@@ -19,6 +20,7 @@
 //! # }
 //! ```
 
+pub use pcsckit;
 pub use pcsckit::{
     Card, Disposition, Error, PinEntry, Protocols, ShareMode, Transaction, list_readers,
 };

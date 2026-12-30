@@ -823,7 +823,7 @@ repository and compared with `diff`.
 ## The `pcsc` feature
 
 Off by default. It adds `apdu_exchange::pcsc`, which implements `Transmit` for the card connections and transactions of
-[pcsckit](https://github.com/b1tninja-labs/pcsckit) and re-exports the rest of it, keypad PIN entry included. It needs
+[pcsckit](https://github.com/b1tninja-labs/pcsckit) re-exports its common types (keypad PIN verify included) and the whole crate as `apdu_exchange::pcsc::pcsckit`. It needs
 `std` and supports Windows and Linux (building needs `libpcsclite-dev` on Debian).
 
 Dropping a `Card` **resets the card**; `disconnect` chooses otherwise. Hold a `transaction` around commands that
@@ -835,4 +835,6 @@ The card tests need a running service and a card, so they are ignored by default
 CARDKIT_PCSC_READER="Virtual PCD 00 00" cargo test -p apdu-exchange --features pcsc --test pcsc_card -- --ignored --test-threads=1
 ```
 
-`CARDKIT_PCSC_TEST_PIN` adds the test that verifies a PIN; set it only for a test card.
+`CARDKIT_PCSC_TEST_PIN` adds the test that verifies a PIN; set it only for a test card. It sends the PIN only when no
+try has been used (3 tries, or `CARDKIT_PCSC_TEST_TRIES`). `CARDKIT_PCSC_NO_KEYPAD=1` adds the test for a reader
+without a keypad.
